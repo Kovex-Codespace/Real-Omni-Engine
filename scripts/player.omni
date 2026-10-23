@@ -1,0 +1,10 @@
+# ==========================================
+#  Player Controller (written in OmniScript!)
+# ==========================================
+speed = 50.0
+hp = 100.0
+
+update(dt):
+    pos_x += speed * dt
+    hp -= 10.0 * dt
+    print("[OmniScript Tick]", "Player X:", pos_x, "| HP:", hp)
