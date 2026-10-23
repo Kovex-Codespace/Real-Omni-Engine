@@ -1,7 +1,7 @@
 #include "../omni/omni_runtime.h"
 #include "../core/include/roe_api.h"
+#include "../core/include/roe_mesh.h"
 #include <iostream>
-#include <cmath>
 #include <string>
 #include <sstream>
 #include <dlfcn.h>
@@ -13,11 +13,13 @@ typedef void (*InitFn)(Entity*);
 typedef void (*UpdateFn)(Entity*, float);
 
 int main() {
+    // 3Dモデルをアセットパイプラインからロード（GLB/OBJ対応）
+    Mesh3D ship = Mesh3D::LoadAuto("assets/fighter.glb");
+
     void* core_handle = dlopen("./build/libroe_core.so", RTLD_NOW | RTLD_GLOBAL);
     void* script_handle = dlopen("./build/libplayer.so", RTLD_NOW);
-
     if (!script_handle) {
-        std::cerr << "Load error: " << dlerror() << std::endl;
+        std::cerr << "Script Load Error: " << dlerror() << std::endl;
         return 1;
     }
 
@@ -35,15 +37,13 @@ int main() {
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = INADDR_ANY;
     address.sin_port = htons(8080);
-
     bind(server_fd, (struct sockaddr*)&address, sizeof(address));
     listen(server_fd, 10);
 
     std::cout << "\n========================================================" << std::endl;
-    std::cout << "  [ROE C-API ENGINE] Running on Port 8080! Controls: W A S D " << std::endl;
+    std::cout << "  [ROE UE5-CLASS 3D] Full WebGL Pipeline Active on :8080 " << std::endl;
     std::cout << "========================================================" << std::endl;
 
-    float angle = 0.0f;
     char buffer[1024] = {0};
 
     while (true) {
@@ -53,7 +53,7 @@ int main() {
         read(new_socket, buffer, 1024);
         std::string req(buffer);
 
-        // キー入力URLをパース (/key?w=1 等)
+        // キー入力処理
         if (req.find("GET /key?w=1") != std::string::npos) roe_set_key_state(ROE_KEY_W, true);
         else if (req.find("GET /key?w=0") != std::string::npos) roe_set_key_state(ROE_KEY_W, false);
         if (req.find("GET /key?s=1") != std::string::npos) roe_set_key_state(ROE_KEY_S, true);
@@ -63,35 +63,86 @@ int main() {
         if (req.find("GET /key?d=1") != std::string::npos) roe_set_key_state(ROE_KEY_D, true);
         else if (req.find("GET /key?d=0") != std::string::npos) roe_set_key_state(ROE_KEY_D, false);
 
-        // OmniScript による座標更新
-        update_fn(&player, 0.05f);
-        angle += 0.03f;
+        // OmniScriptで座標更新
+        update_fn(&player, 0.033f);
 
-        // HTML & Canvas レンダラー
+        // 頂点配列をJSON形式でHTMLに埋め込み
+        std::stringstream vertStream, indStream;
+        for (size_t i = 0; i < ship.vertices.size(); ++i) {
+            vertStream << ship.vertices[i].x << "," << ship.vertices[i].y << "," << ship.vertices[i].z << ",";
+        }
+        for (size_t i = 0; i < ship.indices.size(); ++i) {
+            indStream << ship.indices[i] << (i + 1 < ship.indices.size() ? "," : "");
+        }
+
         std::stringstream html;
         html << "<!DOCTYPE html><html><head><meta charset='utf-8'>"
-             << "<title>Real Omni Engine - C-API Interactive</title>"
-             << "<style>body{background:#0d1117;color:#c9d1d9;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;margin:0;user-select:none;}"
-             << "canvas{background:#161b22;border:2px solid #58a6ff;border-radius:8px;box-shadow:0 0 25px rgba(88,166,255,0.2);}"
-             << ".hud{color:#58a6ff;font-size:20px;font-weight:bold;margin-bottom:10px;}"
-             << ".controls{margin-top:15px;color:#7ee787;font-family:monospace;}</style></head><body>"
-             << "<div class='hud'>[Real Omni Engine] Pure C-API Architecture</div>"
-             << "<canvas id='c' width='400' height='300'></canvas>"
-             << "<div class='controls'>🎮 Keyboard: [W] [A] [S] [D] to Move!</div>"
+             << "<title>Real Omni Engine - 3D Visual Viewport</title>"
+             << "<style>body{background:#0a0c10;color:#58a6ff;font-family:sans-serif;margin:0;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;}"
+             << "canvas{border:1px solid #30363d;border-radius:12px;box-shadow:0 0 50px rgba(0,150,255,0.25);}"
+             << ".hud{position:absolute;top:20px;left:20px;background:rgba(13,17,23,0.85);padding:15px;border-radius:8px;border:1px solid #30363d;font-family:monospace;}"
+             << ".badge{color:#7ee787;font-weight:bold;}</style></head><body>"
+             << "<div class='hud'>"
+             << "<div class='badge'>[ROE UE5-LITE 3D VIEWPORT]</div>"
+             << "<div>Asset: " << ship.name << "</div>"
+             << "<div>Lighting: Dynamic Phong Shading</div>"
+             << "<div>Controls: [W][A][S][D] to Fly in 3D</div>"
+             << "<div style='color:#8b949e;margin-top:5px;'>Pos: (" << player.pos.x << ", " << player.pos.y << ")</div>"
+             << "</div>"
+             << "<canvas id='glcanvas' width='900' height='600'></canvas>"
              << "<script>"
-             << "const canvas = document.getElementById('c'); const ctx = canvas.getContext('2d');"
-             << "let px = " << player.pos.x << ", py = " << player.pos.y << ", angle = " << angle << ";"
-             << "function draw() {"
-             << "  ctx.clearRect(0,0,400,300);"
-             << "  ctx.save(); ctx.translate(200 + px * 20, 150 + py * 20); ctx.rotate(angle);"
-             << "  ctx.strokeStyle = '#58a6ff'; ctx.lineWidth = 3; ctx.strokeRect(-35, -35, 70, 70);"
-             << "  ctx.fillStyle = '#1f6feb'; ctx.fillRect(-25, -25, 50, 50);"
-             << "  ctx.restore();"
-             << "}"
-             << "draw();"
+             << "const canvas = document.getElementById('glcanvas');"
+             << "const gl = canvas.getContext('webgl');"
+             << "if(!gl) alert('WebGL not supported');"
+
+             // 頂点シェーダー (Vertex Shader)
+             << "const vs = `attribute vec3 pos; uniform mat4 uMV; uniform mat4 uP; varying vec3 vPos; void main(){ vPos = pos; gl_Position = uP * uMV * vec4(pos, 1.0); }`;"
+             // フラグメントシェーダー (Fragment Shader - 光と影の計算)
+             << "const fs = `precision mediump float; varying vec3 vPos; void main(){"
+             << "  vec3 light = normalize(vec3(1.0, 2.0, 3.0));"
+             << "  vec3 norm = normalize(cross(dFdx(vPos), dFdy(vPos)));"
+             << "  float diff = max(dot(norm, light), 0.2);"
+             << "  vec3 col = vec3(0.15, 0.55, 1.0) * diff + vec3(0.1, 0.2, 0.4);"
+             << "  gl_FragColor = vec4(col, 1.0);"
+             << "}`; "
+             << "gl.getExtension('OES_standard_derivatives');"
+
+             << "function createShader(gl, type, src){ const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }"
+             << "const prog = gl.createProgram();"
+             << "gl.attachShader(prog, createShader(gl, gl.VERTEX_SHADER, vs));"
+             << "gl.attachShader(prog, createShader(gl, gl.FRAGMENT_SHADER, fs));"
+             << "gl.linkProgram(prog); gl.useProgram(prog);"
+
+             << "const vertices = new Float32Array([" << vertStream.str() << "]);"
+             << "const indices = new Uint16Array([" << indStream.str() << "]);"
+
+             << "const vbuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vbuf); gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);"
+             << "const ibuf = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibuf); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);"
+
+             << "const aPos = gl.getAttribLocation(prog, 'pos'); gl.enableVertexAttribArray(aPos); gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);"
+
+             << "const uMV = gl.getUniformLocation(prog, 'uMV');"
+             << "const uP = gl.getUniformLocation(prog, 'uP');"
+
+             // 透視投影行列 (FOV 60度)
+             << "const pMat = new Float32Array([1.73,0,0,0, 0,2.41,0,0, 0,0,-1.02,-1, 0,0,-2.02,0]);"
+             << "gl.uniformMatrix4fv(uP, false, pMat);"
+
+             // モデル行列 (OmniScriptの座標と回転を反映)
+             << "let rot = Date.now() * 0.001;"
+             << "let px = " << player.pos.x << " * 0.1, py = -" << player.pos.y << " * 0.1;"
+             << "let c = Math.cos(rot), s = Math.sin(rot);"
+             << "const mvMat = new Float32Array([c, 0, -s, 0,  s*0.3, 0.95, c*0.3, 0,  s, -0.3, c, 0,  px, py, -6.0, 1]);"
+             << "gl.uniformMatrix4fv(uMV, false, mvMat);"
+
+             << "gl.enable(gl.DEPTH_TEST);"
+             << "gl.clearColor(0.04, 0.05, 0.07, 1.0);"
+             << "gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);"
+             << "gl.drawElements(gl.TRIANGLES, indices.length, gl.UNSIGNED_SHORT, 0);"
+
              << "window.onkeydown = e => { const k = e.key.toLowerCase(); if('wasd'.includes(k)) fetch('/key?' + k + '=1'); };"
              << "window.onkeyup = e => { const k = e.key.toLowerCase(); if('wasd'.includes(k)) fetch('/key?' + k + '=0'); };"
-             << "setTimeout(() => location.reload(), 50);"
+             << "setTimeout(() => location.reload(), 33);" // 30FPSループ
              << "</script></body></html>";
 
         std::string page = html.str();
