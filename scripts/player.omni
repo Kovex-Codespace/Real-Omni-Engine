@@ -1,25 +1,23 @@
-var hp = 100.0;
-var speed = 35.0;
+var speed = 3.0;
 
 init() {
     pos.x = 0.0;
-    pos.y = 1.0;
+    pos.y = 0.0;
     pos.z = 0.0;
-    print("[Player] Spawned! Starting HP:", hp, "Speed:", speed);
 }
 
 update(dt) {
-    pos.x += speed * dt;
-
-    if (pos.x > 70.0) {
-        pos.x = 0.0;
-        hp -= 25.0;
-        print("[Player] Hit Wall! Teleport to start. HP down to:", hp);
-    } else {
-        pos.y = 1.0 + sin(pos.x * 0.1) * 0.5;
+    # C言語APIを呼び出してキー入力を取得！
+    if (is_key_down('W')) {
+        pos.y -= speed * dt;
     }
-
-    if (hp <= 0.0) {
-        print("[Player] HP is 0! Game Over triggered.");
+    if (is_key_down('S')) {
+        pos.y += speed * dt;
+    }
+    if (is_key_down('A')) {
+        pos.x -= speed * dt;
+    }
+    if (is_key_down('D')) {
+        pos.x += speed * dt;
     }
 }
