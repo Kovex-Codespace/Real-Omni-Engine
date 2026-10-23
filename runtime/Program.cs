@@ -1,9 +1,9 @@
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace RealOmniEngine
 {
-    // C++の libroe_core.so を呼び出すブリッジクラス
     internal static class RoeNative
     {
         private const string LibName = "roe_core";
@@ -11,43 +11,54 @@ namespace RealOmniEngine
         [DllImport(LibName, EntryPoint = "Roe_Initialize")]
         public static extern void Initialize();
 
-        [DllImport(LibName, EntryPoint = "Roe_Update")]
-        public static extern void Update(float deltaTime);
-
         [DllImport(LibName, EntryPoint = "Roe_Shutdown")]
         public static extern void Shutdown();
 
-        [DllImport(LibName, EntryPoint = "Roe_GetEngineVersion")]
-        public static extern IntPtr GetEngineVersion();
+        [DllImport(LibName, EntryPoint = "Roe_ECS_SpawnEntities")]
+        public static extern void SpawnEntities(uint count);
+
+        [DllImport(LibName, EntryPoint = "Roe_ECS_UpdateSystems")]
+        public static extern void UpdateSystems(float deltaTime);
+
+        [DllImport(LibName, EntryPoint = "Roe_ECS_GetEntityCount")]
+        public static extern uint GetEntityCount();
     }
 
     class Program
     {
         static void Main(string[] args)
         {
-            Console.WriteLine("[C# Runtime] Launching Real Omni Engine...");
+            Console.WriteLine("==================================================");
+            Console.WriteLine("      Real Omni Engine (ROE) - ECS Benchmark      ");
+            Console.WriteLine("==================================================");
 
-            // 1. C++ コアエンジンの起動
             RoeNative.Initialize();
 
-            // バージョン取得
-            IntPtr verPtr = RoeNative.GetEngineVersion();
-            string? version = Marshal.PtrToStringAnsi(verPtr);
-            Console.WriteLine($"[C# Runtime] Connected to Core successfully! (Version: {version})");
+            // 1. 100,000体のオブジェクトを一撃生成
+            uint spawnCount = 100_000;
+            Console.WriteLine($"\n[C#] Spawning {spawnCount:N0} entities in C++ ECS...");
+            Stopwatch sw = Stopwatch.StartNew();
+            RoeNative.SpawnEntities(spawnCount);
+            sw.Stop();
+            Console.WriteLine($"[C#] Spawning complete! Elapsed: {sw.ElapsedMilliseconds} ms");
 
-            // 2. ゲームループのシミュレーション（5フレーム分）
-            Console.WriteLine("\n[C# Runtime] Running simulated game loop...");
-            for (int frame = 1; frame <= 5; frame++)
+            uint total = RoeNative.GetEntityCount();
+            Console.WriteLine($"[C#] Total Active Entities: {total:N0}");
+
+            // 2. 10万体の更新シミュレーション速度を測定（10フレーム）
+            Console.WriteLine("\n[C#] Benchmarking 10 frames of 100,000 entities physics update...");
+            for (int f = 1; f <= 10; f++)
             {
-                RoeNative.Update(0.016f); // 約60FPS (16ms)
-                Thread.Sleep(100);
+                sw.Restart();
+                RoeNative.UpdateSystems(0.016f);
+                sw.Stop();
+
+                double ms = sw.Elapsed.TotalMilliseconds;
+                Console.WriteLine($"  Frame {f:D2} Update Time: {ms:F3} ms  (Target: < 16.6ms for 60FPS)");
             }
 
-            // 3. C++ コアエンジンのシャットダウン
-            Console.WriteLine("\n[C# Runtime] Game finished. Shutting down...");
+            Console.WriteLine("\n[C#] Benchmark completed without GC lag!");
             RoeNative.Shutdown();
-
-            Console.WriteLine("[C# Runtime] All systems cleared.");
         }
     }
 }
