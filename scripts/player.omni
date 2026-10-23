@@ -1,10 +1,25 @@
-# ==========================================
-#  Player Controller (written in OmniScript!)
-# ==========================================
-speed = 50.0
-hp = 100.0
+var hp = 100.0;
+var speed = 35.0;
 
-update(dt):
-    pos_x += speed * dt
-    hp -= 10.0 * dt
-    print("[OmniScript Tick]", "Player X:", pos_x, "| HP:", hp)
+init() {
+    pos.x = 0.0;
+    pos.y = 1.0;
+    pos.z = 0.0;
+    print("[Player] Spawned! Starting HP:", hp, "Speed:", speed);
+}
+
+update(dt) {
+    pos.x += speed * dt;
+
+    if (pos.x > 70.0) {
+        pos.x = 0.0;
+        hp -= 25.0;
+        print("[Player] Hit Wall! Teleport to start. HP down to:", hp);
+    } else {
+        pos.y = 1.0 + sin(pos.x * 0.1) * 0.5;
+    }
+
+    if (hp <= 0.0) {
+        print("[Player] HP is 0! Game Over triggered.");
+    }
+}
