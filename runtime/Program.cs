@@ -1,64 +1,110 @@
 using System;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace RealOmniEngine
 {
-    internal static class RoeNative
+    // C++ コアエンジン（libroe_core.so）への直接バインディング
+    internal static class Native
     {
-        private const string LibName = "roe_core";
+        private const string Lib = "roe_core";
 
-        [DllImport(LibName, EntryPoint = "Roe_Initialize")]
+        [DllImport(Lib, EntryPoint = "Roe_Initialize")]
         public static extern void Initialize();
 
-        [DllImport(LibName, EntryPoint = "Roe_Shutdown")]
+        [DllImport(Lib, EntryPoint = "Roe_Shutdown")]
         public static extern void Shutdown();
 
-        [DllImport(LibName, EntryPoint = "Roe_ECS_SpawnEntities")]
-        public static extern void SpawnEntities(uint count);
+        [DllImport(Lib, EntryPoint = "Roe_CreateActor")]
+        public static extern uint CreateActor(string name, float x, float y, float z);
 
-        [DllImport(LibName, EntryPoint = "Roe_ECS_UpdateSystems")]
-        public static extern void UpdateSystems(float deltaTime);
+        [DllImport(Lib, EntryPoint = "Roe_GetActorPosition")]
+        public static extern void GetActorPosition(uint id, out float x, out float y, out float z);
 
-        [DllImport(LibName, EntryPoint = "Roe_ECS_GetEntityCount")]
-        public static extern uint GetEntityCount();
+        [DllImport(Lib, EntryPoint = "Roe_EnablePhysics")]
+        public static extern void EnablePhysics(uint id, float mass, float bounciness);
+
+        [DllImport(Lib, EntryPoint = "Roe_ApplyForce")]
+        public static extern void ApplyForce(uint id, float fx, float fy, float fz);
+
+        [DllImport(Lib, EntryPoint = "Roe_Tick")]
+        public static extern void Tick(float deltaTime);
+    }
+
+    // C# で書くゲームアクター基底クラス（UnityのMonoBehaviourに相当）
+    public class Actor
+    {
+        public uint Id { get; }
+        public string Name { get; }
+
+        public Actor(string name, float x, float y, float z)
+        {
+            Name = name;
+            Id = Native.CreateActor(name, x, y, z);
+        }
+
+        public (float x, float y, float z) Position
+        {
+            get
+            {
+                Native.GetActorPosition(Id, out float x, out float y, out float z);
+                return (x, y, z);
+            }
+        }
+
+        public void AddRigidBody(float mass, float bounciness)
+        {
+            Native.EnablePhysics(Id, mass, bounciness);
+        }
+
+        public void Jump(float force)
+        {
+            Native.ApplyForce(Id, 0, force, 0);
+        }
     }
 
     class Program
     {
         static void Main(string[] args)
         {
-            Console.WriteLine("==================================================");
-            Console.WriteLine("      Real Omni Engine (ROE) - ECS Benchmark      ");
-            Console.WriteLine("==================================================");
+            // 1. C++ コア起動
+            Native.Initialize();
 
-            RoeNative.Initialize();
+            // 2. C# 側からゲーム世界を構築
+            Console.WriteLine("\n[C# Runtime] Spawning Game Actors...");
+            
+            // プレイヤー戦闘機（空中に生成）
+            var player = new Actor("Player_Fighter", 0, 10.0f, 0);
+            player.AddRigidBody(mass: 1.0f, bounciness: 0.6f);
 
-            // 1. 100,000体のオブジェクトを一撃生成
-            uint spawnCount = 100_000;
-            Console.WriteLine($"\n[C#] Spawning {spawnCount:N0} entities in C++ ECS...");
-            Stopwatch sw = Stopwatch.StartNew();
-            RoeNative.SpawnEntities(spawnCount);
-            sw.Stop();
-            Console.WriteLine($"[C#] Spawning complete! Elapsed: {sw.ElapsedMilliseconds} ms");
+            // 建造物（空中に固定・物理なし）
+            var building = new Actor("Static_Building", 5.0f, 0, 0);
 
-            uint total = RoeNative.GetEntityCount();
-            Console.WriteLine($"[C#] Total Active Entities: {total:N0}");
+            Console.WriteLine("\n[C# Runtime] Running Native Game Simulation Loop...\n");
 
-            // 2. 10万体の更新シミュレーション速度を測定（10フレーム）
-            Console.WriteLine("\n[C#] Benchmarking 10 frames of 100,000 entities physics update...");
-            for (int f = 1; f <= 10; f++)
+            // 3. ゲームループ（C++コアのTickを毎フレーム回す）
+            for (int frame = 1; frame <= 20; frame++)
             {
-                sw.Restart();
-                RoeNative.UpdateSystems(0.016f);
-                sw.Stop();
+                // フレーム10でC#からジャンプ力を加える
+                if (frame == 10)
+                {
+                    Console.WriteLine(">>> [C# Script Event] Player executed Jump() force! <<<");
+                    player.Jump(12.0f);
+                }
 
-                double ms = sw.Elapsed.TotalMilliseconds;
-                Console.WriteLine($"  Frame {f:D2} Update Time: {ms:F3} ms  (Target: < 16.6ms for 60FPS)");
+                // C++ の物理・シミュレーションを回す (16ms)
+                Native.Tick(0.05f);
+
+                var (px, py, pz) = player.Position;
+                var (bx, by, bz) = building.Position;
+
+                Console.WriteLine($"Frame {frame:D2} | Player Y: {py:F2} (Physics Falling/Bouncing) | Building Y: {by:F2} (Static)");
+                Thread.Sleep(50);
             }
 
-            Console.WriteLine("\n[C#] Benchmark completed without GC lag!");
-            RoeNative.Shutdown();
+            // 4. 終了
+            Console.WriteLine("\n[C# Runtime] Simulation complete.");
+            Native.Shutdown();
         }
     }
 }

@@ -14,7 +14,9 @@ int main() {
     sockaddr_in address{AF_INET, htons(8080), INADDR_ANY};
     bind(server_fd, (struct sockaddr*)&address, sizeof(address));
     listen(server_fd, 10);
-    std::cout << "[ROE Core] Studio online on port 8080" << std::endl;
+    std::cout << "\n========================================================" << std::endl;
+    std::cout << "  [ROE Server] Online on port 8080                       " << std::endl;
+    std::cout << "========================================================" << std::endl;
 
     while (true) {
         int client = accept(server_fd, NULL, NULL);

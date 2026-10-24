@@ -1,6 +1,4 @@
-#ifndef ROE_API_H
-#define ROE_API_H
-
+#pragma once
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -8,24 +6,22 @@
 extern "C" {
 #endif
 
-// キーコード定義（C言語enum）
-typedef enum {
-    ROE_KEY_NONE = 0,
-    ROE_KEY_W = 1,
-    ROE_KEY_A = 2,
-    ROE_KEY_S = 3,
-    ROE_KEY_D = 4
-} RoeKey;
+// エンジンライフサイクル
+void Roe_Initialize(void);
+void Roe_Shutdown(void);
 
-// === C言語 公開API ===
-// キーが押されているかチェック
-bool roe_is_key_down(RoeKey key);
+// アクタ・エンティティ管理
+uint32_t Roe_CreateActor(const char* name, float x, float y, float z);
+void Roe_SetActorPosition(uint32_t id, float x, float y, float z);
+void Roe_GetActorPosition(uint32_t id, float* x, float* y, float* z);
 
-// キー入力をエンジンへ送信
-void roe_set_key_state(RoeKey key, bool is_pressed);
+// 物理演算（RigidBody）
+void Roe_EnablePhysics(uint32_t id, float mass, float bounciness);
+void Roe_ApplyForce(uint32_t id, float fx, float fy, float fz);
+
+// シミュレーション更新（物理・ロジックの1フレーム実行）
+void Roe_Tick(float deltaTime);
 
 #ifdef __cplusplus
 }
 #endif
-
-#endif // ROE_API_H

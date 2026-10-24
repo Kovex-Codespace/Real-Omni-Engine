@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("RoeRuntime")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+d3107817e4ae884338d9339489d8b0d7d7485066")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+bbecb9a5dcbc213e2e71675c9137b26209fad22c")]
 [assembly: System.Reflection.AssemblyProductAttribute("RoeRuntime")]
 [assembly: System.Reflection.AssemblyTitleAttribute("RoeRuntime")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
