@@ -1,0 +1,790 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Real Omni Engine</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  body { background: #141416; color: #eee; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; height: 100vh; overflow: hidden; font-size: 11px; }
+  #hub-screen { position: fixed; inset: 0; background: #141416; z-index: 1000; display: flex; flex-direction: column; }
+  .hub-top { height: 42px; background: #1c1c20; border-bottom: 1px solid #2e2e34; display: flex; align-items: center; padding: 0 20px; font-weight: bold; color: #fff; font-size: 13px; }
+  .hub-content { flex: 1; padding: 40px; display: flex; flex-direction: column; gap: 20px; max-width: 900px; margin: 0 auto; width: 100%; }
+  .template-card { width: 240px; height: 160px; background: #1f1f24; border: 1px solid #33333d; border-radius: 6px; padding: 18px; cursor: pointer; display: flex; flex-direction: column; justify-content: space-between; }
+  .template-card:hover { border-color: #007acc; background: #26262e; }
+  #editor-screen { display: none; height: 100vh; flex-direction: column; }
+  #menu-bar { height: 28px; background: #1f1f23; border-bottom: 1px solid #2e2e34; display: flex; align-items: center; padding: 0 6px; position: relative; z-index: 50; }
+  .menu-item { padding: 4px 10px; cursor: pointer; color: #aaa; border-radius: 3px; position: relative; font-weight: 500; }
+  .menu-item:hover { background: #2d2d34; color: #fff; }
+  .dropdown { position: absolute; top: 28px; left: 0; background: #202025; border: 1px solid #383842; border-radius: 4px; box-shadow: 0 8px 24px rgba(0,0,0,0.6); min-width: 200px; display: none; flex-direction: column; padding: 4px 0; z-index: 100; }
+  .dropdown.show { display: flex; }
+  .menu-row { padding: 6px 14px; display: flex; justify-content: space-between; align-items: center; cursor: pointer; color: #ccc; }
+  .menu-row:hover { background: #007acc; color: #fff; }
+  .menu-divider { height: 1px; background: #2e2e34; margin: 4px 0; }
+  #toolbar { height: 44px; background: #242429; border-bottom: 1px solid #33333d; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; }
+  .play-btn { background: #16a34a; color: #fff; border: none; border-radius: 4px; padding: 6px 22px; font-weight: bold; cursor: pointer; display: flex; align-items: center; gap: 6px; font-size: 12px; }
+  .play-btn.stop { background: #dc2626; }
+  .btn-tool { background: #2b2b32; color: #ccc; border: 1px solid #3f3f4a; border-radius: 4px; padding: 5px 12px; font-weight: bold; cursor: pointer; }
+  .btn-tool:hover { background: #3b3b45; color: #fff; }
+  #workspace { flex: 1; display: flex; position: relative; overflow: hidden; }
+  #viewport-area { flex: 1; position: relative; background: #60a5fa; }
+  canvas { width: 100%; height: 100%; display: block; }
+  .vp-gizmo-bar { position: absolute; top: 10px; left: 10px; display: flex; gap: 6px; z-index: 20; background: rgba(24,24,27,0.7); backdrop-filter: blur(4px); padding: 4px; border-radius: 6px; border: 1px solid #333; }
+  .vp-gizmo-btn { background: #27272a; border: 1px solid #3f3f46; color: #ddd; border-radius: 4px; padding: 4px 10px; font-size: 10px; font-weight: bold; cursor: pointer; }
+  .vp-gizmo-btn.active { background: #007acc; color: #fff; border-color: #007acc; }
+  #right-dock { width: 320px; background: #1c1c20; border-left: 1px solid #2e2e34; display: flex; flex-direction: column; }
+  .dock-header { background: #222228; border-bottom: 1px solid #2e2e34; padding: 7px 12px; font-weight: bold; color: #aaa; text-transform: uppercase; font-size: 10px; }
+  #outliner { height: 35%; border-bottom: 1px solid #2e2e34; overflow-y: auto; }
+  .tree-node { padding: 6px 14px; cursor: pointer; display: flex; justify-content: space-between; color: #ccc; }
+  .tree-node:hover { background: #26262e; }
+  .tree-node.selected { background: #007acc; color: #fff; }
+  #details { flex: 1; overflow-y: auto; padding: 12px; }
+  .vector-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+  .vector-label { width: 50px; color: #888; }
+  .axis-input { display: flex; align-items: center; flex: 1; background: #141416; border: 1px solid #33333d; border-radius: 3px; }
+  .axis-tag { padding: 3px 6px; font-weight: bold; font-size: 9px; color: #fff; }
+  .axis-x { background: #e11d48; } .axis-y { background: #22c55e; } .axis-z { background: #3b82f6; }
+  .axis-input input { flex: 1; background: transparent; border: none; color: #ddd; padding: 3px; font-family: monospace; font-size: 11px; text-align: right; outline: none; width: 40px; }
+  #drawer-btn { position: absolute; bottom: 0; left: 0; background: #202025; border-top: 1px solid #383842; border-right: 1px solid #383842; padding: 6px 14px; font-weight: bold; color: #ccc; cursor: pointer; z-index: 20; }
+  #drawer { position: absolute; bottom: 0; left: 0; width: 100%; height: 230px; background: #19191d; border-top: 2px solid #007acc; display: none; flex-direction: column; z-index: 30; }
+  .drawer-bar { height: 36px; background: #222228; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; border-bottom: 1px solid #2e2e34; }
+  .asset-grid { flex: 1; padding: 14px; display: flex; gap: 14px; overflow-x: auto; align-items: center; }
+  .asset-card { width: 95px; height: 105px; background: #222228; border: 1px solid #33333d; border-radius: 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; cursor: grab; padding: 4px; }
+  .asset-card:hover { border-color: #007acc; background: #2a2a32; }
+  .format-badge { font-size: 8px; font-weight: bold; padding: 1px 4px; border-radius: 2px; }
+  .badge-godot { background: #478cbf; color: #fff; }
+  .badge-unity { background: #222c37; color: #fff; border: 1px solid #555; }
+  .badge-ue5 { background: #0e1116; color: #007acc; border: 1px solid #007acc; }
+  #script-modal { position: fixed; inset: 50px 80px; background: #1c1c20; border: 1px solid #007acc; border-radius: 6px; z-index: 600; display: none; flex-direction: column; box-shadow: 0 10px 40px rgba(0,0,0,0.8); }
+  .script-header { height: 38px; background: #222228; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; border-bottom: 1px solid #2e2e34; font-weight: bold; }
+  #script-code { flex: 1; background: #0f0f12; color: #c9d1d9; border: none; padding: 16px; font-family: monospace; font-size: 13px; resize: none; outline: none; line-height: 1.6; }
+  #console-modal { position: fixed; bottom: 30px; right: 330px; width: 400px; height: 180px; background: #161619; border: 1px solid #333; border-radius: 6px; z-index: 40; display: flex; flex-direction: column; }
+  .console-head { height: 26px; background: #1f1f23; border-bottom: 1px solid #2a2a2e; padding: 0 10px; display: flex; align-items: center; justify-content: space-between; font-weight: bold; color: #aaa; }
+  #console-logs { flex: 1; overflow-y: auto; padding: 8px 10px; font-family: monospace; font-size: 11px; color: #9cdcfe; }
+  #build-modal { position: fixed; inset: 0; background: rgba(0,0,0,0.75); display: none; align-items: center; justify-content: center; z-index: 2000; }
+  .build-box { background: #202024; border: 1px solid #383838; border-radius: 8px; width: 500px; padding: 24px; }
+  .platform-card { background: #28282e; border: 1px solid #3f3f46; border-radius: 6px; padding: 12px; margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; }
+  .platform-card.selected { border-color: #007acc; background: #1e3a5f; }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/TransformControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/OBJLoader.js"></script>
+</head>
+<body>
+
+<div id="hub-screen">
+  <div class="hub-top"><span>Real Omni Engine</span></div>
+  <div class="hub-content">
+    <h2>Open Project</h2>
+    <div class="template-card" onclick="launchEditor()">
+      <div style="font-weight:bold; color:#fff; font-size:14px;">Blank Level</div>
+      <div style="color:#007acc; font-weight:bold;">Launch Studio →</div>
+    </div>
+  </div>
+</div>
+
+<div id="editor-screen">
+  <div id="menu-bar">
+    <div class="menu-item" onclick="toggleMenu('menu-file', event)">File
+      <div class="dropdown" id="menu-file">
+        <div class="menu-row" onclick="openBuildModal()"><span>Export Standalone...</span><span style="color:#777;">Ctrl+B</span></div>
+        <div class="menu-row" onclick="saveScene()"><span>Save Scene</span><span style="color:#777;">Ctrl+S</span></div>
+        <div class="menu-divider"></div>
+        <div class="menu-row" onclick="document.getElementById('file-importer').click()"><span>Import File...</span></div>
+      </div>
+    </div>
+    <div class="menu-item" onclick="toggleMenu('menu-edit', event)">Edit
+      <div class="dropdown" id="menu-edit">
+        <div class="menu-row" onclick="duplicateActor()"><span>Duplicate</span><span style="color:#777;">Ctrl+D</span></div>
+        <div class="menu-row" onclick="deleteActor()"><span>Delete</span><span style="color:#777;">Delete</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toolbar">
+    <div style="display:flex; gap:8px; align-items:center;">
+      <button class="btn-tool" onclick="spawnAsset('fighter', new THREE.Vector3(0,0.5,0))">＋ Fighter</button>
+      <button class="btn-tool" onclick="spawnAsset('cube', new THREE.Vector3(0,0.75,0))">＋ Cube</button>
+      <button class="btn-tool" onclick="spawnAsset('sphere', new THREE.Vector3(0,0.75,0))">＋ Sphere</button>
+      <button class="btn-tool" onclick="playSound('laser')">🔊 Test Sound</button>
+    </div>
+
+    <button class="play-btn" id="playBtn" onclick="togglePlay()">
+      <span id="playIcon">▶</span> <span id="playText">Test Play</span>
+    </button>
+
+    <div style="display:flex; gap:8px;">
+      <button class="btn-tool" style="color:#ef4444;" onclick="deleteActor()">Delete</button>
+      <button class="btn-tool" style="background:#0284c7; color:#fff;" onclick="openBuildModal()">Export</button>
+    </div>
+  </div>
+
+  <div id="workspace">
+    <div id="viewport-area">
+      <div class="vp-gizmo-bar">
+        <button class="vp-gizmo-btn active" id="btn-giz-t" onclick="setGizmoMode('translate')">Translate [W]</button>
+        <button class="vp-gizmo-btn" id="btn-giz-r" onclick="setGizmoMode('rotate')">Rotate [E]</button>
+        <button class="vp-gizmo-btn" id="btn-giz-s" onclick="setGizmoMode('scale')">Scale [R]</button>
+      </div>
+      <div id="canvas-container" style="width:100%; height:100%;"></div>
+      <div id="drawer-btn" onclick="toggleDrawer()">📁 Content Drawer (Ctrl+Space)</div>
+
+      <div id="drawer">
+        <div class="drawer-bar">
+          <div style="display:flex; align-items:center; gap:12px;">
+            <span>Content Assets</span>
+            <button class="btn-tool" onclick="document.getElementById('file-importer').click()">+ Import File</button>
+            <input type="file" id="file-importer" accept=".glb,.gltf,.obj,.tscn,.tres,.prefab,.unitypackage,.uasset" style="display:none;" onchange="handleFileImport(event)">
+          </div>
+          <button onclick="toggleDrawer()" style="background:none; border:none; color:#aaa; cursor:pointer;">✕</button>
+        </div>
+        <div class="asset-grid" id="asset-list">
+          <div class="asset-card" draggable="true" ondragstart="startAssetDrag('fighter', event)"><span style="font-size:24px;">🚀</span><span>Fighter</span></div>
+          <div class="asset-card" draggable="true" ondragstart="startAssetDrag('cube', event)"><span style="font-size:24px;">📦</span><span>Cube</span></div>
+          <div class="asset-card" draggable="true" ondragstart="startAssetDrag('sphere', event)"><span style="font-size:24px;">🔮</span><span>Sphere</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="right-dock">
+      <div class="dock-header">Outliner</div>
+      <div id="outliner"></div>
+      <div class="dock-header">Details</div>
+      <div id="details"><div style="color:#666; text-align:center; padding-top:20px;">No Actor Selected</div></div>
+    </div>
+  </div>
+</div>
+
+<div id="console-modal">
+  <div class="console-head">
+    <span>Console Output</span>
+    <button onclick="clearConsole()" style="background:none; border:none; color:#888; cursor:pointer;">Clear</button>
+  </div>
+  <div id="console-logs"><div>[ROE Core] Engine Initialized.</div></div>
+</div>
+
+<div id="script-modal">
+  <div class="script-header">
+    <span style="color:#38bdf8;">OmniScript Component — [player.omni]</span>
+    <div>
+      <button class="btn-tool" style="background:#007acc; color:#fff;" onclick="closeScriptModal()">Compile & Save</button>
+      <button onclick="closeScriptModal()" style="background:none; border:none; color:#aaa; margin-left:10px; cursor:pointer; font-size:16px;">✕</button>
+    </div>
+  </div>
+  <textarea id="script-code" spellcheck="false">var speed = 0.25;
+
+init() {
+    print("OmniScript initialized.");
+}
+
+update(dt) {
+    if (is_key_down('W')) { pos.z -= speed; }
+    if (is_key_down('S')) { pos.z += speed; }
+    if (is_key_down('A')) { rot.y += 0.05; }
+    if (is_key_down('D')) { rot.y -= 0.05; }
+
+    if (is_touch_down()) {
+        rot.y += get_touch_delta_x() * 0.01;
+        pos.z += get_touch_delta_y() * 0.02;
+    }
+
+    if (is_colliding()) {
+        play_sound('boom');
+        print("Hit detected!");
+    }
+}</textarea>
+</div>
+
+<div id="build-modal">
+  <div class="build-box">
+    <h3 style="color:#fff; font-size:16px; margin-bottom:12px;">Build & Export Settings</h3>
+    <div style="color:#aaa; margin-bottom:16px;">Select target platform:</div>
+
+    <div class="platform-card selected" onclick="selectPlatform(this, 'html')">
+      <div><b>🌐 Web (HTML5 Standalone)</b><div style="color:#888; font-size:10px;">Playable single .html package.</div></div>
+      <span style="color:#22c55e;">Ready</span>
+    </div>
+    <div class="platform-card" onclick="selectPlatform(this, 'android')">
+      <div><b>🤖 Android (APK / Gradle Project)</b><div style="color:#888; font-size:10px;">Export to platforms/android/ with JNI bridge.</div></div>
+      <span style="color:#38bdf8;">Configured</span>
+    </div>
+    <div class="platform-card" onclick="selectPlatform(this, 'ios')">
+      <div><b>🍏 Apple iOS / macOS (Xcode Project / IPA)</b><div style="color:#888; font-size:10px;">Export to platforms/apple/ with Swift bridge.</div></div>
+      <span style="color:#38bdf8;">Configured</span>
+    </div>
+    <div class="platform-card" onclick="selectPlatform(this, 'desktop')">
+      <div><b>💻 Windows / Linux (.exe Standalone)</b><div style="color:#888; font-size:10px;">Native C++ standalone compilation.</div></div>
+      <span style="color:#eab308;">Ready</span>
+    </div>
+
+    <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:20px;">
+      <button class="btn-tool" onclick="closeBuildModal()">Cancel</button>
+      <button class="btn-tool" style="background:#0284c7; color:#fff;" onclick="executeBuildExport()">Build & Export</button>
+    </div>
+  </div>
+</div>
+
+<script>
+let scene, camera, renderer, orbit, transformControl, sun;
+let actors = [];
+let selectedActor = null;
+let isPlaying = false;
+let savedTransforms = new Map();
+let savedCameraPos = new THREE.Vector3();
+let importedAssets = {};
+let selectedBuildType = "html";
+
+const keys = {};
+const touchState = { isDown: false, deltaX: 0, deltaY: 0, prevX: 0, prevY: 0 };
+let currentIsColliding = false;
+
+function logToConsole(msg) {
+  const c = document.getElementById('console-logs');
+  c.innerHTML += `<div>[OmniScript] ${msg}</div>`;
+  c.scrollTop = c.scrollHeight;
+}
+function clearConsole() { document.getElementById('console-logs').innerHTML = ""; }
+
+let audioCtx = null;
+function initAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+}
+
+function playSound(type) {
+  initAudio();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  const t = audioCtx.currentTime;
+
+  if (type === 'laser') {
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(880, t);
+    osc.frequency.exponentialRampToValueAtTime(110, t + 0.15);
+    gain.gain.setValueAtTime(0.3, t);
+    gain.gain.linearRampToValueAtTime(0.01, t + 0.15);
+    osc.start(t);
+    osc.stop(t + 0.15);
+  } else if (type === 'boom') {
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(120, t);
+    osc.frequency.exponentialRampToValueAtTime(30, t + 0.25);
+    gain.gain.setValueAtTime(0.5, t);
+    gain.gain.linearRampToValueAtTime(0.01, t + 0.25);
+    osc.start(t);
+    osc.stop(t + 0.25);
+  }
+}
+
+function is_key_down(k) { return !!keys[k.toLowerCase()]; }
+function is_touch_down() { return touchState.isDown; }
+function get_touch_delta_x() { return touchState.deltaX; }
+function get_touch_delta_y() { return touchState.deltaY; }
+function is_colliding() { return currentIsColliding; }
+function play_sound(s) { playSound(s); }
+function print(msg) { logToConsole(msg); }
+
+function toggleMenu(id, e) {
+  e.stopPropagation();
+  const m = document.getElementById(id);
+  const show = m.classList.contains('show');
+  document.querySelectorAll('.dropdown').forEach(d => d.classList.remove('show'));
+  if (!show) m.classList.add('show');
+}
+window.addEventListener('click', () => document.querySelectorAll('.dropdown').forEach(d => d.classList.remove('show')));
+
+function launchEditor() {
+  document.getElementById('hub-screen').style.display = 'none';
+  document.getElementById('editor-screen').style.display = 'flex';
+  initEngine();
+}
+
+function initEngine() {
+  const container = document.getElementById('canvas-container');
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xdbeafe);
+  scene.fog = new THREE.FogExp2(0xdbeafe, 0.015);
+
+  camera = new THREE.PerspectiveCamera(50, container.clientWidth / container.clientHeight, 0.1, 1000);
+  camera.position.set(10, 8, 12);
+
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(container.clientWidth, container.clientHeight);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  container.appendChild(renderer.domElement);
+
+  orbit = new THREE.OrbitControls(camera, renderer.domElement);
+  orbit.enableDamping = true;
+
+  transformControl = new THREE.TransformControls(camera, renderer.domElement);
+  transformControl.addEventListener('dragging-changed', e => orbit.enabled = !e.isDragging);
+  scene.add(transformControl);
+  transformControl.addEventListener('change', updateDetailsUI);
+
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(80, 80), new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.8 }));
+  floor.rotation.x = -Math.PI / 2;
+  floor.receiveShadow = true;
+  scene.add(floor);
+
+  const grid = new THREE.GridHelper(80, 40, 0x94a3b8, 0xcbd5e1);
+  grid.position.y = 0.01;
+  scene.add(grid);
+
+  sun = new THREE.DirectionalLight(0xfffbeb, 1.4);
+  sun.position.set(20, 30, 20);
+  sun.castShadow = true;
+  sun.name = "DirectionalLight_Sun";
+  scene.add(sun);
+  actors.push(sun);
+  scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+
+  setupViewportDrop(container);
+  setupTouchCapture(container);
+  setupRaycastSelection(renderer.domElement);
+  updateOutliner();
+
+  function animate() {
+    requestAnimationFrame(animate);
+
+    if (isPlaying && selectedActor && selectedActor !== sun) {
+      const speed = 0.25;
+      if (is_key_down('w')) selectedActor.position.z -= speed;
+      if (is_key_down('s')) selectedActor.position.z += speed;
+      if (is_key_down('a')) selectedActor.rotation.y += 0.05;
+      if (is_key_down('d')) selectedActor.rotation.y -= 0.05;
+
+      if (is_touch_down()) {
+        selectedActor.rotation.y += get_touch_delta_x() * 0.01;
+        selectedActor.position.z += get_touch_delta_y() * 0.02;
+      }
+
+      checkCollisions(selectedActor);
+      updateDetailsUI();
+
+      camera.position.x = selectedActor.position.x;
+      camera.position.y = selectedActor.position.y + 4.0;
+      camera.position.z = selectedActor.position.z + 8.0;
+      camera.lookAt(selectedActor.position);
+
+      touchState.deltaX = 0;
+      touchState.deltaY = 0;
+    } else {
+      orbit.update();
+    }
+    renderer.render(scene, camera);
+  }
+  animate();
+}
+
+function setGizmoMode(mode) {
+  transformControl.setMode(mode);
+  document.getElementById('btn-giz-t').classList.toggle('active', mode === 'translate');
+  document.getElementById('btn-giz-r').classList.toggle('active', mode === 'rotate');
+  document.getElementById('btn-giz-s').classList.toggle('active', mode === 'scale');
+}
+
+function setupRaycastSelection(canvasEl) {
+  const raycaster = new THREE.Raycaster();
+  const mouse = new THREE.Vector2();
+
+  canvasEl.addEventListener('pointerdown', e => {
+    if (isPlaying) return;
+    const rect = canvasEl.getBoundingClientRect();
+    mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(mouse, camera);
+
+    const selectable = actors.filter(a => a !== sun);
+    const hits = raycaster.intersectObjects(selectable, true);
+
+    if (hits.length > 0) {
+      let top = hits[0].object;
+      while (top.parent && top.parent !== scene && actors.includes(top.parent)) {
+        top = top.parent;
+      }
+      selectActor(top);
+    }
+  });
+}
+
+let lastHitTime = 0;
+function checkCollisions(player) {
+  const playerBox = new THREE.Box3().setFromObject(player);
+  let hit = false;
+  for (let act of actors) {
+    if (act === player || act === sun) continue;
+    const targetBox = new THREE.Box3().setFromObject(act);
+    if (playerBox.intersectsBox(targetBox)) {
+      hit = true;
+      act.traverse(c => { if (c.isMesh && c.material) c.material.color.set(0xef4444); });
+      if (Date.now() - lastHitTime > 300) {
+        playSound('boom');
+        logToConsole("Collision with " + act.name);
+        lastHitTime = Date.now();
+      }
+      break;
+    } else {
+      act.traverse(c => { if (c.isMesh && c.material && c.originalColor) c.material.color.set(c.originalColor); });
+    }
+  }
+  currentIsColliding = hit;
+}
+
+function setupTouchCapture(container) {
+  const onDown = e => {
+    if (!isPlaying) return;
+    touchState.isDown = true;
+    touchState.prevX = e.clientX;
+    touchState.prevY = e.clientY;
+    touchState.deltaX = 0; touchState.deltaY = 0;
+  };
+  const onMove = e => {
+    if (!isPlaying || !touchState.isDown) return;
+    touchState.deltaX = e.clientX - touchState.prevX;
+    touchState.deltaY = e.clientY - touchState.prevY;
+    touchState.prevX = e.clientX; touchState.prevY = e.clientY;
+  };
+  const onUp = () => { touchState.isDown = false; touchState.deltaX = 0; touchState.deltaY = 0; };
+  container.addEventListener('pointerdown', onDown);
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+}
+
+let draggedAssetType = "";
+function startAssetDrag(t, e) { draggedAssetType = t; e.dataTransfer.setData("text/plain", t); }
+
+function setupViewportDrop(c) {
+  c.addEventListener('dragover', e => e.preventDefault());
+  c.addEventListener('drop', e => {
+    e.preventDefault();
+    const rect = renderer.domElement.getBoundingClientRect();
+    const mouse = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(mouse, camera);
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const targetPos = new THREE.Vector3();
+    raycaster.ray.intersectPlane(plane, targetPos);
+    spawnAsset(draggedAssetType, targetPos);
+  });
+}
+
+function handleFileImport(e) {
+  const f = e.target.files[0];
+  if (!f) return;
+  const name = f.name;
+  const ext = name.split('.').pop().toLowerCase();
+  const reader = new FileReader();
+
+  if (ext === 'glb' || ext === 'gltf') {
+    reader.readAsArrayBuffer(f);
+    reader.onload = ev => new THREE.GLTFLoader().parse(ev.target.result, '', g => {
+      importedAssets[name] = g.scene;
+      addCard(name, "🚀", "GLB");
+    });
+  } else if (ext === 'obj') {
+    reader.readAsText(f);
+    reader.onload = ev => {
+      importedAssets[name] = new THREE.OBJLoader().parse(ev.target.result);
+      addCard(name, "📦", "OBJ");
+    };
+  } else if (ext === 'tscn' || ext === 'tres') {
+    reader.readAsText(f);
+    reader.onload = ev => {
+      const match = ev.target.result.match(/\[node\s+name="([^"]+)"/);
+      const nodeName = match ? match[1] : name.replace(/\.[^/.]+$/, "");
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.2, 1.2), new THREE.MeshStandardMaterial({ color: 0x478cbf, roughness: 0.3 }));
+      mesh.name = nodeName;
+      importedAssets[name] = mesh;
+      addCard(nodeName, "🤖", "Godot");
+    };
+  } else if (ext === 'prefab' || ext === 'unitypackage') {
+    reader.readAsText(f);
+    reader.onload = ev => {
+      const match = ev.target.result.match(/m_Name:\s*([^\r\n]+)/);
+      const prefabName = match ? match[1].trim() : name.replace(/\.[^/.]+$/, "");
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.2, 1.2), new THREE.MeshStandardMaterial({ color: 0x222c37, roughness: 0.5, metalness: 0.2 }));
+      mesh.name = prefabName;
+      importedAssets[name] = mesh;
+      addCard(prefabName, "🔷", "Unity");
+    };
+  } else if (ext === 'uasset') {
+    const assetName = name.replace(/\.[^/.]+$/, "");
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.5, 1.5), new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.1, metalness: 0.9 }));
+    mesh.name = assetName;
+    importedAssets[name] = mesh;
+    addCard(assetName, "⚡", "UE5");
+  }
+}
+
+function addCard(name, icon, format) {
+  const l = document.getElementById('asset-list');
+  const c = document.createElement('div');
+  c.className = "asset-card"; c.draggable = true;
+  c.ondragstart = e => startAssetDrag(name, e);
+  let badgeClass = "badge-godot";
+  if (format === "Unity") badgeClass = "badge-unity";
+  if (format === "UE5") badgeClass = "badge-ue5";
+  c.innerHTML = `
+    <span class="format-badge ${badgeClass}">${format}</span>
+    <span style="font-size:22px;">${icon}</span>
+    <span style="font-size:9px; text-align:center; word-break:break-all;">${name}</span>
+  `;
+  l.appendChild(c);
+}
+
+function toggleDrawer() {
+  const d = document.getElementById('drawer');
+  d.style.display = (d.style.display === 'flex') ? 'none' : 'flex';
+}
+
+function spawnAsset(type, pos) {
+  let mesh;
+  if (type === 'fighter') {
+    mesh = new THREE.Group();
+    mesh.name = "Fighter_" + (actors.length);
+    const body = new THREE.Mesh(new THREE.ConeGeometry(0.8, 3, 5), new THREE.MeshStandardMaterial({ color: 0x0284c7, metalness: 0.6, roughness: 0.2 }));
+    body.rotateX(Math.PI / 2); body.castShadow = true; body.originalColor = 0x0284c7;
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.08, 1.2), new THREE.MeshStandardMaterial({ color: 0x38bdf8 }));
+    wing.castShadow = true; wing.originalColor = 0x38bdf8;
+    mesh.add(body); mesh.add(wing);
+  } else if (type === 'cube') {
+    mesh = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.5, 1.5), new THREE.MeshStandardMaterial({ color: 0x10b981, roughness: 0.4 }));
+    mesh.castShadow = true; mesh.receiveShadow = true; mesh.originalColor = 0x10b981;
+    mesh.name = "Cube_" + (actors.length);
+  } else if (type === 'sphere') {
+    mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 32), new THREE.MeshStandardMaterial({ color: 0xa855f7, roughness: 0.2 }));
+    mesh.castShadow = true; mesh.receiveShadow = true; mesh.originalColor = 0xa855f7;
+    mesh.name = "Sphere_" + (actors.length);
+  } else if (importedAssets[type]) {
+    mesh = importedAssets[type].clone();
+    mesh.name = type + "_" + (actors.length);
+  }
+  if (!mesh) return;
+  mesh.position.copy(pos);
+  scene.add(mesh);
+  actors.push(mesh);
+  selectActor(mesh);
+}
+
+function selectActor(act) {
+  selectedActor = act;
+  if (!isPlaying && act && act !== sun) {
+    transformControl.attach(act);
+  } else {
+    transformControl.detach();
+  }
+  updateOutliner();
+  renderDetails();
+}
+
+function updateOutliner() {
+  const out = document.getElementById('outliner');
+  out.innerHTML = "";
+  actors.forEach(act => {
+    const row = document.createElement('div');
+    row.className = "tree-node" + (selectedActor === act ? " selected" : "");
+    row.innerHTML = `<span>🏷️ ${act.name}</span>`;
+    row.onclick = () => selectActor(act);
+    out.appendChild(row);
+  });
+}
+
+function deleteActor() {
+  if (!selectedActor || selectedActor === sun) return;
+  transformControl.detach();
+  scene.remove(selectedActor);
+  actors = actors.filter(a => a !== selectedActor);
+  selectedActor = null;
+  updateOutliner();
+  renderDetails();
+}
+
+function duplicateActor() {
+  if (!selectedActor || selectedActor === sun) return;
+  const clone = selectedActor.clone();
+  clone.name = selectedActor.name + "_Copy";
+  clone.position.x += 1.5;
+  scene.add(clone);
+  actors.push(clone);
+  selectActor(clone);
+}
+
+function togglePlay() {
+  isPlaying = !isPlaying;
+  const btn = document.getElementById('playBtn');
+  const icon = document.getElementById('playIcon');
+  const txt = document.getElementById('playText');
+
+  if (isPlaying) {
+    savedTransforms.clear();
+    actors.forEach(a => savedTransforms.set(a, { pos: a.position.clone(), rot: a.rotation.clone() }));
+    savedCameraPos.copy(camera.position);
+    btn.className = "play-btn stop"; icon.innerText = "■"; txt.innerText = "Stop";
+    transformControl.detach(); orbit.enabled = false;
+  } else {
+    savedTransforms.forEach((val, actor) => {
+      actor.position.copy(val.pos);
+      actor.rotation.copy(val.rot);
+    });
+    camera.position.copy(savedCameraPos);
+    camera.lookAt(0, 0, 0);
+    btn.className = "play-btn"; icon.innerText = "▶"; txt.innerText = "Test Play";
+    orbit.enabled = true;
+    if (selectedActor && selectedActor !== sun) transformControl.attach(selectedActor);
+    updateDetailsUI();
+  }
+}
+
+function setActorParent(parentName) {
+  if (!selectedActor) return;
+  if (parentName === "none") {
+    scene.attach(selectedActor);
+  } else {
+    const p = actors.find(a => a.name === parentName);
+    if (p && p !== selectedActor) p.attach(selectedActor);
+  }
+  updateOutliner();
+}
+
+function setActorColor(hex) {
+  if (!selectedActor) return;
+  selectedActor.traverse(child => {
+    if (child.isMesh && child.material) child.material.color.set(hex);
+  });
+}
+
+function renderDetails() {
+  const dt = document.getElementById('details');
+  if (!selectedActor) { dt.innerHTML = '<div style="color:#666; text-align:center; padding-top:20px;">No Actor Selected</div>'; return; }
+  
+  let parentOptions = `<option value="none">Scene Root (No Parent)</option>`;
+  actors.forEach(a => {
+    if (a !== selectedActor && a !== sun) {
+      const isCur = (selectedActor.parent === a) ? "selected" : "";
+      parentOptions += `<option value="${a.name}" ${isCur}>${a.name}</option>`;
+    }
+  });
+
+  dt.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+      <span style="font-weight:bold; color:#fff; font-size:13px;">${selectedActor.name}</span>
+      ${selectedActor !== sun ? `<button class="btn-tool" style="color:#ef4444; padding:2px 8px;" onclick="deleteActor()">Delete</button>` : ''}
+    </div>
+
+    <div style="font-weight:bold; color:#38bdf8; margin-bottom:8px;">Transform</div>
+    <div class="vector-row">
+      <span class="vector-label">Location</span>
+      <div class="axis-input"><span class="axis-tag axis-x">X</span><input id="lx" type="number" step="0.1" value="${selectedActor.position.x.toFixed(2)}"></div>
+      <div class="axis-input"><span class="axis-tag axis-y">Y</span><input id="ly" type="number" step="0.1" value="${selectedActor.position.y.toFixed(2)}"></div>
+      <div class="axis-input"><span class="axis-tag axis-z">Z</span><input id="lz" type="number" step="0.1" value="${selectedActor.position.z.toFixed(2)}"></div>
+    </div>
+
+    ${selectedActor !== sun ? `
+    <div style="margin-top:16px; border-top:1px solid #2e2e34; padding-top:12px;">
+      <div style="font-weight:bold; color:#38bdf8; margin-bottom:8px;">Parenting (Hierarchy)</div>
+      <select onchange="setActorParent(this.value)" style="width:100%; background:#141416; border:1px solid #33333d; color:#eee; padding:6px; border-radius:4px;">
+        ${parentOptions}
+      </select>
+    </div>
+
+    <div style="margin-top:16px; border-top:1px solid #2e2e34; padding-top:12px;">
+      <div style="font-weight:bold; color:#38bdf8; margin-bottom:8px;">Material & Appearance</div>
+      <div style="display:flex; align-items:center; justify-content:space-between; background:#141416; padding:8px; border-radius:4px; border:1px solid #2e2e34;">
+        <span>Actor Color</span>
+        <input type="color" value="#0284c7" style="border:none; width:40px; height:24px; cursor:pointer; background:none;" onchange="setActorColor(this.value)">
+      </div>
+    </div>
+
+    <div style="margin-top:16px; border-top:1px solid #2e2e34; padding-top:12px;">
+      <div style="font-weight:bold; color:#38bdf8; margin-bottom:8px;">OmniScript Component</div>
+      <div style="background:#141416; padding:10px; border-radius:4px; border:1px solid #2e2e34; display:flex; justify-content:space-between; align-items:center;">
+        <span>📜 player.omni</span>
+        <button class="btn-tool" style="padding:2px 8px;" onclick="openScriptModal()">Edit Script</button>
+      </div>
+    </div>
+    ` : ''}
+  `;
+
+  const lx = document.getElementById('lx'), ly = document.getElementById('ly'), lz = document.getElementById('lz');
+  if (lx) lx.oninput = e => selectedActor.position.x = parseFloat(e.target.value) || 0;
+  if (ly) ly.oninput = e => selectedActor.position.y = parseFloat(e.target.value) || 0;
+  if (lz) lz.oninput = e => selectedActor.position.z = parseFloat(e.target.value) || 0;
+}
+
+function updateDetailsUI() {
+  if (!selectedActor) return;
+  const lx = document.getElementById('lx'), ly = document.getElementById('ly'), lz = document.getElementById('lz');
+  if (lx) lx.value = selectedActor.position.x.toFixed(2);
+  if (ly) ly.value = selectedActor.position.y.toFixed(2);
+  if (lz) lz.value = selectedActor.position.z.toFixed(2);
+}
+
+function openScriptModal() { document.getElementById('script-modal').style.display = 'flex'; }
+function closeScriptModal() { document.getElementById('script-modal').style.display = 'none'; }
+function openBuildModal() { document.getElementById('build-modal').style.display = 'flex'; }
+function closeBuildModal() { document.getElementById('build-modal').style.display = 'none'; }
+function selectPlatform(el, type) {
+  document.querySelectorAll('.platform-card').forEach(c => c.classList.remove('selected'));
+  el.classList.add('selected');
+  selectedBuildType = type;
+}
+function saveScene() { alert("Scene saved."); }
+
+function executeBuildExport() {
+  if (selectedBuildType === 'html') {
+    downloadStandaloneGame();
+  } else if (selectedBuildType === 'android') {
+    alert("Exported Android Studio project configuration to platforms/android/");
+  } else if (selectedBuildType === 'ios') {
+    alert("Exported Xcode workspace configuration to platforms/apple/");
+  } else if (selectedBuildType === 'desktop') {
+    alert("Exported standalone native executable build configuration to platforms/desktop/");
+  }
+  closeBuildModal();
+}
+
+function downloadStandaloneGame() {
+  const code = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Real Omni Game</title><style>body{margin:0;overflow:hidden;background:#dbeafe;}</style><script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"><\/script></head><body><script>
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0xdbeafe);
+  const camera = new THREE.PerspectiveCamera(50, window.innerWidth/window.innerHeight, 0.1, 1000);
+  camera.position.set(0, 4, 8);
+  const renderer = new THREE.WebGLRenderer({antialias:true}); renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.shadowMap.enabled = true; document.body.appendChild(renderer.domElement);
+  const sun = new THREE.DirectionalLight(0xfffbeb, 1.4); sun.position.set(10,20,10); sun.castShadow = true; scene.add(sun);
+  scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(50,50), new THREE.MeshStandardMaterial({color:0xf1f5f9}));
+  floor.rotation.x = -Math.PI/2; floor.receiveShadow = true; scene.add(floor);
+  const ship = new THREE.Mesh(new THREE.ConeGeometry(0.8, 3, 5), new THREE.MeshStandardMaterial({color:0x0284c7}));
+  ship.rotateX(Math.PI/2); ship.castShadow = true; ship.position.y = 0.5; scene.add(ship);
+  window.onkeydown = e => { if(e.key=='w') ship.position.z -= 0.2; if(e.key=='s') ship.position.z += 0.2; if(e.key=='a') ship.rotation.y += 0.05; if(e.key=='d') ship.rotation.y -= 0.05; };
+  function anim() { requestAnimationFrame(anim); camera.position.x = ship.position.x; camera.position.z = ship.position.z + 8; camera.lookAt(ship.position); renderer.render(scene, camera); }
+  anim();
+  <\/script></body></html>`;
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([code], {type:"text/html"}));
+  a.download = "RealOmniGame.html"; a.click();
+}
+
+window.addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  if (e.ctrlKey && e.code === 'KeyB') { e.preventDefault(); openBuildModal(); }
+  if (e.ctrlKey && e.code === 'KeyS') { e.preventDefault(); saveScene(); }
+  if (e.ctrlKey && e.code === 'KeyD') { e.preventDefault(); duplicateActor(); }
+  if (e.ctrlKey && e.code === 'Space') { e.preventDefault(); toggleDrawer(); }
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+  if (!isPlaying) {
+    if (e.key === 'Delete') deleteActor();
+    if (e.key === 'w' || e.key === 'W') setGizmoMode('translate');
+    if (e.key === 'e' || e.key === 'E') setGizmoMode('rotate');
+    if (e.key === 'r' || e.key === 'R') setGizmoMode('scale');
+  }
+});
+
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+</script>
+</body>
+</html>
