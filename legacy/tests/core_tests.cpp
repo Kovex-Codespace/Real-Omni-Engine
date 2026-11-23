@@ -1,11 +1,19 @@
 #include "roe_api.h"
 
-#include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <iostream>
 #include <limits>
 
 namespace {
+
+void require(bool condition, const char* message) {
+    if (!condition) {
+        std::cerr << "FAILED: " << message << '\n';
+        std::abort();
+    }
+}
 
 bool near(float lhs, float rhs, float epsilon = 0.001f) {
     return std::fabs(lhs - rhs) <= epsilon;
@@ -13,31 +21,43 @@ bool near(float lhs, float rhs, float epsilon = 0.001f) {
 
 void test_lifecycle_and_actor_api() {
     Roe_Initialize();
-    assert(Roe_GetActorCount() == 0);
-    assert(Roe_ECS_GetEntityCount() == 0);
-    assert(Roe_GetEngineVersion() != nullptr);
+    require(Roe_GetActorCount() == 0, "world starts empty");
+    require(Roe_ECS_GetEntityCount() == 0, "ECS count starts empty");
+    require(Roe_GetEngineVersion() != nullptr, "engine version is available");
 
     const uint32_t actor = Roe_CreateActor("Player", 1.0f, 2.0f, 3.0f);
-    assert(actor == 1);
-    assert(Roe_GetActorCount() == 1);
+    require(actor == 1, "first actor receives ID 1");
+    require(Roe_GetActorCount() == 1, "actor count increments");
 
     float x = -1.0f;
     float y = -1.0f;
     float z = -1.0f;
     Roe_GetActorPosition(actor, &x, &y, &z);
-    assert(near(x, 1.0f) && near(y, 2.0f) && near(z, 3.0f));
+    require(near(x, 1.0f) && near(y, 2.0f) && near(z, 3.0f),
+            "actor position can be read");
 
     Roe_SetActorPosition(actor, 4.0f, 5.0f, 6.0f);
     Roe_GetActorPosition(actor, &x, &y, &z);
-    assert(near(x, 4.0f) && near(y, 5.0f) && near(z, 6.0f));
+    require(near(x, 4.0f) && near(y, 5.0f) && near(z, 6.0f),
+            "actor position can be changed");
 
     Roe_GetActorPosition(999, &x, &y, &z);
-    assert(near(x, 0.0f) && near(y, 0.0f) && near(z, 0.0f));
+    require(near(x, 0.0f) && near(y, 0.0f) && near(z, 0.0f),
+            "invalid actor reads return zeroes");
+
     Roe_GetActorPosition(actor, nullptr, &y, nullptr);
-    assert(near(y, 5.0f));
+    require(near(y, 5.0f), "nullable position outputs are accepted");
+
+    Roe_SetActorPosition(actor, std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f);
+    Roe_GetActorPosition(actor, &x, &y, &z);
+    require(near(x, 4.0f), "non-finite positions are ignored");
+
+    require(Roe_CreateActor("Invalid", std::numeric_limits<float>::infinity(),
+                            0.0f, 0.0f) == 0,
+            "non-finite actor creation is rejected");
 
     Roe_Shutdown();
-    assert(Roe_GetActorCount() == 0);
+    require(Roe_GetActorCount() == 0, "shutdown clears the world");
 }
 
 void test_physics_and_invalid_delta() {
@@ -50,31 +70,37 @@ void test_physics_and_invalid_delta() {
     float y = 0.0f;
     float z = 0.0f;
     Roe_GetActorPosition(actor, &x, &y, &z);
-    assert(near(y, 10.0f));
+    require(near(y, 10.0f), "NaN delta time is ignored");
+
+    Roe_Tick(-0.1f);
+    Roe_GetActorPosition(actor, &x, &y, &z);
+    require(near(y, 10.0f), "negative delta time is ignored");
 
     Roe_Tick(0.1f);
     Roe_GetActorPosition(actor, &x, &y, &z);
-    assert(y < 10.0f && y > 9.0f);
+    require(y < 10.0f && y > 9.0f, "gravity updates enabled bodies");
 
     Roe_ApplyForce(actor, 10.0f, 0.0f, 0.0f);
     Roe_Tick(0.1f);
     Roe_GetActorPosition(actor, &x, &y, &z);
-    assert(x > 0.0f);
+    require(x > 0.0f, "applied force changes actor motion");
     Roe_Shutdown();
 }
 
 void test_ecs_compatibility_and_input() {
     Roe_Initialize();
     Roe_ECS_SpawnEntities(3);
-    assert(Roe_ECS_GetEntityCount() == 3);
+    require(Roe_ECS_GetEntityCount() == 3, "ECS spawn creates requested actors");
     Roe_ECS_UpdateSystems(1.0f);
-    assert(Roe_GetActorCount() == 3);
+    require(Roe_GetActorCount() == 3, "ECS update preserves actor collection");
 
-    assert(!roe_is_key_down(ROE_KEY_W));
+    require(!roe_is_key_down(ROE_KEY_W), "keys start released");
     roe_set_key_state(ROE_KEY_W, true);
-    assert(roe_is_key_down(ROE_KEY_W));
+    require(roe_is_key_down(ROE_KEY_W), "key press state is readable");
     roe_set_key_state(ROE_KEY_W, false);
-    assert(!roe_is_key_down(ROE_KEY_W));
+    require(!roe_is_key_down(ROE_KEY_W), "key release state is readable");
+    require(!roe_is_key_down(static_cast<RoeKey>(100)), "invalid key query is safe");
+    roe_set_key_state(static_cast<RoeKey>(100), true);
 
     Roe_Shutdown();
 }
@@ -85,5 +111,6 @@ int main() {
     test_lifecycle_and_actor_api();
     test_physics_and_invalid_delta();
     test_ecs_compatibility_and_input();
+    std::cout << "All ROE core tests passed.\n";
     return 0;
 }
