@@ -1,0 +1,31 @@
+name: C++20 Legacy Engine Build
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "legacy/**"
+      - ".github/workflows/cpp-legacy-build.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Configure and build C++20 core
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install C++ build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++
+
+      - name: Configure
+        run: cmake -S legacy -B build/legacy -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build/legacy --parallel 2
