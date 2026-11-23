@@ -1,21 +1,27 @@
 #include "../include/roe_api.h"
-#include <iostream>
 
-static bool g_keys[10] = { false };
+#include <array>
+
+namespace {
+std::array<bool, 10> g_keyStates{};
+}
 
 extern "C" {
 
 bool roe_is_key_down(RoeKey key) {
-    if (key >= 0 && key < 10) {
-        return g_keys[key];
+    const int index = static_cast<int>(key);
+    if (index < 0 || index >= static_cast<int>(g_keyStates.size())) {
+        return false;
     }
-    return false;
+    return g_keyStates[static_cast<std::size_t>(index)];
 }
 
 void roe_set_key_state(RoeKey key, bool is_pressed) {
-    if (key >= 0 && key < 10) {
-        g_keys[key] = is_pressed;
+    const int index = static_cast<int>(key);
+    if (index < 0 || index >= static_cast<int>(g_keyStates.size())) {
+        return;
     }
+    g_keyStates[static_cast<std::size_t>(index)] = is_pressed;
 }
 
-}
+} // extern "C"
