@@ -1,6 +1,12 @@
-name: C++20 Legacy Engine Build
+name: C++20 Engine Build and Tests
 
 on:
+  push:
+    branches:
+      - "agent/**"
+    paths:
+      - "legacy/**"
+      - ".github/workflows/cpp-legacy-build.yml"
   workflow_dispatch:
   pull_request:
     paths:
@@ -11,8 +17,8 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Configure and build C++20 core
+  build-and-test:
+    name: Configure, build, and test C++20 core
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -25,7 +31,10 @@ jobs:
           sudo apt-get install -y cmake ninja-build g++
 
       - name: Configure
-        run: cmake -S legacy -B build/legacy -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S legacy -B build/legacy -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 
       - name: Build
         run: cmake --build build/legacy --parallel 2
+
+      - name: Run tests
+        run: ctest --test-dir build/legacy --output-on-failure
