@@ -78,3 +78,44 @@ function installPanelSplitters(){
  });
 }
 installPanelSplitters();
+
+
+// Assistant provider boundary: deliberately local-only. Replace this adapter later;
+// do not put model/network behavior in the chat presentation layer.
+const assistantProvider = {
+ async sendMessage(message) {
+  return { text: 'You typed: ' + message };
+ }
+};
+function appendChatMessage(message, role) {
+ const row=document.createElement('div');
+ row.className='chat-message '+(role==='user'?'user-message':'assistant-message');
+ const content=document.createElement('div');content.className='message-content';
+ const title=document.createElement('strong');title.textContent=role==='user'?'You':'Omni Assistant';
+ const body=document.createElement('p');body.textContent=message;
+ const time=document.createElement('span');time.className='message-time';time.textContent='LOCAL PLACEHOLDER';
+ content.append(title,body,time);
+ if(role!=='user'){const avatar=document.createElement('span');avatar.className='message-avatar';avatar.textContent='✦';row.append(avatar)}
+ row.append(content);$('chat-messages').append(row);$('chat-messages').scrollTop=$('chat-messages').scrollHeight;
+}
+$('chat-form').addEventListener('submit',async event=>{
+ event.preventDefault();
+ const input=$('chat-input'),message=input.value.trim();
+ if(!message)return;
+ appendChatMessage(message,'user');input.value='';
+ $('chat-send').disabled=true;
+ try{const response=await assistantProvider.sendMessage(message);appendChatMessage(response.text,'assistant')}
+ catch{appendChatMessage('The local placeholder could not respond.','assistant')}
+ finally{$('chat-send').disabled=false;input.focus()}
+});
+$('chat-input').addEventListener('keydown',event=>{
+ if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();$('chat-form').requestSubmit()}
+});
+document.querySelectorAll('[data-right-tab]').forEach(button=>button.addEventListener('click',()=>{
+ const assistant=button.dataset.rightTab==='assistant';
+ document.querySelectorAll('[data-right-tab]').forEach(tab=>{const active=tab===button;tab.classList.toggle('active',active);tab.setAttribute('aria-selected',String(active))});
+ $('inspector-panel').classList.toggle('hidden',assistant);
+ $('assistant-panel').classList.toggle('hidden',!assistant);
+ if(assistant)$('chat-input').focus();
+}));
+$('bottom-import').onclick=()=>$('files').click();
