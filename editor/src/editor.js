@@ -10,7 +10,7 @@ const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(
 scene.add(new THREE.HemisphereLight(0xc9ddff,0x38313a,2));const sun=new THREE.DirectionalLight(0xffffff,2.2);sun.position.set(5,9,4);sun.castShadow=true;scene.add(sun);
 const grid=new THREE.GridHelper(40,40,0x788ba4,0x485769);scene.add(grid);const axes=new THREE.AxesHelper(1.5);scene.add(axes);
 const orbit=new OrbitControls(camera,renderer.domElement);orbit.enableDamping=true;orbit.target.set(0,.7,0);
-const gizmo=new TransformControls(camera,renderer.domElement);scene.add(gizmo.getHelper());
+const gizmo=new TransformControls(camera,renderer.domElement);scene.add(gizmo);
 let selected=null,tool='select',playing=false,paused=false,snapshot=null,listMode=false,serial=0;const objects=[],assets=[];
 gizmo.addEventListener('dragging-changed',e=>orbit.enabled=!e.value&&!playing);gizmo.addEventListener('objectChange',()=>renderInspector());
 function log(s,type=''){const d=document.createElement('div');d.className=type;d.textContent='['+new Date().toLocaleTimeString()+'] '+s;$('console').prepend(d);$('logs').textContent=$('console').children.length}
