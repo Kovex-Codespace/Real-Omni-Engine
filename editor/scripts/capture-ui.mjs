@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 
-const root=resolve('editor');
+const root=resolve('editor/dist');
 const types={'.html':'text/html','.css':'text/css','.js':'text/javascript','.json':'application/json'};
 const server=createServer(async(req,res)=>{
  try{const pathname=decodeURIComponent(new URL(req.url,'http://localhost').pathname);const target=resolve(root,'.'+pathname);if(!target.startsWith(root+sep)&&target!==root)throw new Error('Invalid path');const data=await readFile(target);res.writeHead(200,{'content-type':types[extname(target)]||'application/octet-stream'});res.end(data)}
