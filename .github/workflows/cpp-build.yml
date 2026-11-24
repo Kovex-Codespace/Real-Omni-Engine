@@ -4,39 +4,27 @@ on:
   push:
     branches:
       - "agent/**"
-    paths:
-      - "CMakeLists.txt"
-      - "engine/**"
-      - ".github/workflows/cpp-legacy-build.yml"
   workflow_dispatch:
   pull_request:
-    paths:
-      - "CMakeLists.txt"
-      - "engine/**"
-      - ".github/workflows/cpp-legacy-build.yml"
 
 permissions:
   contents: read
 
 jobs:
   build-and-test:
-    name: Configure, build, and test C++20 core
+    name: Configure, build, and test C++20 engine
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
       - name: Install C++ build tools
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build g++
-
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-
       - name: Build
         run: cmake --build build --parallel 2
-
       - name: Run tests
         run: ctest --test-dir build --output-on-failure
