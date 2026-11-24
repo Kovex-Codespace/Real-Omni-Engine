@@ -14,7 +14,7 @@ When Assimp is available, the optional ROE::Assets target imports .gltf, .glb an
 
 CMake option ROE_ENABLE_ASSIMP controls discovery. Without Assimp the core engine still builds, but the model importer target is omitted. CI installs libassimp-dev and runs a real embedded-buffer glTF triangle import test.
 
-The importer does not yet upload meshes or textures to the GPU, resolve/copy external texture dependencies into a project asset cache, or create scene entities automatically. Those belong to the editor/asset pipeline integration.
+Imported node trees can also be instantiated into the runtime Scene. Each mesh entity retains a shared reference to the source ModelAsset and its mesh index, so CPU-side geometry stays alive while the scene instance exists. This is scene integration only; GPU upload/rendering and external texture copying remain separate unfinished steps.
 
 ## Vulkan 1.2 graphics backend
 
