@@ -1,15 +1,27 @@
-# Renderer architecture and implementation status
+# Renderer and asset pipeline architecture
 
-## Backend-independent renderer foundation
+## Camera
 
-The renderer core provides validated buffer/texture descriptors, generation-checked resource handles, a resource registry, and command recording for clear and vertex-buffer draw operations. The registry remains CPU metadata; backend resource allocation is separate.
+The camera module provides validated look-at view matrices and perspective/orthographic projection matrices using Vulkan's zero-to-one depth convention and framebuffer Y orientation. It is math infrastructure; the current Vulkan off-screen triangle path has not yet consumed camera matrices.
+
+## Model import
+
+When Assimp is available, the optional ROE::Assets target imports .gltf, .glb and .fbx files into CPU-side ModelAsset data:
+- triangle mesh positions, normals, UV0 and indexed triangle faces;
+- material base color, metallic/roughness factors and base-color texture path;
+- node names, local transforms, parent indices and references to imported meshes;
+- validation of finite vertex data, triangle indices, parent ordering and mesh references.
+
+CMake option ROE_ENABLE_ASSIMP controls discovery. Without Assimp the core engine still builds, but the model importer target is omitted. CI installs libassimp-dev and runs a real embedded-buffer glTF triangle import test.
+
+The importer does not yet upload meshes or textures to the GPU, resolve/copy external texture dependencies into a project asset cache, or create scene entities automatically. Those belong to the editor/asset pipeline integration.
 
 ## Vulkan 1.2 graphics backend
 
-CMake enables the optional backend only when both Vulkan development files and the `glslc` shader compiler are available. Shader source is kept in `engine/renderer/vulkan/shaders` and compiled into the build directory; generated SPIR-V is never committed.
+CMake enables the optional backend when both Vulkan development files and glslc are available. Shader source is compiled into the build directory; generated SPIR-V is never committed.
 
 Implemented execution path:
-- Vulkan 1.2 instance, physical/logical device and graphics queue selection.
+- Vulkan instance, physical/logical device and graphics queue selection.
 - RGBA8 image allocation with transfer and color-attachment usage.
 - Image view, render pass, framebuffer and graphics pipeline.
 - Runtime viewport/scissor, vertex input, triangle-list rasterization and interpolated vertex colors.
@@ -18,21 +30,19 @@ Implemented execution path:
 - Image-to-host readback with pixel assertions in CI.
 - Target resize with framebuffer/image resource recreation.
 
-The automated test clears a 64x64 target, draws an RGB triangle through a Vulkan graphics pipeline, checks that the center pixel contains interpolated triangle color, verifies that a corner remains the background color, then resizes and tests again. CI installs Mesa's Vulkan software driver so this can run without a discrete GPU.
+The automated test clears a 64x64 target, draws an RGB triangle through a Vulkan graphics pipeline, checks interpolated center-pixel color, verifies the background corner, then resizes and tests again. CI uses Mesa's Vulkan software driver; this does not claim discrete-GPU validation.
 
-This is a real off-screen rasterization milestone, not yet a complete interactive renderer. There is no native window, platform surface, swapchain, presentation loop, depth buffer, indexed mesh support, camera matrices, material system, or asset loader yet.
+## Current limitations
 
-## Resource lifetime and command validation
+- Vulkan rendering is still off-screen and triangle-only; no native window, surface, swapchain or present loop.
+- Depth attachment/testing and indexed persistent GPU mesh drawing are not implemented.
+- Camera matrices are not yet wired into the Vulkan shader/pipeline.
+- Imported model data is CPU-side only and is not yet rendered.
+- No interactive desktop editor shell, docking, viewport gizmos, asset browser or Play-mode UI yet. The intended panel layout and interaction rules are documented in EDITOR_UX.md.
+- DirectX 12 backend, automatic hardware probing and Omni-GI renderer are not implemented.
+- The backend-independent RenderCommandList is not yet connected to Vulkan execution.
+- Scene component storage is a typed-pool foundation, not a cache-optimized production ECS.
 
-Resource handles are valid only while their slot is alive and their generation and kind match. Destroying a resource invalidates its old handle. Buffer sizes and texture dimensions/formats are validated. Command lists reject invalid recording state, stale resources, zero-vertex draws, and out-of-range clear colors.
+## Next integration milestone
 
-## Next milestones
-
-1. Window/platform abstraction and Vulkan surface integration.
-2. Swapchain, frame-in-flight synchronization and present loop.
-3. Persistent GPU buffer management and indexed mesh drawing.
-4. Depth testing, camera matrices, mesh/material integration with Scene.
-5. GLTF/GLB asset import.
-6. DirectX 12 backend sharing the renderer interface.
-
-Fast Test remains the low-cost baseline. Optional effects such as Omni-GI must not be required for basic scene rendering.
+Connect imported indexed meshes, camera matrices and depth testing to a persistent Vulkan resource path, then present the scene in a native window. The editor shell should use the same runtime scene/asset APIs rather than a separate mock scene model.
