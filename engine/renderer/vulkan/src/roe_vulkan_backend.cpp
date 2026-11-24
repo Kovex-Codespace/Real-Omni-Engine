@@ -30,6 +30,10 @@ struct VulkanBackend::Impl {
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory image_memory = VK_NULL_HANDLE;
     VkImageView image_view = VK_NULL_HANDLE;
+    VkImage depth_image = VK_NULL_HANDLE;
+    VkDeviceMemory depth_memory = VK_NULL_HANDLE;
+    VkImageView depth_view = VK_NULL_HANDLE;
+    VkFormat depth_format = VK_FORMAT_D32_SFLOAT;
     VkFramebuffer framebuffer = VK_NULL_HANDLE;
     VkBuffer readback_buffer = VK_NULL_HANDLE;
     VkDeviceMemory readback_memory = VK_NULL_HANDLE;
@@ -99,20 +103,30 @@ struct VulkanBackend::Impl {
             vkDestroyShaderModule(device, vertex_module, nullptr); return false;
         }
 
-        VkAttachmentDescription attachment{};
-        attachment.format = VK_FORMAT_R8G8B8A8_UNORM;
-        attachment.samples = VK_SAMPLE_COUNT_1_BIT;
-        attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-        attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        attachment.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        attachment.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        VkAttachmentDescription attachments[2]{};
+        attachments[0].format = VK_FORMAT_R8G8B8A8_UNORM;
+        attachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
+        attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        attachments[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        attachments[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        attachments[0].initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        attachments[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        attachments[1].format = depth_format;
+        attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
+        attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        attachments[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         VkAttachmentReference color_ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        VkAttachmentReference depth_ref{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
         VkSubpassDescription subpass{};
         subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
         subpass.colorAttachmentCount = 1;
         subpass.pColorAttachments = &color_ref;
+        subpass.pDepthStencilAttachment = &depth_ref;
         VkSubpassDependency dependency{};
         dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
         dependency.dstSubpass = 0;
@@ -120,8 +134,8 @@ struct VulkanBackend::Impl {
         dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
         VkRenderPassCreateInfo pass_info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-        pass_info.attachmentCount = 1;
-        pass_info.pAttachments = &attachment;
+        pass_info.attachmentCount = 2;
+        pass_info.pAttachments = attachments;
         pass_info.subpassCount = 1;
         pass_info.pSubpasses = &subpass;
         pass_info.dependencyCount = 1;
@@ -159,6 +173,12 @@ struct VulkanBackend::Impl {
         raster.lineWidth = 1.0f;
         VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
         multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineDepthStencilStateCreateInfo depth_state{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        depth_state.depthTestEnable = VK_TRUE;
+        depth_state.depthWriteEnable = VK_TRUE;
+        depth_state.depthCompareOp = VK_COMPARE_OP_LESS;
+        depth_state.depthBoundsTestEnable = VK_FALSE;
+        depth_state.stencilTestEnable = VK_FALSE;
         VkPipelineColorBlendAttachmentState blend_attachment{};
         blend_attachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                           VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
@@ -179,6 +199,7 @@ struct VulkanBackend::Impl {
         pipeline_info.pViewportState = &viewport;
         pipeline_info.pRasterizationState = &raster;
         pipeline_info.pMultisampleState = &multisample;
+        pipeline_info.pDepthStencilState = &depth_state;
         pipeline_info.pColorBlendState = &blend;
         pipeline_info.pDynamicState = &dynamic;
         pipeline_info.layout = pipeline_layout;
@@ -193,6 +214,9 @@ struct VulkanBackend::Impl {
     void DestroyTarget() noexcept {
         if (device) {
             if (framebuffer) vkDestroyFramebuffer(device, framebuffer, nullptr);
+            if (depth_view) vkDestroyImageView(device, depth_view, nullptr);
+            if (depth_image) vkDestroyImage(device, depth_image, nullptr);
+            if (depth_memory) vkFreeMemory(device, depth_memory, nullptr);
             if (image_view) vkDestroyImageView(device, image_view, nullptr);
             if (readback_buffer) vkDestroyBuffer(device, readback_buffer, nullptr);
             if (readback_memory) vkFreeMemory(device, readback_memory, nullptr);
@@ -200,6 +224,7 @@ struct VulkanBackend::Impl {
             if (image_memory) vkFreeMemory(device, image_memory, nullptr);
         }
         framebuffer = VK_NULL_HANDLE; image_view = VK_NULL_HANDLE;
+        depth_view = VK_NULL_HANDLE; depth_image = VK_NULL_HANDLE; depth_memory = VK_NULL_HANDLE;
         readback_buffer = VK_NULL_HANDLE; readback_memory = VK_NULL_HANDLE;
         image = VK_NULL_HANDLE; image_memory = VK_NULL_HANDLE;
         width = height = 0; has_contents = false; image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -295,6 +320,10 @@ void record_triangle(VkCommandBuffer command, void* opaque) {
     pass.renderPass = c.render_pass;
     pass.framebuffer = c.base.framebuffer;
     pass.renderArea.extent = {c.base.width, c.base.height};
+    VkClearValue clear_values[2]{};
+    clear_values[1].depthStencil = {1.0f, 0};
+    pass.clearValueCount = 2;
+    pass.pClearValues = clear_values;
     vkCmdBeginRenderPass(command, &pass, VK_SUBPASS_CONTENTS_INLINE);
     VkViewport viewport{0.0f, 0.0f, static_cast<float>(c.base.width), static_cast<float>(c.base.height), 0.0f, 1.0f};
     VkRect2D scissor{{0, 0}, {c.base.width, c.base.height}};
@@ -345,6 +374,9 @@ bool VulkanBackend::Initialize() noexcept {
         VkFormatProperties format{};
         vkGetPhysicalDeviceFormatProperties(candidate, VK_FORMAT_R8G8B8A8_UNORM, &format);
         if (!(format.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) continue;
+        VkFormatProperties depth_properties{};
+        vkGetPhysicalDeviceFormatProperties(candidate, VK_FORMAT_D32_SFLOAT, &depth_properties);
+        if (!(depth_properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) continue;
         std::uint32_t family_count = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(candidate, &family_count, nullptr);
         std::vector<VkQueueFamilyProperties> families(family_count);
@@ -403,9 +435,40 @@ bool VulkanBackend::CreateOffscreenTarget(std::uint32_t width, std::uint32_t hei
     view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     view.subresourceRange.levelCount = 1; view.subresourceRange.layerCount = 1;
     if (vkCreateImageView(s.device, &view, nullptr, &s.image_view) != VK_SUCCESS) { s.DestroyTarget(); return false; }
+    VkImageCreateInfo depth_info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    depth_info.imageType = VK_IMAGE_TYPE_2D;
+    depth_info.format = s.depth_format;
+    depth_info.extent = {width, height, 1};
+    depth_info.mipLevels = 1;
+    depth_info.arrayLayers = 1;
+    depth_info.samples = VK_SAMPLE_COUNT_1_BIT;
+    depth_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    depth_info.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    depth_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    depth_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vkCreateImage(s.device, &depth_info, nullptr, &s.depth_image) != VK_SUCCESS) { s.DestroyTarget(); return false; }
+    VkMemoryRequirements depth_req{};
+    vkGetImageMemoryRequirements(s.device, s.depth_image, &depth_req);
+    memory_type = s.FindMemoryType(depth_req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (memory_type == UINT32_MAX) memory_type = s.FindMemoryType(depth_req.memoryTypeBits, 0);
+    if (memory_type == UINT32_MAX) { s.DestroyTarget(); return false; }
+    VkMemoryAllocateInfo depth_alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    depth_alloc.allocationSize = depth_req.size;
+    depth_alloc.memoryTypeIndex = memory_type;
+    if (vkAllocateMemory(s.device, &depth_alloc, nullptr, &s.depth_memory) != VK_SUCCESS ||
+        vkBindImageMemory(s.device, s.depth_image, s.depth_memory, 0) != VK_SUCCESS) { s.DestroyTarget(); return false; }
+    VkImageViewCreateInfo depth_view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    depth_view.image = s.depth_image;
+    depth_view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    depth_view.format = s.depth_format;
+    depth_view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+    depth_view.subresourceRange.levelCount = 1;
+    depth_view.subresourceRange.layerCount = 1;
+    if (vkCreateImageView(s.device, &depth_view, nullptr, &s.depth_view) != VK_SUCCESS) { s.DestroyTarget(); return false; }
+    VkImageView attachments[] = {s.image_view, s.depth_view};
     VkFramebufferCreateInfo framebuffer{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-    framebuffer.renderPass = s.render_pass; framebuffer.attachmentCount = 1;
-    framebuffer.pAttachments = &s.image_view; framebuffer.width = width; framebuffer.height = height; framebuffer.layers = 1;
+    framebuffer.renderPass = s.render_pass; framebuffer.attachmentCount = 2;
+    framebuffer.pAttachments = attachments; framebuffer.width = width; framebuffer.height = height; framebuffer.layers = 1;
     if (vkCreateFramebuffer(s.device, &framebuffer, nullptr, &s.framebuffer) != VK_SUCCESS) { s.DestroyTarget(); return false; }
     VkBufferCreateInfo buffer{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     buffer.size = static_cast<VkDeviceSize>(width) * height * 4;
