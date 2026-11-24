@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(RealOmniEngine VERSION 0.6.0 LANGUAGES CXX)
+project(RealOmniEngine VERSION 0.1.0 LANGUAGES CXX)
 include(CTest)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,6 +12,7 @@ add_library(roe_core SHARED engine/core/src/roe_core.cpp engine/core/src/roe_c_a
 add_library(ROE::Core ALIAS roe_core)
 target_include_directories(roe_core PUBLIC engine/core/include)
 target_compile_features(roe_core PUBLIC cxx_std_20)
+target_compile_definitions(roe_core PRIVATE ROE_ENGINE_VERSION=\"${PROJECT_VERSION}-dev\")
 
 add_library(roe_scene STATIC engine/scene/src/roe_scene.cpp)
 add_library(ROE::Scene ALIAS roe_scene)
