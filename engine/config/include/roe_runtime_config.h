@@ -28,3 +28,12 @@ constexpr RuntimeValidation ValidateRuntime(const RuntimeConfig& c,const Hardwar
  return {supported,supported&&c.profile==RuntimeProfile::Recommended&&c.omni_gi_enabled};
 }
 } // namespace roe
+
+namespace roe {
+constexpr RuntimeConfig ResolveRuntimeConfig(RuntimeConfig requested,
+                                              const HardwareCapabilities& hardware) noexcept {
+    const RuntimeValidation validation = ValidateRuntime(requested, hardware);
+    requested.omni_gi_enabled = validation.omni_gi_available;
+    return requested;
+}
+} // namespace roe
