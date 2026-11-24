@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 
 const size = 64;
@@ -55,7 +56,8 @@ const png = Buffer.concat([
   chunk('IDAT', deflateSync(scanlines)),
   chunk('IEND', Buffer.alloc(0))
 ]);
-const target = resolve('src-tauri/icons/icon.png');
+const scriptDirectory = dirname(fileURLToPath(import.meta.url));
+const target = resolve(scriptDirectory, '../src-tauri/icons/icon.png');
 await mkdir(dirname(target), { recursive: true });
 await writeFile(target, png);
 console.log('Generated Tauri application icon:', target);
