@@ -276,14 +276,20 @@ void record_draw(VkCommandBuffer command, void* opaque) {
     to_color.subresourceRange.levelCount = 1; to_color.subresourceRange.layerCount = 1;
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &to_color);
-    VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-    pass.renderPass = VK_NULL_HANDLE; // Set below from the framebuffer-compatible pipeline's render pass via context.
-    (void)pass;
-    // Render pass is stored in the draw context's layout-independent companion field.
+    VkBufferMemoryBarrier vertex_ready{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    vertex_ready.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+    vertex_ready.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+    vertex_ready.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    vertex_ready.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    vertex_ready.buffer = c.vertex_buffer;
+    vertex_ready.offset = 0;
+    vertex_ready.size = sizeof(TriangleVertex) * 3;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                         0, 0, nullptr, 1, &vertex_ready, 0, nullptr);
 }
 struct TriangleDrawContext { DrawContext base; VkRenderPass render_pass; };
 void record_triangle(VkCommandBuffer command, void* opaque) {
-    const auto& c = *static_cast<TriangleDrawContext*>(opaque);
+    auto& c = *static_cast<TriangleDrawContext*>(opaque);
     record_draw(command, &c.base);
     VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     pass.renderPass = c.render_pass;
