@@ -1,4 +1,4 @@
-name: C++20 Engine Build and Tests
+name: C++20 Engine Build and UI Preview
 
 on:
   push:
@@ -14,7 +14,7 @@ jobs:
   build-and-test:
     name: Configure, build, and test C++20 engine
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -30,3 +30,21 @@ jobs:
         run: cmake --build build --parallel 2
       - name: Run tests
         run: ctest --test-dir build --output-on-failure
+      - name: Set up Node.js for UI capture
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Playwright
+        run: npm install --prefix editor --no-save --no-package-lock playwright@1.56.1
+      - name: Install Chromium
+        run: npx --yes playwright@1.56.1 install --with-deps chromium
+      - name: Capture editor UI screenshots
+        run: node editor/scripts/capture-ui.mjs
+      - name: Upload editor UI PNG artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-omni-editor-ui-png
+          path: artifacts/editor-ui/*.png
+          if-no-files-found: error
+          retention-days: 14
