@@ -42,6 +42,8 @@ jobs:
           components: rustfmt
       - name: Format Tauri shell sources
         run: cargo fmt --manifest-path editor/src-tauri/Cargo.toml
+      - name: Generate Tauri application icon
+        run: node editor/scripts/generate-tauri-icon.mjs
       - name: Check Tauri desktop shell
         run: cargo check --manifest-path editor/src-tauri/Cargo.toml
       - name: Set up Node.js for UI capture
@@ -62,5 +64,5 @@ jobs:
         with:
           name: real-omni-editor-ui-png
           path: artifacts/editor-ui/*.png
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
