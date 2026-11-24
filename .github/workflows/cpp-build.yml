@@ -14,16 +14,16 @@ jobs:
   build-and-test:
     name: Configure, build, and test C++20 engine
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Install C++ and Vulkan build tools
+      - name: Install C++ and renderer/import dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build g++ libvulkan-dev mesa-vulkan-drivers glslc
+          sudo apt-get install -y cmake ninja-build g++ libvulkan-dev mesa-vulkan-drivers glslc libassimp-dev
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DROE_ENABLE_VULKAN=ON
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DROE_ENABLE_VULKAN=ON -DROE_ENABLE_ASSIMP=ON
       - name: Build
         run: cmake --build build --parallel 2
       - name: Run tests
