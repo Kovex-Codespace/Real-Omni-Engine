@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <string>
 
 namespace {
 
@@ -24,6 +25,7 @@ void test_lifecycle_and_actor_api() {
     require(Roe_GetActorCount() == 0, "world starts empty");
     require(Roe_ECS_GetEntityCount() == 0, "ECS count starts empty");
     require(Roe_GetEngineVersion() != nullptr, "engine version is available");
+    require(std::string(Roe_GetEngineVersion()) == "0.1.0-dev", "engine version matches the v0.1 development build");
 
     const uint32_t actor = Roe_CreateActor("Player", 1.0f, 2.0f, 3.0f);
     require(actor == 1, "first actor receives ID 1");
@@ -102,6 +104,11 @@ void test_ecs_compatibility_and_input() {
     require(!roe_is_key_down(static_cast<RoeKey>(100)), "invalid key query is safe");
     roe_set_key_state(static_cast<RoeKey>(100), true);
 
+    Roe_Shutdown();
+    require(!roe_is_key_down(ROE_KEY_W), "shutdown resets all key states");
+    roe_set_key_state(ROE_KEY_A, true);
+    Roe_Initialize();
+    require(!roe_is_key_down(ROE_KEY_A), "initialize resets all key states");
     Roe_Shutdown();
 }
 
