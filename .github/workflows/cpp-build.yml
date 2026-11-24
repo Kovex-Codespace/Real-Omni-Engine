@@ -18,6 +18,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Validate editor JavaScript module syntax
+        run: node --input-type=module --check < editor/src/editor.js
       - name: Install C++ and renderer/import dependencies
         run: |
           sudo apt-get update
