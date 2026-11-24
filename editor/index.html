@@ -1,1 +1,111 @@
-632f50d02d4f36ec6b08b7cc3bde999820df9f62
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#171b22">
+  <title>Real Omni Engine — Editor</title>
+  <link rel="stylesheet" href="./styles/editor.css">
+  <script type="importmap">
+    {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+  </script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="#" aria-label="Real Omni Engine home"><span class="brand-mark">R</span><span>REAL OMNI <small>ENGINE</small></span></a>
+    <nav class="main-menu" aria-label="Main menu">
+      <button>File</button><button>Edit</button><button>Create</button><button>Assets</button><button>Window</button><button>Help</button>
+    </nav>
+    <div class="project-label"><span class="online-dot"></span><span>My First Project</span><span class="branch-label">· MainScene</span></div>
+    <div class="top-actions"><span class="preview-chip">EDITOR PREVIEW</span><button class="icon-button" title="Settings" aria-label="Settings">⚙</button><button class="avatar" title="Local workspace">RO</button></div>
+  </header>
+
+  <section class="toolbar" aria-label="Editor toolbar">
+    <div class="toolbar-group tool-modes">
+      <button class="tool-button active" data-tool="select" title="Select (Q)"><span>↖</span><small>Select</small></button>
+      <button class="tool-button" data-tool="translate" title="Move (W)"><span>✥</span><small>Move</small></button>
+      <button class="tool-button" data-tool="rotate" title="Rotate (E)"><span>⟳</span><small>Rotate</small></button>
+      <button class="tool-button" data-tool="scale" title="Scale (R)"><span>⤢</span><small>Scale</small></button>
+    </div>
+    <div class="toolbar-group">
+      <button id="grid" class="tool-button compact" title="Toggle grid"><span>▦</span><small>Grid</small></button>
+      <button id="focus" class="tool-button compact" title="Focus selected (F)"><span>◎</span><small>Focus</small></button>
+    </div>
+    <div class="toolbar-group create-tools">
+      <button id="cube" class="tool-button compact"><span>▧</span><small>Cube</small></button>
+      <button id="sphere" class="tool-button compact"><span>◉</span><small>Sphere</small></button>
+      <button id="plane" class="tool-button compact"><span>▱</span><small>Plane</small></button>
+      <button id="empty" class="tool-button compact"><span>◇</span><small>Empty</small></button>
+    </div>
+    <div class="toolbar-spacer"></div>
+    <button id="save" class="secondary-button"><span>↓</span> Save Scene</button>
+    <button id="import" class="secondary-button"><span>＋</span> Import</button>
+    <div class="play-controls"><button id="play" class="play-button">▶ Play</button><button id="pause" class="square-button" disabled title="Pause">Ⅱ</button><button id="stop" class="square-button" disabled title="Stop">■</button></div>
+  </section>
+
+  <div class="layout" id="layout">
+    <aside class="dock left-dock panel">
+      <section class="dock-section hierarchy-section">
+        <div class="panel-heading"><span class="heading-icon">⌘</span><strong>HIERARCHY</strong><span class="panel-count" id="count">0</span><button class="panel-menu" aria-label="Hierarchy menu">···</button></div>
+        <div class="search-wrap"><span>⌕</span><input id="search" class="search-input" placeholder="Search objects..." autocomplete="off"><kbd>⌘ K</kbd></div>
+        <div class="tree" id="tree" role="tree" aria-label="Scene hierarchy"></div>
+        <div class="panel-footer"><span><i class="tiny-dot"></i> Scene</span><button id="emptyimport" title="Import model">＋ Add</button></div>
+      </section>
+      <div class="dock-divider"></div>
+      <section class="dock-section project-section">
+        <div class="panel-heading"><span class="heading-icon">▤</span><strong>PROJECT</strong><button id="list" class="panel-menu" title="Toggle list view">☷</button><button class="panel-menu" aria-label="Project menu">···</button></div>
+        <div class="project-path"><span>Assets</span><span class="path-chevron">›</span><span class="muted">All files</span></div>
+        <div class="assetbar"><input id="assetsearch" placeholder="Filter assets..." aria-label="Filter assets"><button id="import2" title="Import asset">＋</button></div>
+        <div class="assets" id="assets"><div class="empty"><b>▧</b><strong>No assets yet</strong><span>Import a model to begin.</span></div></div>
+      </section>
+    </aside>
+
+    <main class="middle">
+      <section class="viewport panel">
+        <div class="viewport-tabs"><div class="viewport-tab active"><span class="tab-scene-icon">◈</span> Scene <span class="tab-close">×</span></div><button class="add-tab" title="New view">＋</button><div class="viewport-status"><span class="tiny-dot"></span> Perspective <span class="separator">|</span> Lit</div></div>
+        <div class="view" id="view" tabindex="0" aria-label="3D scene viewport">
+          <div class="viewport-toolbar"><button class="view-chip active">Perspective</button><button class="view-chip">Shaded</button></div>
+          <div class="hint" id="hint"><span class="hint-orbit">✥</span><strong>Welcome to your scene</strong><small>Drag to orbit · Scroll to zoom · Right-click to pan</small><small>W / E / R to transform · F to focus</small></div>
+          <div class="viewfoot"><span id="campos">Camera · 8.0, 6.0, 10.0</span><span>WORLD SPACE　·　METERS</span></div>
+        </div>
+      </section>
+      <div class="dock-divider horizontal"></div>
+      <section class="bottom panel">
+        <div class="bottom-tabs"><button data-tab="assets" class="tab active">▤　Project</button><button data-tab="console" class="tab">▣　Console <span id="logs" class="tab-count">0</span></button><span class="tabs-spacer"></span><span class="bottom-hint">Drag assets into the Scene to place them</span></div>
+        <div class="assetbar bottom-assetbar" id="assetbar"><span class="folder-label">Assets</span><span class="folder-divider">/</span><span class="muted">All files</span><input id="assetsearch-bottom" class="hidden" aria-hidden="true"><button id="bottom-import" title="Import assets">＋ Import</button></div>
+        <div class="assets bottom-assets hidden" id="assets-bottom"></div>
+        <div class="console hidden" id="console" aria-live="polite"></div>
+      </section>
+    </main>
+
+    <aside class="dock right-dock panel">
+      <div class="right-tabs" role="tablist">
+        <button class="right-tab active" data-right-tab="inspector" role="tab" aria-selected="true">Inspector</button>
+        <button class="right-tab" data-right-tab="assistant" role="tab" aria-selected="false"><span class="sparkle">✦</span> AI Assistant <span class="soon">LOCAL</span></button>
+        <button class="panel-menu" aria-label="Inspector menu">···</button>
+      </div>
+      <section id="inspector-panel" class="right-panel inspector-panel">
+        <div class="panel-heading inspector-heading"><span class="heading-icon">◈</span><strong>OBJECT INSPECTOR</strong><span class="panel-menu">···</span></div>
+        <div class="inspect" id="inspect"><div class="empty"><b>◉</b><strong>Nothing selected</strong><span>Select an object in the Scene or Hierarchy to inspect its properties.</span></div></div>
+      </section>
+      <section id="assistant-panel" class="right-panel assistant-panel hidden">
+        <div class="assistant-intro"><div class="assistant-orb">✦</div><div><strong>Omni Assistant</strong><span>Future AI integration point</span></div><span class="local-badge">LOCAL DEMO</span></div>
+        <div class="assistant-notice"><span>ⓘ</span><p>This is a UI-only placeholder. No AI model, network request, or project automation is connected.</p></div>
+        <div class="chat-messages" id="chat-messages" aria-live="polite">
+          <div class="chat-message assistant-message"><span class="message-avatar">✦</span><div class="message-content"><strong>Omni Assistant</strong><p>Hi! This panel is ready for a future assistant connection. For now, it simply echoes what you type.</p><span class="message-time">LOCAL PLACEHOLDER</span></div></div>
+        </div>
+        <form class="chat-composer" id="chat-form">
+          <textarea id="chat-input" rows="2" placeholder="Message Omni Assistant..." aria-label="Message Omni Assistant"></textarea>
+          <div class="composer-bottom"><span>Enter to send · Shift + Enter for newline</span><button type="submit" id="chat-send" aria-label="Send message">↑</button></div>
+        </form>
+        <div class="assistant-footer"><span class="tiny-dot"></span> Offline demo · No model connected</div>
+      </section>
+    </aside>
+  </div>
+
+  <footer class="statusbar"><span><i class="tiny-dot"></i> <b id="status">Ready</b></span><span>ROE C++20　·　EDITOR UX PREVIEW</span><span class="status-spacer"></span><span>VULKAN BACKEND　·　NOT CONNECTED</span><span>⌁　LOCAL WORKSPACE</span></footer>
+  <input id="files" type="file" accept=".glb,.gltf,.fbx" multiple hidden>
+  <div id="toasts" aria-live="polite"></div>
+  <script type="module" src="./src/editor.js"></script>
+</body>
+</html>
