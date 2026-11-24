@@ -38,7 +38,15 @@ $('import').onclick=$('import2').onclick=$('emptyimport').onclick=()=>$('files')
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{const tab=b.dataset.tab;document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('active',x===b));$('console').classList.toggle('hidden',tab!=='console');$('build-output').classList.toggle('hidden',tab!=='output')});
 view.ondragover=e=>{e.preventDefault();view.classList.add('dragover')};view.ondragleave=()=>view.classList.remove('dragover');function handleDrop(e){e.preventDefault();view.classList.remove('dragover');if(e.dataTransfer.files.length){[...e.dataTransfer.files].forEach(importFile);return}const name=e.dataTransfer.getData('text/plain');const asset=assets.find(a=>a.name===name);if(asset?.root){const copy=asset.root.clone(true);copy.name=asset.root.name+' Copy';addObject(copy,'Imported Model',asset);frame(copy);log('Placed '+asset.name+' in the Scene.','ok')}}view.ondrop=handleDrop;$('assets').ondragover=e=>e.preventDefault();$('assets').ondrop=e=>{if(e.dataTransfer.files.length){e.preventDefault();[...e.dataTransfer.files].forEach(importFile)}};
 window.addEventListener('keydown',e=>{if(e.target.matches('input,textarea'))return;const k=e.key.toLowerCase();if(k==='q')setTool('select');if(k==='w')setTool('translate');if(k==='e')setTool('rotate');if(k==='r')setTool('scale');if(k==='f'&&selected)frame(selected);if(k==='delete'&&selected&&!playing){scene.remove(selected);objects.splice(objects.indexOf(selected),1);selected=null;gizmo.detach();renderTree();renderInspector();$('hint').classList.toggle('hide',objects.length>0);log('Object deleted.')}if((e.ctrlKey||e.metaKey)&&k==='s'){e.preventDefault();save()}if(e.key==='Escape'&&playing)playMode(false)});
-function animate(){requestAnimationFrame(animate);if(!paused){orbit.update();renderer.render(scene,camera)}$('campos').textContent='Camera · '+camera.position.toArray().map(v=>v.toFixed(1)).join(', ')}animate();primitive('cube');log('3D viewport ready. Import GLB, glTF or FBX models.','ok');status('Ready · Drop a model into the viewport to import');
+function animate(){requestAnimationFrame(animate);if(!paused){orbit.update();renderer.render(scene,camera)}$('campos').textContent='Camera · '+camera.position.toArray().map(v=>v.toFixed(1)).join(', ')}animate();
+const projectQuery=new URLSearchParams(location.search);
+const activeProject=projectQuery.get('project')||'Untitled Project';
+document.querySelector('.project-label span:nth-child(2)').textContent=activeProject;
+document.title='Real Omni Engine — '+activeProject;
+log('3D viewport ready. Import GLB, glTF or FBX models.','ok');
+status('Ready · Drop a model into the viewport to import');
+if(projectQuery.get('template')==='2d')toast('2D starter project selected. 2D renderer integration is not implemented yet.');
+if(projectQuery.get('template')==='empty')log('Empty project opened.');
 
 let pointerStart=null;
 renderer.domElement.addEventListener('pointerdown',e=>{pointerStart={x:e.clientX,y:e.clientY,button:e.button}});
