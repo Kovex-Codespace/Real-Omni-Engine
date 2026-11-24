@@ -1,6 +1,55 @@
 #include "roe_model_scene.h"
+#include <algorithm>
+#include <cmath>
 #include <exception>
+
 namespace roe {
+namespace {
+bool apply_imported_transform(Entity entity, const Mat4& matrix) noexcept {
+    auto* transform = entity.LocalTransform();
+    if (!transform) return false;
+
+    const auto length = [&matrix](int offset) {
+        const float x = matrix.values[offset];
+        const float y = matrix.values[offset + 1];
+        const float z = matrix.values[offset + 2];
+        return std::sqrt(x * x + y * y + z * z);
+    };
+    const float sx = length(0), sy = length(4), sz = length(8);
+    if (!std::isfinite(sx) || !std::isfinite(sy) || !std::isfinite(sz) ||
+        sx < 1.0e-7f || sy < 1.0e-7f || sz < 1.0e-7f) return false;
+
+    // Assimp matrices are converted to ROE's column-major Mat4 at import time.
+    // Extract translation and scale, then recover XYZ Euler angles from the
+    // normalized rotation basis (R = Rz * Ry * Rx).
+    const float r00 = matrix.values[0] / sx;
+    const float r10 = matrix.values[1] / sx;
+    const float r20 = matrix.values[2] / sx;
+    const float r21 = matrix.values[6] / sy;
+    const float r22 = matrix.values[10] / sz;
+    const float r01 = matrix.values[4] / sy;
+    const float r11 = matrix.values[5] / sy;
+    const float r12 = matrix.values[9] / sz;
+
+    constexpr float radians_to_degrees = 57.29577951308232f;
+    const float y = std::asin(std::clamp(-r20, -1.0f, 1.0f));
+    const float cy = std::cos(y);
+    float x = 0.0f, z = 0.0f;
+    if (std::abs(cy) > 1.0e-6f) {
+        x = std::atan2(r21, r22);
+        z = std::atan2(r10, r00);
+    } else {
+        x = std::atan2(-r12, r11);
+    }
+
+    transform->position = {matrix.values[12], matrix.values[13], matrix.values[14]};
+    transform->rotation = {x * radians_to_degrees, y * radians_to_degrees, z * radians_to_degrees};
+    transform->scale = {sx, sy, sz};
+    return std::isfinite(transform->position.x) && std::isfinite(transform->position.y) &&
+           std::isfinite(transform->position.z);
+}
+} // namespace
+
 bool ModelInstance::IsValid() const noexcept {
  if(!root.IsValid())return false;
  for(const auto& node:nodes)if(!node.IsValid())return false;
@@ -15,6 +64,8 @@ ModelInstantiateResult InstantiateModel(Scene& scene,std::shared_ptr<const Model
   result.instance.nodes.reserve(asset->nodes.size());
   for(const auto& source:asset->nodes){
    auto node=scene.CreateEntity(source.name.empty()?"Model Node":source.name.c_str());
+   if (!apply_imported_transform(node, source.local_transform))
+       throw std::runtime_error("Imported node has a singular or invalid transform: " + source.name);
    node.AddComponent<ImportedNodeTransform>(ImportedNodeTransform{source.local_transform});
    result.instance.nodes.push_back(node);
   }
