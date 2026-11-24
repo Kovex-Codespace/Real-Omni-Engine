@@ -2,49 +2,37 @@
 
 ## Backend-independent renderer foundation
 
-The core renderer module provides:
-- Buffer and 2D texture descriptors.
-- Generation-checked CPU-side resource identities.
-- Command recording for clear-color and vertex-buffer draw operations.
-- Validation of resource lifetime, command-list state, vertex count, and color range.
+The renderer core provides validated buffer/texture descriptors, generation-checked resource handles, a resource registry, and command recording for clear and vertex-buffer draw operations. The registry remains CPU metadata; backend resource allocation is separate.
 
-The resource registry is metadata only. GPU allocation and command execution are backend responsibilities.
+## Vulkan 1.2 graphics backend
 
-## Vulkan 1.2 off-screen backend
+CMake enables the optional backend only when both Vulkan development files and the `glslc` shader compiler are available. Shader source is kept in `engine/renderer/vulkan/shaders` and compiled into the build directory; generated SPIR-V is never committed.
 
-When the Vulkan SDK is found and ROE_ENABLE_VULKAN is enabled, CMake builds the optional Vulkan backend.
+Implemented execution path:
+- Vulkan 1.2 instance, physical/logical device and graphics queue selection.
+- RGBA8 image allocation with transfer and color-attachment usage.
+- Image view, render pass, framebuffer and graphics pipeline.
+- Runtime viewport/scissor, vertex input, triangle-list rasterization and interpolated vertex colors.
+- Host-visible vertex upload buffer and GPU draw submission.
+- Explicit image layout and memory barriers.
+- Image-to-host readback with pixel assertions in CI.
+- Target resize with framebuffer/image resource recreation.
 
-The first backend milestone:
-- Requests a Vulkan 1.2 instance.
-- Selects a physical device exposing a graphics queue and Vulkan 1.2 support.
-- Creates a logical device and transient command pool.
-- Creates an RGBA8 off-screen image and host-visible readback buffer.
-- Records and submits image layout transitions and a GPU clear operation.
-- Copies the rendered image to host memory and exposes individual pixel readback.
-- Releases Vulkan resources in dependency-safe order.
+The automated test clears a 64x64 target, draws an RGB triangle through a Vulkan graphics pipeline, checks that the center pixel contains interpolated triangle color, verifies that a corner remains the background color, then resizes and tests again. CI installs Mesa's Vulkan software driver so this can run without a discrete GPU.
 
-This is a real GPU command submission path, but it is deliberately an off-screen milestone. It does not yet create a native window, surface, swapchain, graphics pipeline, shaders, vertex rasterization, or present frames. A clear operation validates image execution and readback, not the complete mesh-rendering pipeline.
+This is a real off-screen rasterization milestone, not yet a complete interactive renderer. There is no native window, platform surface, swapchain, presentation loop, depth buffer, indexed mesh support, camera matrices, material system, or asset loader yet.
 
-The Vulkan test returns CTest skip code 77 only when no compatible Vulkan 1.2 graphics device is available. CI installs Mesa's Vulkan software driver so this path can be exercised without a discrete GPU.
+## Resource lifetime and command validation
 
-## Resource lifetime rules
+Resource handles are valid only while their slot is alive and their generation and kind match. Destroying a resource invalidates its old handle. Buffer sizes and texture dimensions/formats are validated. Command lists reject invalid recording state, stale resources, zero-vertex draws, and out-of-range clear colors.
 
-A resource handle is valid only while its slot is alive and its generation and kind match. Destroying a resource invalidates the old handle. Reusing a slot increments its generation.
+## Next milestones
 
-Buffer descriptors require a non-zero byte size. Texture descriptors require non-zero dimensions and a known format.
+1. Window/platform abstraction and Vulkan surface integration.
+2. Swapchain, frame-in-flight synchronization and present loop.
+3. Persistent GPU buffer management and indexed mesh drawing.
+4. Depth testing, camera matrices, mesh/material integration with Scene.
+5. GLTF/GLB asset import.
+6. DirectX 12 backend sharing the renderer interface.
 
-## Command recording rules
-
-A command list must be explicitly begun and ended. Nested begin/end calls are rejected. Clear colors must be finite values in [0, 1]. Draw commands require a live buffer handle and a non-zero vertex count.
-
-## Next renderer milestones
-
-1. Native window and surface abstraction.
-2. Swapchain creation and frame synchronization.
-3. Graphics pipeline and shader compilation.
-4. Vertex/index buffer upload and actual triangle rasterization.
-5. Camera, mesh, and material integration with the Scene system.
-6. GLTF/GLB asset upload.
-7. DirectX 12 backend implementing the same renderer contract.
-
-Fast Test remains the low-cost baseline. Optional rendering effects must not be required for a basic scene.
+Fast Test remains the low-cost baseline. Optional effects such as Omni-GI must not be required for basic scene rendering.

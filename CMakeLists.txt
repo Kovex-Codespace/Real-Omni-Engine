@@ -1,11 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
-project(RealOmniEngine VERSION 0.4.0 LANGUAGES CXX)
+project(RealOmniEngine VERSION 0.5.0 LANGUAGES CXX)
 include(CTest)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-option(ROE_ENABLE_VULKAN "Build the optional Vulkan 1.2 backend when the SDK is available" ON)
+option(ROE_ENABLE_VULKAN "Build the optional Vulkan 1.2 renderer when the SDK and glslc are available" ON)
 
 add_library(roe_core SHARED engine/core/src/roe_core.cpp engine/core/src/roe_c_api.cpp)
 add_library(ROE::Core ALIAS roe_core)
@@ -24,16 +24,30 @@ target_compile_features(roe_renderer PUBLIC cxx_std_20)
 
 if(ROE_ENABLE_VULKAN)
  find_package(Vulkan QUIET)
+ find_program(ROE_GLSLC_EXECUTABLE NAMES glslc)
 endif()
-if(Vulkan_FOUND)
+if(Vulkan_FOUND AND ROE_GLSLC_EXECUTABLE)
+ set(ROE_SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
+ file(MAKE_DIRECTORY "${ROE_SHADER_OUTPUT_DIR}")
+ foreach(shader triangle.vert triangle.frag)
+  add_custom_command(
+   OUTPUT "${ROE_SHADER_OUTPUT_DIR}/${shader}.spv"
+   COMMAND "${ROE_GLSLC_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/vulkan/shaders/${shader}" -o "${ROE_SHADER_OUTPUT_DIR}/${shader}.spv"
+   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/vulkan/shaders/${shader}"
+   VERBATIM)
+  list(APPEND ROE_SHADER_BINARIES "${ROE_SHADER_OUTPUT_DIR}/${shader}.spv")
+ endforeach()
+ add_custom_target(roe_shaders DEPENDS ${ROE_SHADER_BINARIES})
  add_library(roe_vulkan STATIC engine/renderer/vulkan/src/roe_vulkan_backend.cpp)
  add_library(ROE::Vulkan ALIAS roe_vulkan)
+ add_dependencies(roe_vulkan roe_shaders)
  target_include_directories(roe_vulkan PUBLIC engine/renderer/vulkan/include)
  target_link_libraries(roe_vulkan PUBLIC Vulkan::Vulkan)
+ target_compile_definitions(roe_vulkan PRIVATE ROE_SHADER_DIR="${ROE_SHADER_OUTPUT_DIR}")
  target_compile_features(roe_vulkan PUBLIC cxx_std_20)
- message(STATUS "ROE Vulkan backend enabled: ${Vulkan_VERSION}")
+ message(STATUS "ROE Vulkan renderer enabled: ${Vulkan_VERSION}; shader compiler: ${ROE_GLSLC_EXECUTABLE}")
 else()
- message(STATUS "ROE Vulkan SDK not found; optional Vulkan backend is disabled")
+ message(STATUS "ROE Vulkan renderer disabled: Vulkan SDK and glslc are both required")
 endif()
 
 if(MSVC)

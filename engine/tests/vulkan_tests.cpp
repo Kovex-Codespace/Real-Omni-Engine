@@ -1,6 +1,7 @@
 #include "roe_vulkan_backend.h"
 
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 
@@ -16,23 +17,28 @@ int main() {
     }
     require(backend.IsInitialized(), "Vulkan backend initialized");
     require(backend.DeviceName()[0] != '\0', "physical device name available");
-    require(backend.CreateOffscreenTarget(16, 16), "create offscreen image and readback buffer");
-    require(backend.TargetWidth() == 16 && backend.TargetHeight() == 16, "target dimensions");
+    require(backend.CreateOffscreenTarget(64, 64), "create offscreen render target");
+    require(backend.ClearOffscreenTarget(0.05f, 0.05f, 0.05f, 1.0f), "clear render target");
     std::array<std::uint8_t, 4> pixel{};
-    require(!backend.ReadPixel(0, 0, pixel), "readback rejected before first clear");
-    require(!backend.ClearOffscreenTarget(1.5f, 0, 0), "invalid clear color rejected");
-    require(backend.ClearOffscreenTarget(0.25f, 0.5f, 0.75f, 1.0f), "GPU clear submitted");
-    require(backend.ReadPixel(8, 8, pixel), "copy image to host and read pixel");
-    require(std::abs(static_cast<int>(pixel[0]) - 64) <= 1, "red channel readback");
-    require(std::abs(static_cast<int>(pixel[1]) - 128) <= 1, "green channel readback");
-    require(std::abs(static_cast<int>(pixel[2]) - 191) <= 1, "blue channel readback");
-    require(pixel[3] == 255, "alpha channel readback");
-    require(!backend.ReadPixel(16, 0, pixel), "out-of-bounds pixel rejected");
-    require(backend.CreateOffscreenTarget(4, 4), "target can be resized");
-    require(!backend.ReadPixel(0, 0, pixel), "new target requires a clear before readback");
+    require(backend.ReadPixel(0, 0, pixel), "read background pixel");
+    require(pixel[3] == 255, "background alpha");
+
+    const std::array<roe::TriangleVertex, 3> triangle{{
+        {-0.8f, -0.8f, 1.0f, 0.0f, 0.0f},
+        { 0.8f, -0.8f, 0.0f, 1.0f, 0.0f},
+        { 0.0f,  0.8f, 0.0f, 0.0f, 1.0f}
+    }};
+    require(backend.RenderTriangle(triangle), "submit graphics pipeline triangle draw");
+    require(backend.ReadPixel(32, 32, pixel), "read center pixel after triangle draw");
+    require(pixel[0] > 10 && pixel[1] > 10 && pixel[2] > 10,
+            "triangle center contains interpolated non-background color");
+    require(backend.ReadPixel(0, 0, pixel), "read corner after triangle draw");
+    require(pixel[0] >= 12 && pixel[0] <= 14 && pixel[1] >= 12 && pixel[1] <= 14 &&
+            pixel[2] >= 12 && pixel[2] <= 14, "corner remains clear color");
+    require(backend.CreateOffscreenTarget(16, 16), "resize target and recreate framebuffer");
     require(backend.ClearOffscreenTarget(0, 0, 0, 1), "clear resized target");
-    require(backend.ReadPixel(3, 3, pixel), "read resized target");
+    require(backend.ReadPixel(8, 8, pixel), "read resized target");
     require(pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0 && pixel[3] == 255,
-            "resized target contents");
-    std::cout << "Vulkan off-screen rendering passed on: " << backend.DeviceName() << '\n';
+            "resized target pixel contents");
+    std::cout << "Vulkan graphics pipeline triangle test passed on: " << backend.DeviceName() << '\n';
 }

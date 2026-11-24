@@ -5,7 +5,12 @@
 
 namespace roe {
 
-// Optional Vulkan 1.2 off-screen backend. It does not create a window or swapchain.
+struct TriangleVertex {
+    float x, y;
+    float r, g, b;
+};
+
+// Optional Vulkan 1.2 off-screen renderer. No window or swapchain yet.
 class VulkanBackend {
 public:
     VulkanBackend() = default;
@@ -22,6 +27,7 @@ public:
 
     bool CreateOffscreenTarget(std::uint32_t width, std::uint32_t height) noexcept;
     bool ClearOffscreenTarget(float r, float g, float b, float a = 1.0f) noexcept;
+    bool RenderTriangle(const std::array<TriangleVertex, 3>& vertices) noexcept;
     bool ReadPixel(std::uint32_t x, std::uint32_t y,
                    std::array<std::uint8_t, 4>& rgba) noexcept;
 

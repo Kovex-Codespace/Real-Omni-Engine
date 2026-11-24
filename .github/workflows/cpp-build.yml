@@ -21,7 +21,7 @@ jobs:
       - name: Install C++ and Vulkan build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build g++ libvulkan-dev mesa-vulkan-drivers
+          sudo apt-get install -y cmake ninja-build g++ libvulkan-dev mesa-vulkan-drivers glslc
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DROE_ENABLE_VULKAN=ON
       - name: Build
