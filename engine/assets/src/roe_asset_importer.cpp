@@ -16,10 +16,11 @@ Mat4 convert_matrix(const aiMatrix4x4& s) noexcept {
  o.values[3]=s.d1;o.values[7]=s.d2;o.values[11]=s.d3;o.values[15]=s.d4;return o;
 }
 std::string texture_path(const aiMaterial* m){aiString p;if(m->GetTexture(aiTextureType_BASE_COLOR,0,&p)==AI_SUCCESS||m->GetTexture(aiTextureType_DIFFUSE,0,&p)==AI_SUCCESS)return p.C_Str();return {};}
-void read_node(const aiNode* s,std::int32_t parent,std::vector<ModelNode>& out){
+void read_node(const aiNode* s,std::int32_t parent,const std::vector<std::uint32_t>& remap,std::vector<ModelNode>& out){
  auto index=static_cast<std::int32_t>(out.size());ModelNode n;n.name=s->mName.C_Str();n.local_transform=convert_matrix(s->mTransformation);n.parent=parent;
- for(unsigned i=0;i<s->mNumMeshes;++i)n.mesh_indices.push_back(s->mMeshes[i]);out.push_back(std::move(n));
- for(unsigned i=0;i<s->mNumChildren;++i)read_node(s->mChildren[i],index,out);
+ for(unsigned i=0;i<s->mNumMeshes;++i){const auto old_index=s->mMeshes[i];if(old_index<remap.size()&&remap[old_index]!=UINT32_MAX)n.mesh_indices.push_back(remap[old_index]);}
+ out.push_back(std::move(n));
+ for(unsigned i=0;i<s->mNumChildren;++i)read_node(s->mChildren[i],index,remap,out);
 }
 }
 bool MeshData::IsValid() const noexcept {
@@ -31,7 +32,7 @@ void ModelAsset::Clear() noexcept{source_path.clear();meshes.clear();materials.c
 bool ModelAsset::IsValid() const noexcept {
  if(nodes.empty()||materials.empty())return false;
  for(const auto& m:meshes)if(!m.IsValid()||m.material_index>=materials.size())return false;
- for(const auto& n:nodes){if(n.parent>=static_cast<std::int32_t>(nodes.size()))return false;for(auto i:n.mesh_indices)if(i>=meshes.size())return false;}
+ for(std::size_t i=0;i<nodes.size();++i){const auto& n=nodes[i];if(n.parent < -1 || n.parent >= static_cast<std::int32_t>(i))return false;for(auto index:n.mesh_indices)if(index>=meshes.size())return false;}
  return true;
 }
 ImportResult ImportModel(const std::string& path,ModelAsset& output,const ImportOptions& options){
@@ -54,6 +55,7 @@ ImportResult ImportModel(const std::string& path,ModelAsset& output,const Import
  }
  if(output.materials.empty())output.materials.emplace_back();
  output.meshes.reserve(scene->mNumMeshes);
+ std::vector<std::uint32_t> mesh_remap(scene->mNumMeshes,UINT32_MAX);
  for(unsigned i=0;i<scene->mNumMeshes;++i){
   const aiMesh* sm=scene->mMeshes[i];if(!(sm->mPrimitiveTypes&aiPrimitiveType_TRIANGLE))continue;
   MeshData m;m.name=sm->mName.C_Str();m.material_index=std::min(sm->mMaterialIndex,static_cast<unsigned>(output.materials.size()-1));m.vertices.reserve(sm->mNumVertices);
@@ -61,9 +63,9 @@ ImportResult ImportModel(const std::string& path,ModelAsset& output,const Import
    if(sm->HasNormals()){const auto& n=sm->mNormals[v];x.normal={n.x,n.y,n.z};}
    if(sm->HasTextureCoords(0)){x.uv_x=sm->mTextureCoords[0][v].x;x.uv_y=sm->mTextureCoords[0][v].y;}m.vertices.push_back(x);}
   for(unsigned f=0;f<sm->mNumFaces;++f){const aiFace& face=sm->mFaces[f];if(face.mNumIndices==3)m.indices.insert(m.indices.end(),face.mIndices,face.mIndices+3);}
-  if(m.IsValid())output.meshes.push_back(std::move(m));
+  if(m.IsValid()){mesh_remap[i]=static_cast<std::uint32_t>(output.meshes.size());output.meshes.push_back(std::move(m));}
  }
- read_node(scene->mRootNode,-1,output.nodes);r.mesh_count=static_cast<std::uint32_t>(output.meshes.size());r.material_count=static_cast<std::uint32_t>(output.materials.size());r.node_count=static_cast<std::uint32_t>(output.nodes.size());
+ read_node(scene->mRootNode,-1,mesh_remap,output.nodes);r.mesh_count=static_cast<std::uint32_t>(output.meshes.size());r.material_count=static_cast<std::uint32_t>(output.materials.size());r.node_count=static_cast<std::uint32_t>(output.nodes.size());
  r.success=output.IsValid();if(!r.success){output.Clear();r.error="The file loaded, but it contained no valid triangle meshes.";}return r;
 }
 } // namespace roe
