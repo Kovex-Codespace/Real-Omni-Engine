@@ -13,6 +13,8 @@ The editor preview is a browser-based interaction prototype, kept separate from 
 - Import GLB, glTF and FBX using Three.js GLTFLoader and FBXLoader from the toolbar or drag-and-drop.
 - Add Cube, Sphere, Plane and Empty Object.
 - Select objects in the viewport or Hierarchy, rename, transform, focus, and delete.
+- Resize the left/right docks and the Project/Console panel with draggable splitters.
+- Drag an imported Project asset into the viewport to create another scene instance.
 - Project asset search, Console, Play/Pause/Stop preview state and scene-layout JSON export.
 - Keyboard shortcuts: Q/W/E/R for select/move/rotate/scale, F to frame, Delete to remove, Ctrl/Cmd+S to export.
 
