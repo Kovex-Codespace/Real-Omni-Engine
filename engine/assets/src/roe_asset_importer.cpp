@@ -38,9 +38,9 @@ bool ModelAsset::IsValid() const noexcept {
 ImportResult ImportModel(const std::string& path,ModelAsset& output,const ImportOptions& options){
  ImportResult r;output.Clear();if(path.empty()){r.error="No model path was provided.";return r;}
  std::error_code ec;const std::filesystem::path source(path);
- if(!std::filesystem::is_regular_file(source,ec)||ec){r.error="The model file does not exist or cannot be accessed: "+path;return r;}
  auto ext=source.extension().string();std::transform(ext.begin(),ext.end(),ext.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
  if(ext!=".gltf"&&ext!=".glb"&&ext!=".fbx"){r.error="Unsupported model format. Supported formats: .gltf, .glb, .fbx.";return r;}
+ if(!std::filesystem::is_regular_file(source,ec)||ec){r.error="The model file does not exist or cannot be accessed: "+path;return r;}
  unsigned flags=aiProcess_ValidateDataStructure|aiProcess_SortByPType|aiProcess_ImproveCacheLocality;
  if(options.triangulate)flags|=aiProcess_Triangulate;if(options.generate_normals)flags|=aiProcess_GenSmoothNormals;
  if(options.join_identical_vertices)flags|=aiProcess_JoinIdenticalVertices;if(options.flip_uvs)flags|=aiProcess_FlipUVs;
