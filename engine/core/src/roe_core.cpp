@@ -7,6 +7,10 @@
 #include <utility>
 #include <vector>
 
+#ifndef ROE_ENGINE_VERSION
+#define ROE_ENGINE_VERSION "0.1.0-dev"
+#endif
+
 namespace {
 
 struct PhysicsBody {
@@ -49,14 +53,16 @@ extern "C" {
 
 void Roe_Initialize(void) {
     g_actors.clear();
+    roe_reset_key_states();
 }
 
 void Roe_Shutdown(void) {
     g_actors.clear();
+    roe_reset_key_states();
 }
 
 const char* Roe_GetEngineVersion(void) {
-    return "0.2.0-dev";
+    return ROE_ENGINE_VERSION;
 }
 
 uint32_t Roe_CreateActor(const char* name, float x, float y, float z) {
