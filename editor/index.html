@@ -71,10 +71,9 @@
       </section>
       <div class="dock-divider horizontal"></div>
       <section class="bottom panel">
-        <div class="bottom-tabs"><button data-tab="assets" class="tab active">▤　Project</button><button data-tab="console" class="tab">▣　Console <span id="logs" class="tab-count">0</span></button><span class="tabs-spacer"></span><span class="bottom-hint">Drag assets into the Scene to place them</span></div>
-        <div class="assetbar bottom-assetbar" id="assetbar"><span class="folder-label">Assets</span><span class="folder-divider">/</span><span class="muted">All files</span><input id="assetsearch-bottom" class="hidden" aria-hidden="true"><button id="bottom-import" title="Import assets">＋ Import</button></div>
-        <div class="assets bottom-assets hidden" id="assets-bottom"></div>
-        <div class="console hidden" id="console" aria-live="polite"></div>
+        <div class="bottom-tabs"><button data-tab="console" class="tab active">▣　Console <span id="logs" class="tab-count">0</span></button><button data-tab="output" class="tab">▤　Build Output</button><span class="tabs-spacer"></span><span class="bottom-hint">Logs · Warnings · Errors</span></div>
+        <div class="console" id="console" aria-live="polite"></div>
+        <div class="console hidden" id="build-output"><div>Build output will appear here when native build integration is connected.</div></div>
       </section>
     </main>
 
