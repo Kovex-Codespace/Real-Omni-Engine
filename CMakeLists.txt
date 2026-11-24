@@ -7,12 +7,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(roe_core SHARED engine/core/src/roe_core.cpp engine/core/src/roe_c_api.cpp)
 add_library(ROE::Core ALIAS roe_core)
-target_include_directories(roe_core PUBLIC $<BUILD_INTERFACE:\${CMAKE_CURRENT_SOURCE_DIR}/engine/core/include>)
+target_include_directories(roe_core PUBLIC engine/core/include)
 target_compile_features(roe_core PUBLIC cxx_std_20)
 
 add_library(roe_scene STATIC engine/scene/src/roe_scene.cpp)
 add_library(ROE::Scene ALIAS roe_scene)
-target_include_directories(roe_scene PUBLIC $<BUILD_INTERFACE:\${CMAKE_CURRENT_SOURCE_DIR}/engine/scene/include>)
+target_include_directories(roe_scene PUBLIC engine/scene/include)
 target_compile_features(roe_scene PUBLIC cxx_std_20)
 
 if(MSVC)
