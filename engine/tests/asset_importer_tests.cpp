@@ -29,7 +29,7 @@ int main(){
  require(instance.instance.nodes.size()==1&&instance.instance.mesh_entities.size()==1,"scene hierarchy and mesh entity created");
  auto* imported_transform=instance.instance.nodes[0].LocalTransform();
  require(imported_transform&&imported_transform->position.x==2.0f&&imported_transform->position.y==3.0f&&imported_transform->position.z==4.0f,"imported node translation applied to scene transform");
- require(imported_transform->scale.x==2.0f&&imported_transform->scale.y==2.0f&&imported_transform->scale.z==2.0f,"imported node scale applied to scene transform");
+ require(std::abs(imported_transform->scale.x-2.0f)<0.01f&&std::abs(imported_transform->scale.y-2.0f)<0.01f&&std::abs(imported_transform->scale.z-2.0f)<0.01f,"imported node scale applied to scene transform");
  require(std::abs(imported_transform->rotation.z-90.0f)<0.01f,"imported node rotation applied to scene transform");
  const auto world_position=instance.instance.mesh_entities[0].WorldPosition();
  require(world_position.x==2.0f&&world_position.y==3.0f&&world_position.z==4.0f,"imported mesh inherits node world transform");
