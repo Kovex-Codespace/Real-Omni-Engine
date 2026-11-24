@@ -23,15 +23,16 @@ void components(){
  require(!s.FindEntity(old).IsValid(),"stale ID invalid");
 }
 void profiles(){
- roe::HardwareCapabilities min{4,8,8,4,1,2,true,false};
+ roe::HardwareCapabilities min{4,8,8,4,10,1,2,true,false};
  roe::RuntimeConfig fast{roe::RuntimeProfile::FastTest,roe::GraphicsBackend::Vulkan,true};
  auto r=roe::ValidateRuntime(fast,min);require(r.supported&&!r.omni_gi_available,"Fast Test works with GI forced off");
+ auto low_disk=min;low_disk.free_storage_gb=9;require(!roe::ValidateRuntime(fast,low_disk).supported,"less than 10 GB free storage is rejected");
  auto effective=roe::ResolveRuntimeConfig(fast,min);require(!effective.omni_gi_enabled,"resolved Fast Test config forcibly disables GI");
  roe::RuntimeConfig high{roe::RuntimeProfile::Recommended,roe::GraphicsBackend::Vulkan,true};
  r=roe::ValidateRuntime(high,min);require(!r.supported&&!r.omni_gi_available,"minimum hardware fails recommended profile");
- roe::HardwareCapabilities rec{6,12,16,8,1,3,true,false};
+ roe::HardwareCapabilities rec{6,12,16,8,50,1,3,true,false};
  r=roe::ValidateRuntime(high,rec);require(r.supported&&r.omni_gi_available,"recommended Vulkan enables GI");
- roe::HardwareCapabilities dx{6,12,16,8,0,0,true,true};high.backend=roe::GraphicsBackend::DirectX12;
+ roe::HardwareCapabilities dx{6,12,16,8,50,0,0,true,true};high.backend=roe::GraphicsBackend::DirectX12;
  r=roe::ValidateRuntime(high,dx);require(r.supported&&r.omni_gi_available,"DX12 Ultimate enables GI");
 }
 int main(){hierarchy();components();profiles();std::cout<<"All ROE scene and runtime profile tests passed.\n";}
