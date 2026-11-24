@@ -8,7 +8,9 @@
     "build": "vite build",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "tauri:build": "tauri build",
+    "pretauri:dev": "node scripts/generate-tauri-icon.mjs",
+    "pretauri:build": "node scripts/generate-tauri-icon.mjs"
   },
   "dependencies": {
     "three": "0.160.0"
