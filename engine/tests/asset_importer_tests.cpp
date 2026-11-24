@@ -1,5 +1,6 @@
 #include "roe_model_scene.h"
 #include <cstdlib>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -13,7 +14,7 @@ int main(){
  auto path=std::filesystem::temp_directory_path()/"roe-triangle-import-test.gltf";
  {
   std::ofstream f(path);
-  f<<R"({"asset":{"version":"2.0","generator":"ROE test"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"TriangleNode","mesh":0,"translation":[2,3,4],"scale":[2,2,2]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"buffers":[{"uri":"data:application/octet-stream;base64,AAAAvwAAAAAAAAAAAAAAPwAAAAAAAAAAAAAAAAAAAD8AAAAAAAABAAIA","byteLength":42}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36,"target":34962},{"buffer":0,"byteOffset":36,"byteLength":6,"target":34963}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-0.5,0,0],"max":[0.5,0.5,0]},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}]})";
+  f<<R"({"asset":{"version":"2.0","generator":"ROE test"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"TriangleNode","mesh":0,"translation":[2,3,4],"rotation":[0,0,0.70710678,0.70710678],"scale":[2,2,2]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"buffers":[{"uri":"data:application/octet-stream;base64,AAAAvwAAAAAAAAAAAAAAPwAAAAAAAAAAAAAAAAAAAD8AAAAAAAABAAIA","byteLength":42}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36,"target":34962},{"buffer":0,"byteOffset":36,"byteLength":6,"target":34963}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-0.5,0,0],"max":[0.5,0.5,0]},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}]})";
  }
  auto imported=roe::ImportModel(path.string(),asset);std::error_code ec;std::filesystem::remove(path,ec);
  require(imported.success,"triangle glTF imported");
@@ -29,6 +30,7 @@ int main(){
  auto* imported_transform=instance.instance.nodes[0].LocalTransform();
  require(imported_transform&&imported_transform->position.x==2.0f&&imported_transform->position.y==3.0f&&imported_transform->position.z==4.0f,"imported node translation applied to scene transform");
  require(imported_transform->scale.x==2.0f&&imported_transform->scale.y==2.0f&&imported_transform->scale.z==2.0f,"imported node scale applied to scene transform");
+ require(std::abs(imported_transform->rotation.z-90.0f)<0.01f,"imported node rotation applied to scene transform");
  const auto world_position=instance.instance.mesh_entities[0].WorldPosition();
  require(world_position.x==2.0f&&world_position.y==3.0f&&world_position.z==4.0f,"imported mesh inherits node world transform");
  auto* mesh_component=instance.instance.mesh_entities[0].GetComponent<roe::ImportedMeshComponent>();
