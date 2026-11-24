@@ -1,0 +1,62 @@
+# Real Omni Engine Editor
+
+## Run as a desktop app (Tauri 2)
+
+The intended user-facing editor is a Tauri desktop application. It uses the operating system's native WebView instead of shipping a bundled Chromium browser. On Windows, the WebView is WebView2 (Chromium-based); on macOS it is WKWebView; on Linux it is WebKitGTK.
+
+Requirements:
+- Node.js 20.19+ (Node 22 recommended)
+- Rust stable toolchain
+- Tauri 2 platform prerequisites: https://v2.tauri.app/start/prerequisites/
+
+From this directory:
+
+```sh
+npm install
+npm run tauri:dev
+```
+
+Create a production desktop bundle:
+
+```sh
+npm run tauri:build
+```
+
+Vite bundles the frontend and the local Three.js dependency into `dist/`; Tauri loads that optimized local bundle. The running desktop app does not fetch Three.js from a CDN. The GitHub Actions browser screenshot job uses Chromium only in CI to render deterministic PNG artifacts; Chromium is not packaged into the desktop app.
+
+## Home / Project Manager
+
+The app starts at `index.html`, not the scene editor. Home currently provides:
+- Recent project list, search and sorting
+- New project dialog with 2D Game, 3D Game and Empty templates
+- Open existing project folder (native Tauri folder picker)
+- Browser-only preview mode for the CI screenshot and static web preview
+
+In the Tauri desktop build, creating a project creates a real folder containing:
+- `project.roe.json`
+- `Assets/`
+- `Scenes/`
+- `Scripts/`
+- `Scenes/MainScene.roe.scene.json` for the 2D and 3D starter templates
+
+The Empty template intentionally omits a start scene. Project records are kept in the WebView's local storage for the current desktop profile.
+
+The browser-only preview cannot write arbitrary project folders. It stores preview project entries in browser local storage and clearly labels that behavior. The folder chooser and real project creation require the Tauri desktop app.
+
+## Current project template status
+
+The project manifest and scene starter are created for each template. The 2D template is currently a project/scene format starter; a dedicated native 2D renderer and 2D editor tools are not implemented yet. The 3D scene editor remains the existing Three.js browser/WebView preview and is not yet connected to the C++ scene and Vulkan renderer.
+
+## Native shell boundary
+
+The Tauri Rust layer is intentionally small: it owns filesystem operations, project-folder dialogs and command dispatch. Engine/runtime behavior remains in C++20. Future engine and AI connections should use narrow command/provider interfaces rather than embedding engine logic in the frontend or Rust shell.
+
+## CI screenshots
+
+GitHub Actions builds the Vite frontend, launches a headless browser for visual regression evidence, and uploads the following PNGs as the `real-omni-editor-ui-png` artifact:
+- `home-project-manager.png`
+- `new-project-dialog.png`
+- `editor-workspace.png`
+- `ai-placeholder.png`
+
+The AI Assistant remains an offline echo-only placeholder: it responds with `You typed: <message>`. No model, network request, project access, or automation is connected.
