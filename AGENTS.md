@@ -1,36 +1,35 @@
 # Real Omni Engine — Agent Instructions
 
-## Project direction
-- The active engine is native C++20. Do not reintroduce Rust or create another Rust engine tree.
-- The active source of truth is the repository-root `CMakeLists.txt` and the `engine/` tree.
-- `legacy/` contains historical prototypes. Preserve useful material there until its replacement is implemented and verified.
-- Keep the engine lightweight while building a capable 2D/3D runtime.
+## Direction
+- Active engine: native C++20. Do not reintroduce Rust.
+- Source of truth: root CMake build and \`engine/\`.
+- Fast Test is the minimum-hardware baseline and must always run with Omni-GI disabled.
 
 ## Structure
-- `engine/core/`: lifecycle, public API, foundational runtime
-- `engine/scene/`: scenes, transforms, hierarchy
-- `engine/ecs/`: entities and components
-- `engine/renderer/`: graphics abstraction and rendering backends
-- `engine/physics/`: collision and simulation
-- `engine/assets/`: import, resource ownership, and asset metadata
-- `engine/scripting/`: Omniscript runtime and engine bindings
-- `engine/tests/`: native tests
-- `editor/`: editor application
-- `platform/`: OS and window/input backends
+- \`engine/core/\`: lifecycle and foundational runtime
+- \`engine/scene/\`: scenes, entities, transforms, hierarchy, components
+- \`engine/config/\`: runtime profiles and capability requirements
+- \`engine/ecs/\`: future optimized ECS storage and scheduling
+- \`engine/renderer/\`: graphics abstraction and backends
+- \`engine/physics/\`: collision and simulation
+- \`engine/assets/\`: import and resource management
+- \`engine/scripting/\`: Omniscript runtime and bindings
+- \`engine/tests/\`: native tests
+- \`editor/\`: editor application
+- \`platform/\`: OS/window/input/capability backends
 
-Create module directories when real source is added; do not fill the repository with empty placeholders.
+Create module directories when real source is added; avoid empty placeholders.
 
-## Required engineering behavior
-- Make changes in a dedicated branch and open a pull request; never push engine changes directly to `main`.
-- Do not delete, rename, or overwrite existing project assets without a clear technical reason.
-- Do not commit generated binaries, build directories, caches, temporary files, or unrelated documentation.
-- Prefer coherent implementations over placeholders, fake loaders, or demo-only behavior.
-- Update public APIs, implementations, and tests together.
-- Use CMake and C++20 for native engine code.
-- Run configure, build, and tests when possible. State exactly what was and was not verified.
-- Separate verified facts from assumptions and planned work.
+## Performance targets
+- Fast Test: 4 cores / 8 threads, 8 GB RAM, 4 GB VRAM, Vulkan 1.2 or DX12, 10 GB free storage.
+- Fast Test must never enable Omni-GI.
+- Recommended: 6+ cores, 16 GB RAM, 6+ GB VRAM, Vulkan 1.3 or DX12 Ultimate.
+- Avoid mandatory allocations, caches, or renderer features that exclude the minimum target.
 
-## Pull request expectations
-- Keep changes reviewable.
-- Explain changed files, design decisions, tests, limitations, and any unverified behavior.
-- Do not merge pull requests automatically.
+## Engineering rules
+- Work on the agent branch; never push directly to \`main\`.
+- Do not delete or overwrite existing assets without clear technical reason.
+- Do not commit generated binaries, build directories, caches, or temporary files.
+- Update APIs, implementations, and tests together.
+- Run CMake configure, build, and CTest when possible; report exactly what was verified.
+- Do not describe planned systems as implemented.

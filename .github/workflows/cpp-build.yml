@@ -7,13 +7,13 @@ on:
     paths:
       - "CMakeLists.txt"
       - "engine/**"
-      - ".github/workflows/cpp-build.yml"
+      - ".github/workflows/cpp-legacy-build.yml"
   workflow_dispatch:
   pull_request:
     paths:
       - "CMakeLists.txt"
       - "engine/**"
-      - ".github/workflows/cpp-build.yml"
+      - ".github/workflows/cpp-legacy-build.yml"
 
 permissions:
   contents: read

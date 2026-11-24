@@ -6,31 +6,31 @@ Real Omni Engine (ROE) is a lightweight, extensible 2D/3D engine developed prima
 
 ## Active codebase
 
-- `engine/core/` — native engine API and core runtime
-- `engine/scene/` — scene and transform system (being built)
-- `engine/ecs/` — entity/component architecture (being built)
-- `engine/renderer/` — rendering backend (planned)
-- `engine/physics/` — physics systems (planned)
-- `engine/assets/` — asset pipeline (planned)
-- `engine/scripting/` — Omniscript integration (planned)
-- `engine/tests/` — native regression tests
-- `editor/` — editor application (planned)
-- `platform/` — platform backends (planned)
-- `legacy/` — preserved prototypes and historical experiments; not the active build target
+- \`engine/core/\` — native API and runtime
+- \`engine/scene/\` — scenes, entities, transforms, hierarchy, components
+- \`engine/config/\` — runtime profiles and hardware policy
+- \`engine/renderer/\` — graphics backend (next subsystem)
+- \`engine/physics/\` — physics
+- \`engine/assets/\` — asset pipeline
+- \`engine/scripting/\` — Omniscript
+- \`engine/tests/\` — native regression tests
+- \`editor/\` — editor
+- \`platform/\` — OS and graphics capability detection
+- \`legacy/\` — preserved prototypes, not part of the active build
+
+## Hardware targets
+
+- **Fast Test:** 4 cores / 8 threads, 8 GB RAM, Vulkan 1.2 or DX12, 4 GB VRAM, 10 GB free storage. Omni-GI is always OFF.
+- **Recommended:** 6–8 cores, 16 GB RAM, Vulkan 1.3 or DX12 Ultimate, 6–8 GB VRAM, NVMe SSD target. Omni-GI can be enabled after capability validation.
+
+See [System Requirements](docs/SYSTEM_REQUIREMENTS.md).
 
 ## Build
 
 Requirements: CMake 3.20+, a C++20 compiler, and Ninja (optional).
 
-```sh
+\`\`\`sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
-```
-
-## Development rules
-
-- Native engine development is C++20.
-- Work on feature branches and submit pull requests; do not push directly to `main`.
-- Keep generated build output and binaries out of version control.
-- Preserve useful historical prototypes under `legacy/` until their replacements are verified.
+\`\`\`
