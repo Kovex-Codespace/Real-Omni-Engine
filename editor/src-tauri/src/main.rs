@@ -1,6 +1,5 @@
 use serde::Serialize;
 use std::{fs, path::{Path, PathBuf}};
-use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
 #[derive(Serialize)]
@@ -82,10 +81,7 @@ fn create_project(name: String, template: String, base_path: String) -> Result<P
 }
 
 fn chrono_free_timestamp() -> String {
-    // Stable machine-readable UTC timestamp without adding a runtime dependency.
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    format!("unix:{seconds}")
+    chrono::Utc::now().to_rfc3339()
 }
 
 #[tauri::command]
