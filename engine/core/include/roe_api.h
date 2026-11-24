@@ -23,6 +23,8 @@ typedef enum RoeKey {
 // Engine lifecycle
 void Roe_Initialize(void);
 void Roe_Shutdown(void);
+// Resets all platform-provided input states. Called automatically on initialize/shutdown.
+void roe_reset_key_states(void);
 const char* Roe_GetEngineVersion(void);
 
 // Actor management. Actor IDs are stable for the lifetime of the current world.
