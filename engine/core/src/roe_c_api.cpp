@@ -8,6 +8,10 @@ std::array<bool, 10> g_keyStates{};
 
 extern "C" {
 
+void roe_reset_key_states(void) {
+    g_keyStates.fill(false);
+}
+
 bool roe_is_key_down(RoeKey key) {
     const int index = static_cast<int>(key);
     if (index < 0 || index >= static_cast<int>(g_keyStates.size())) {
