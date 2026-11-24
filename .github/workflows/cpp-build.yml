@@ -13,7 +13,7 @@ permissions:
 jobs:
   build-and-test:
     name: Configure, build, and test C++20 engine
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - name: Checkout
