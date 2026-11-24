@@ -26,7 +26,8 @@ try {
   await page.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('Ready'),{timeout:30000});
   await page.waitForTimeout(1200);
   await page.screenshot({path:'artifacts/editor-ui/editor-workspace.png',fullPage:true});
-  await page.getByRole('button',{name:/AI Assistant/}).click();
+  await page.locator('[data-right-tab="assistant"]').click({timeout:10000});
+  await page.locator('#assistant-panel:not(.hidden)').waitFor({timeout:5000});
   await page.locator('#chat-input').fill('hello');
   await page.locator('#chat-send').click();
   await page.getByText('You typed: hello').waitFor({timeout:5000});
