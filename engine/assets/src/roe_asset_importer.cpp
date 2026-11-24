@@ -29,7 +29,7 @@ bool MeshData::IsValid() const noexcept {
 }
 void ModelAsset::Clear() noexcept{source_path.clear();meshes.clear();materials.clear();nodes.clear();}
 bool ModelAsset::IsValid() const noexcept {
- if(meshes.empty()||nodes.empty()||materials.empty())return false;
+ if(nodes.empty()||materials.empty())return false;
  for(const auto& m:meshes)if(!m.IsValid()||m.material_index>=materials.size())return false;
  for(const auto& n:nodes){if(n.parent>=static_cast<std::int32_t>(nodes.size()))return false;for(auto i:n.mesh_indices)if(i>=meshes.size())return false;}
  return true;
