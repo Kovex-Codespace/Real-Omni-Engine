@@ -18,3 +18,8 @@
 .vscode/
 .idea/
 .DS_Store
+
+# Editor frontend build outputs
+/editor/node_modules/
+/editor/dist/
+/editor/src-tauri/target/
