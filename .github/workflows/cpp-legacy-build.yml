@@ -5,12 +5,14 @@ on:
     branches:
       - "agent/**"
     paths:
-      - "legacy/**"
+      - "CMakeLists.txt"
+      - "engine/**"
       - ".github/workflows/cpp-legacy-build.yml"
   workflow_dispatch:
   pull_request:
     paths:
-      - "legacy/**"
+      - "CMakeLists.txt"
+      - "engine/**"
       - ".github/workflows/cpp-legacy-build.yml"
 
 permissions:
@@ -31,10 +33,10 @@ jobs:
           sudo apt-get install -y cmake ninja-build g++
 
       - name: Configure
-        run: cmake -S legacy -B build/legacy -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 
       - name: Build
-        run: cmake --build build/legacy --parallel 2
+        run: cmake --build build --parallel 2
 
       - name: Run tests
-        run: ctest --test-dir build/legacy --output-on-failure
+        run: ctest --test-dir build --output-on-failure
