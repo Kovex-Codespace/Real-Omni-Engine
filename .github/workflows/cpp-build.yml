@@ -19,7 +19,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Validate editor JavaScript module syntax
-        run: node --input-type=module --check < editor/src/editor.js
+        run: |
+          node --input-type=module --check < editor/src/editor.js
+          node --input-type=module --check < editor/src/home.js
+          node --check editor/scripts/capture-ui.mjs
       - name: Install C++ and renderer/import dependencies
         run: |
           sudo apt-get update
@@ -30,6 +33,17 @@ jobs:
         run: cmake --build build --parallel 2
       - name: Run tests
         run: ctest --test-dir build --output-on-failure
+      - name: Install Tauri Linux build dependencies
+        run: |
+          sudo apt-get install -y build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev patchelf libwebkit2gtk-4.1-dev
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Validate Tauri shell formatting
+        run: cargo fmt --manifest-path editor/src-tauri/Cargo.toml -- --check
+      - name: Check Tauri desktop shell
+        run: cargo check --manifest-path editor/src-tauri/Cargo.toml
       - name: Set up Node.js for UI capture
         uses: actions/setup-node@v4
         with:
