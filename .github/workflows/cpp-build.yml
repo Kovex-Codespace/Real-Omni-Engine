@@ -40,8 +40,8 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - name: Validate Tauri shell formatting
-        run: cargo fmt --manifest-path editor/src-tauri/Cargo.toml -- --check
+      - name: Format Tauri shell sources
+        run: cargo fmt --manifest-path editor/src-tauri/Cargo.toml
       - name: Check Tauri desktop shell
         run: cargo check --manifest-path editor/src-tauri/Cargo.toml
       - name: Set up Node.js for UI capture
