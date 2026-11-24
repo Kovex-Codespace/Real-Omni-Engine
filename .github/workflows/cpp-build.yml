@@ -52,8 +52,6 @@ jobs:
         run: npm install --prefix editor --no-audit --no-fund
       - name: Build optimized editor frontend
         run: npm run build --prefix editor
-      - name: Install Chromium
-        run: npx --yes playwright@1.56.1 install --with-deps chromium
       - name: Install Chromium for CI screenshots
         run: npx --yes playwright@1.56.1 install --with-deps chromium
       - name: Capture editor UI screenshots
