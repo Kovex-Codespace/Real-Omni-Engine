@@ -26,6 +26,7 @@ void profiles(){
  roe::HardwareCapabilities min{4,8,8,4,1,2,true,false};
  roe::RuntimeConfig fast{roe::RuntimeProfile::FastTest,roe::GraphicsBackend::Vulkan,true};
  auto r=roe::ValidateRuntime(fast,min);require(r.supported&&!r.omni_gi_available,"Fast Test works with GI forced off");
+ auto effective=roe::ResolveRuntimeConfig(fast,min);require(!effective.omni_gi_enabled,"resolved Fast Test config forcibly disables GI");
  roe::RuntimeConfig high{roe::RuntimeProfile::Recommended,roe::GraphicsBackend::Vulkan,true};
  r=roe::ValidateRuntime(high,min);require(!r.supported&&!r.omni_gi_available,"minimum hardware fails recommended profile");
  roe::HardwareCapabilities rec{6,12,16,8,1,3,true,false};
