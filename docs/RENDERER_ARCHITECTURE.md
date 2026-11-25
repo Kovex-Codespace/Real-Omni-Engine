@@ -38,8 +38,7 @@ The automated tests clear a 64x64 target, draw indexed meshes, verify transforme
 ## Current limitations
 
 - Vulkan rendering is still off-screen and triangle-only; no native window, surface, swapchain or present loop.
-- Each `RenderIndexedMesh` call currently records its own render pass and clears depth; there is not yet a frame/batch API for correct depth occlusion between multiple objects drawn in separate calls.
-- Imported normals, UVs, metallic/roughness values and texture paths are retained by the importer but are not yet consumed by the Vulkan shader. The current bridge uses material base color only.
+- `RenderIndexedMeshes` records multiple indexed meshes in one render pass and shares the depth buffer across those draws. Imported normals, UVs, metallic/roughness values and texture paths are retained by the importer but are not yet consumed by the Vulkan shader; the current bridge uses material base color only.
 - Vulkan remains off-screen; there is no native window, surface, swapchain or presentation loop.
 - No interactive desktop editor shell, docking, viewport gizmos, asset browser or Play-mode UI yet. The intended panel layout and interaction rules are documented in EDITOR_UX.md.
 - DirectX 12 backend, automatic hardware probing and Omni-GI renderer are not implemented.
@@ -48,4 +47,4 @@ The automated tests clear a 64x64 target, draw indexed meshes, verify transforme
 
 ## Next integration milestone
 
-Add a frame/batch submission API so multiple objects share one depth buffer, then add native window/surface/swapchain presentation. The editor shell should use the same runtime scene/asset APIs rather than a separate mock scene model.
+Add native window/surface/swapchain presentation, then connect the editor viewport to the native renderer. The editor shell should use the same runtime scene/asset APIs rather than a separate mock scene model.
