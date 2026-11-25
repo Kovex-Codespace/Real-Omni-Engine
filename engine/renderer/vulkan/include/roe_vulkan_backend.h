@@ -16,6 +16,13 @@ struct MeshHandle {
     constexpr bool IsValid() const noexcept { return index != UINT32_MAX && generation != 0; }
 };
 
+struct MeshDraw {
+    MeshHandle mesh{};
+    std::array<float, 16> model{
+        1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1
+    };
+};
+
 struct TriangleVertex {
     float x, y;
     float r, g, b;
@@ -43,6 +50,9 @@ public:
     bool DestroyMesh(MeshHandle mesh) noexcept;
     bool RenderIndexedMesh(MeshHandle mesh) noexcept;
     bool RenderIndexedMesh(MeshHandle mesh, const float* view_projection, const float* model) noexcept;
+    // Draws all meshes in one render pass so depth testing is shared across the frame.
+    bool RenderIndexedMeshes(const MeshDraw* draws, std::uint32_t draw_count,
+                             const float* view_projection) noexcept;
     bool RenderTriangle(const std::array<TriangleVertex, 3>& vertices) noexcept;
     bool ReadPixel(std::uint32_t x, std::uint32_t y,
                    std::array<std::uint8_t, 4>& rgba) noexcept;
