@@ -329,42 +329,64 @@ void record_draw(VkCommandBuffer command, void* opaque) {
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &to_color);
 }
-struct TriangleDrawContext { DrawContext base; VkRenderPass render_pass; };
-void record_triangle(VkCommandBuffer command, void* opaque) {
-    auto& c = *static_cast<TriangleDrawContext*>(opaque);
-    record_draw(command, &c.base);
+struct BatchDrawItem {
+    VkBuffer vertex_buffer = VK_NULL_HANDLE;
+    VkBuffer index_buffer = VK_NULL_HANDLE;
+    std::uint32_t index_count = 0;
+    DrawPushConstants transforms{};
+};
+struct BatchDrawContext {
+    VkImage image;
+    VkFramebuffer framebuffer;
+    VkPipeline pipeline;
+    VkPipelineLayout layout;
+    VkRenderPass render_pass;
+    std::uint32_t width, height;
+    const std::vector<BatchDrawItem>* draws;
+};
+void record_batch(VkCommandBuffer command, void* opaque) {
+    const auto& c = *static_cast<BatchDrawContext*>(opaque);
+    DrawContext transition{c.image, c.framebuffer, c.pipeline, c.layout,
+                           VK_NULL_HANDLE, VK_NULL_HANDLE, 0, c.width, c.height, {}};
+    record_draw(command, &transition);
     VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     pass.renderPass = c.render_pass;
-    pass.framebuffer = c.base.framebuffer;
-    pass.renderArea.extent = {c.base.width, c.base.height};
+    pass.framebuffer = c.framebuffer;
+    pass.renderArea.extent = {c.width, c.height};
     VkClearValue clear_values[2]{};
     clear_values[1].depthStencil = {1.0f, 0};
     pass.clearValueCount = 2;
     pass.pClearValues = clear_values;
     vkCmdBeginRenderPass(command, &pass, VK_SUBPASS_CONTENTS_INLINE);
-    VkViewport viewport{0.0f, 0.0f, static_cast<float>(c.base.width), static_cast<float>(c.base.height), 0.0f, 1.0f};
-    VkRect2D scissor{{0, 0}, {c.base.width, c.base.height}};
+    VkViewport viewport{0.0f, 0.0f, static_cast<float>(c.width),
+                        static_cast<float>(c.height), 0.0f, 1.0f};
+    VkRect2D scissor{{0, 0}, {c.width, c.height}};
     vkCmdSetViewport(command, 0, 1, &viewport);
     vkCmdSetScissor(command, 0, 1, &scissor);
-    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, c.base.pipeline);
-    vkCmdPushConstants(command, c.base.layout, VK_SHADER_STAGE_VERTEX_BIT, 0,
-                       sizeof(DrawPushConstants), &c.base.transforms);
-    const VkDeviceSize offset = 0;
-    vkCmdBindVertexBuffers(command, 0, 1, &c.base.vertex_buffer, &offset);
-    vkCmdBindIndexBuffer(command, c.base.index_buffer, 0, VK_INDEX_TYPE_UINT32);
-    vkCmdDrawIndexed(command, c.base.index_count, 1, 0, 0, 0);
+    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, c.pipeline);
+    for (const auto& draw : *c.draws) {
+        vkCmdPushConstants(command, c.layout, VK_SHADER_STAGE_VERTEX_BIT, 0,
+                           sizeof(DrawPushConstants), &draw.transforms);
+        const VkDeviceSize offset = 0;
+        vkCmdBindVertexBuffers(command, 0, 1, &draw.vertex_buffer, &offset);
+        vkCmdBindIndexBuffer(command, draw.index_buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(command, draw.index_count, 1, 0, 0, 0);
+    }
     vkCmdEndRenderPass(command);
     VkImageMemoryBarrier to_read{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     to_read.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     to_read.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
     to_read.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     to_read.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    to_read.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; to_read.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    to_read.image = c.base.image;
+    to_read.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    to_read.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    to_read.image = c.image;
     to_read.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    to_read.subresourceRange.levelCount = 1; to_read.subresourceRange.layerCount = 1;
-    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &to_read);
+    to_read.subresourceRange.levelCount = 1;
+    to_read.subresourceRange.layerCount = 1;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr,
+                         1, &to_read);
 }
 }
 
@@ -637,23 +659,52 @@ bool VulkanBackend::RenderIndexedMesh(MeshHandle mesh) noexcept {
 
 bool VulkanBackend::RenderIndexedMesh(MeshHandle mesh, const float* view_projection,
                                       const float* model) noexcept {
+    if (!model) return false;
+    MeshDraw draw{};
+    draw.mesh = mesh;
+    for (std::size_t i = 0; i < 16; ++i) draw.model[i] = model[i];
+    return RenderIndexedMeshes(&draw, 1, view_projection);
+}
+
+bool VulkanBackend::RenderIndexedMeshes(const MeshDraw* draws, std::uint32_t draw_count,
+                                        const float* view_projection) noexcept {
     if (!IsInitialized() || !impl_->image || !impl_->framebuffer ||
-        impl_->image_layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL || !mesh.IsValid() ||
-        !view_projection || !model) return false;
-    DrawPushConstants transforms{};
+        impl_->image_layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL ||
+        !draws || draw_count == 0 || !view_projection) return false;
+
+    DrawPushConstants base{};
     for (std::size_t i = 0; i < 16; ++i) {
-        if (!std::isfinite(view_projection[i]) || !std::isfinite(model[i])) return false;
-        transforms.view_projection[i] = view_projection[i];
-        transforms.model[i] = model[i];
+        if (!std::isfinite(view_projection[i])) return false;
+        base.view_projection[i] = view_projection[i];
     }
+
     auto& s = *impl_;
-    if (mesh.index >= s.meshes.size()) return false;
-    const auto& slot = s.meshes[mesh.index];
-    if (!slot.alive || slot.generation != mesh.generation || slot.index_count == 0) return false;
-    DrawContext base{s.image, s.framebuffer, s.pipeline, s.pipeline_layout,
-                     slot.vertex_buffer, slot.index_buffer, slot.index_count, s.width, s.height, transforms};
-    TriangleDrawContext context{base, s.render_pass};
-    const bool success = s.Submit(record_triangle, &context);
+    std::vector<BatchDrawItem> batch;
+    try {
+        batch.reserve(draw_count);
+        for (std::uint32_t i = 0; i < draw_count; ++i) {
+            if (!draws[i].mesh.IsValid() || draws[i].mesh.index >= s.meshes.size()) return false;
+            const auto& slot = s.meshes[draws[i].mesh.index];
+            if (!slot.alive || slot.generation != draws[i].mesh.generation ||
+                slot.index_count == 0) return false;
+            BatchDrawItem item{};
+            item.vertex_buffer = slot.vertex_buffer;
+            item.index_buffer = slot.index_buffer;
+            item.index_count = slot.index_count;
+            item.transforms = base;
+            for (std::size_t m = 0; m < 16; ++m) {
+                if (!std::isfinite(draws[i].model[m])) return false;
+                item.transforms.model[m] = draws[i].model[m];
+            }
+            batch.push_back(item);
+        }
+    } catch (...) {
+        return false;
+    }
+
+    BatchDrawContext context{s.image, s.framebuffer, s.pipeline, s.pipeline_layout,
+                             s.render_pass, s.width, s.height, &batch};
+    const bool success = s.Submit(record_batch, &context);
     if (success) s.has_contents = true;
     return success;
 }
