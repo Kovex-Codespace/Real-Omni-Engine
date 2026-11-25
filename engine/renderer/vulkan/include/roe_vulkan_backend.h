@@ -5,6 +5,17 @@
 
 namespace roe {
 
+struct MeshVertex {
+    float x, y, z;
+    float r, g, b;
+};
+
+struct MeshHandle {
+    std::uint32_t index = UINT32_MAX;
+    std::uint32_t generation = 0;
+    constexpr bool IsValid() const noexcept { return index != UINT32_MAX && generation != 0; }
+};
+
 struct TriangleVertex {
     float x, y;
     float r, g, b;
@@ -27,6 +38,10 @@ public:
 
     bool CreateOffscreenTarget(std::uint32_t width, std::uint32_t height) noexcept;
     bool ClearOffscreenTarget(float r, float g, float b, float a = 1.0f) noexcept;
+    MeshHandle CreateMesh(const MeshVertex* vertices, std::uint32_t vertex_count,
+                          const std::uint32_t* indices, std::uint32_t index_count) noexcept;
+    bool DestroyMesh(MeshHandle mesh) noexcept;
+    bool RenderIndexedMesh(MeshHandle mesh) noexcept;
     bool RenderTriangle(const std::array<TriangleVertex, 3>& vertices) noexcept;
     bool ReadPixel(std::uint32_t x, std::uint32_t y,
                    std::array<std::uint8_t, 4>& rgba) noexcept;
