@@ -4,6 +4,17 @@ use std::{
     path::{Path, PathBuf},
 };
 use tauri_plugin_dialog::DialogExt;
+use std::ffi::{c_char, CString};
+use std::ptr;
+unsafe extern "C" {
+    fn RoeScene_Create(name: *const c_char) -> *mut std::ffi::c_void;
+    fn RoeScene_Destroy(scene: *mut std::ffi::c_void);
+    fn RoeScene_CreateEntity(scene: *mut std::ffi::c_void, name: *const c_char) -> u64;
+    fn RoeScene_SetTransform(scene: *mut std::ffi::c_void, entity: u64,
+        px:f32,py:f32,pz:f32,rx:f32,ry:f32,rz:f32,sx:f32,sy:f32,sz:f32) -> i32;
+    fn RoeScene_GetEntityCount(scene: *mut std::ffi::c_void) -> u32;
+}
+
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -179,19 +190,48 @@ fn scene_file(project_path: &str) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-fn save_scene(project_path: String, scene_json: String) -> Result<(), String> {
+fn save_scene(project_path: String, scene_json: String) -> Result<u32, String> {
     let path = scene_file(&project_path)?;
     let parsed: serde_json::Value = serde_json::from_str(&scene_json)
         .map_err(|error| format!("Invalid scene JSON: {error}"))?;
+    let version = parsed.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
+    let objects = parsed.get("objects").and_then(|v| v.as_array())
+        .ok_or("Scene document has no objects array")?;
     if parsed.get("format").and_then(|v| v.as_str()) != Some("roe-scene-preview")
-        || parsed.get("version").and_then(|v| v.as_u64()) != Some(1)
-        || !parsed.get("objects").and_then(|v| v.as_array()).is_some()
-    {
+        || !(version == 1 || version == 2) {
         return Err("Unsupported scene document".into());
     }
-    let bytes = serde_json::to_vec_pretty(&parsed)
-        .map_err(|error| format!("Could not encode scene: {error}"))?;
-    fs::write(path, bytes).map_err(|error| format!("Could not save scene: {error}"))
+
+    // Rebuild the native C++ scene from the editor's scene snapshot before persisting it.
+    let scene_name = CString::new("EditorScene").unwrap();
+    let native = unsafe { RoeScene_Create(scene_name.as_ptr()) };
+    if native.is_null() { return Err("Native C++ scene creation failed".into()); }
+    let result = (|| {
+        for item in objects {
+            let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("Entity");
+            let name = CString::new(name).map_err(|_| "Entity name contains a NUL byte")?;
+            let id = unsafe { RoeScene_CreateEntity(native, name.as_ptr()) };
+            if id == 0 { return Err("Native entity creation failed".to_string()); }
+            let vec3 = |key: &str, defaults: [f32;3]| -> [f32;3] {
+                item.get(key).and_then(|v| v.as_array()).map(|a| {
+                    let mut out=defaults;
+                    for i in 0..3 { if let Some(n)=a.get(i).and_then(|v|v.as_f64()) { out[i]=n as f32; } }
+                    out
+                }).unwrap_or(defaults)
+            };
+            let p=vec3("position",[0.0,0.0,0.0]);
+            let r=vec3("rotation",[0.0,0.0,0.0]);
+            let s=vec3("scale",[1.0,1.0,1.0]);
+            let ok=unsafe { RoeScene_SetTransform(native,id,p[0],p[1],p[2],r[0],r[1],r[2],s[0],s[1],s[2]) };
+            if ok==0 { return Err("Native transform synchronization failed".to_string()); }
+        }
+        let count=unsafe { RoeScene_GetEntityCount(native) };
+        let bytes=serde_json::to_vec_pretty(&parsed).map_err(|e| format!("Could not encode scene: {e}"))?;
+        fs::write(&path,bytes).map_err(|e| format!("Could not save scene: {e}"))?;
+        Ok(count)
+    })();
+    unsafe { RoeScene_Destroy(native); }
+    result
 }
 
 #[tauri::command]
