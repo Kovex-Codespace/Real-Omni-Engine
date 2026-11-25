@@ -166,6 +166,40 @@ fn open_project(project_path: String) -> Result<(), String> {
     Ok(())
 }
 
+fn scene_file(project_path: &str) -> Result<PathBuf, String> {
+    let root = PathBuf::from(project_path);
+    if !manifest_path(&root).is_file() {
+        return Err("This folder does not contain project.roe.json".into());
+    }
+    let scenes = root.join("Scenes");
+    if !scenes.is_dir() {
+        return Err("Project Scenes folder is missing".into());
+    }
+    Ok(scenes.join("MainScene.roe.scene.json"))
+}
+
+#[tauri::command]
+fn save_scene(project_path: String, scene_json: String) -> Result<(), String> {
+    let path = scene_file(&project_path)?;
+    let parsed: serde_json::Value = serde_json::from_str(&scene_json)
+        .map_err(|error| format!("Invalid scene JSON: {error}"))?;
+    if parsed.get("format").and_then(|v| v.as_str()) != Some("roe-scene-preview")
+        || parsed.get("version").and_then(|v| v.as_u64()) != Some(1)
+        || !parsed.get("objects").and_then(|v| v.as_array()).is_some()
+    {
+        return Err("Unsupported scene document".into());
+    }
+    let bytes = serde_json::to_vec_pretty(&parsed)
+        .map_err(|error| format!("Could not encode scene: {error}"))?;
+    fs::write(path, bytes).map_err(|error| format!("Could not save scene: {error}"))
+}
+
+#[tauri::command]
+fn load_scene(project_path: String) -> Result<String, String> {
+    let path = scene_file(&project_path)?;
+    fs::read_to_string(path).map_err(|error| format!("Could not load scene: {error}"))
+}
+
 #[tauri::command]
 fn choose_directory(app: tauri::AppHandle) -> Option<String> {
     app.dialog()
@@ -189,6 +223,8 @@ fn main() {
             create_project,
             register_project,
             open_project,
+            save_scene,
+            load_scene,
             choose_directory,
             choose_project
         ])
