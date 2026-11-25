@@ -25,19 +25,22 @@ Implemented execution path:
 - RGBA8 image allocation with transfer and color-attachment usage.
 - Image view, render pass, framebuffer and graphics pipeline.
 - Runtime viewport/scissor, vertex input, triangle-list rasterization and interpolated vertex colors.
-- Host-visible vertex upload buffer and GPU draw submission.
+- Persistent indexed GPU vertex/index buffers uploaded through host-visible staging buffers into device-local memory.
+- Generation-safe GPU mesh handles, explicit destruction and stale-handle rejection.
+- Imported Assimp mesh upload bridge (`UploadImportedMesh`), mapping imported positions and material base color into the current GPU vertex format.
+- Indexed Vulkan rendering consumes view-projection and model matrices through vertex-stage push constants.
 - Explicit image layout and memory barriers.
 - Image-to-host readback with pixel assertions in CI.
 - Target resize with framebuffer/image resource recreation.
 
-The automated test clears a 64x64 target, draws an RGB triangle through a Vulkan graphics pipeline, checks interpolated center-pixel color, verifies the background corner, then resizes and tests again. CI uses Mesa's Vulkan software driver; this does not claim discrete-GPU validation.
+The automated tests clear a 64x64 target, draw indexed meshes, verify transformed pixels and background pixels, reject stale handles, and exercise resize/readback. A separate integration test imports an embedded-buffer GLTF, uploads its imported geometry to Vulkan, renders it, and verifies the resulting framebuffer pixel. CI uses Mesa's Vulkan software driver; this does not claim discrete-GPU validation.
 
 ## Current limitations
 
 - Vulkan rendering is still off-screen and triangle-only; no native window, surface, swapchain or present loop.
-- Depth attachment/testing and indexed persistent GPU mesh drawing are not implemented.
-- Camera matrices are not yet wired into the Vulkan shader/pipeline.
-- Imported model data is CPU-side only and is not yet rendered.
+- Each `RenderIndexedMesh` call currently records its own render pass and clears depth; there is not yet a frame/batch API for correct depth occlusion between multiple objects drawn in separate calls.
+- Imported normals, UVs, metallic/roughness values and texture paths are retained by the importer but are not yet consumed by the Vulkan shader. The current bridge uses material base color only.
+- Vulkan remains off-screen; there is no native window, surface, swapchain or presentation loop.
 - No interactive desktop editor shell, docking, viewport gizmos, asset browser or Play-mode UI yet. The intended panel layout and interaction rules are documented in EDITOR_UX.md.
 - DirectX 12 backend, automatic hardware probing and Omni-GI renderer are not implemented.
 - The backend-independent RenderCommandList is not yet connected to Vulkan execution.
@@ -45,4 +48,4 @@ The automated test clears a 64x64 target, draws an RGB triangle through a Vulkan
 
 ## Next integration milestone
 
-Connect imported indexed meshes, camera matrices and depth testing to a persistent Vulkan resource path, then present the scene in a native window. The editor shell should use the same runtime scene/asset APIs rather than a separate mock scene model.
+Add a frame/batch submission API so multiple objects share one depth buffer, then add native window/surface/swapchain presentation. The editor shell should use the same runtime scene/asset APIs rather than a separate mock scene model.
