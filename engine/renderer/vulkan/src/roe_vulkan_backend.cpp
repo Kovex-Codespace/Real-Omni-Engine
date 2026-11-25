@@ -41,6 +41,16 @@ struct VulkanBackend::Impl {
     bool initialized = false, has_contents = false;
     VkImageLayout image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     char device_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE]{};
+    struct MeshSlot {
+        VkBuffer vertex_buffer = VK_NULL_HANDLE;
+        VkDeviceMemory vertex_memory = VK_NULL_HANDLE;
+        VkBuffer index_buffer = VK_NULL_HANDLE;
+        VkDeviceMemory index_memory = VK_NULL_HANDLE;
+        std::uint32_t vertex_count = 0, index_count = 0, generation = 1;
+        bool alive = false;
+    };
+    std::vector<MeshSlot> meshes;
+    std::vector<std::uint32_t> free_meshes;
 
     std::uint32_t FindMemoryType(std::uint32_t bits, VkMemoryPropertyFlags flags) const noexcept {
         VkPhysicalDeviceMemoryProperties properties{};
@@ -151,10 +161,10 @@ struct VulkanBackend::Impl {
         stages[1].module = fragment_module;
         stages[1].pName = "main";
 
-        VkVertexInputBindingDescription binding{0, sizeof(TriangleVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+        VkVertexInputBindingDescription binding{0, sizeof(MeshVertex), VK_VERTEX_INPUT_RATE_VERTEX};
         VkVertexInputAttributeDescription attributes[2]{
-            {0, 0, VK_FORMAT_R32G32_SFLOAT, 0},
-            {1, 0, VK_FORMAT_R32G32B32_SFLOAT, sizeof(float) * 2}
+            {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
+            {1, 0, VK_FORMAT_R32G32B32_SFLOAT, sizeof(float) * 3}
         };
         VkPipelineVertexInputStateCreateInfo vertex_input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         vertex_input.vertexBindingDescriptionCount = 1;
@@ -233,6 +243,15 @@ struct VulkanBackend::Impl {
     void Destroy() noexcept {
         if (device) vkDeviceWaitIdle(device);
         DestroyTarget();
+        if (device) {
+            for (auto& mesh : meshes) {
+                if (mesh.vertex_buffer) vkDestroyBuffer(device, mesh.vertex_buffer, nullptr);
+                if (mesh.vertex_memory) vkFreeMemory(device, mesh.vertex_memory, nullptr);
+                if (mesh.index_buffer) vkDestroyBuffer(device, mesh.index_buffer, nullptr);
+                if (mesh.index_memory) vkFreeMemory(device, mesh.index_memory, nullptr);
+            }
+        }
+        meshes.clear(); free_meshes.clear();
         if (device && pipeline) vkDestroyPipeline(device, pipeline, nullptr);
         if (device && pipeline_layout) vkDestroyPipelineLayout(device, pipeline_layout, nullptr);
         if (device && render_pass) vkDestroyRenderPass(device, render_pass, nullptr);
@@ -287,7 +306,7 @@ void record_copy(VkCommandBuffer command, void* opaque) {
                          0, nullptr, 1, &barrier, 0, nullptr);
 }
 struct DrawContext { VkImage image; VkFramebuffer framebuffer; VkPipeline pipeline; VkPipelineLayout layout;
-    VkBuffer vertex_buffer; std::uint32_t width, height; };
+    VkBuffer vertex_buffer; VkBuffer index_buffer; std::uint32_t index_count, width, height; };
 void record_draw(VkCommandBuffer command, void* opaque) {
     const auto& c = *static_cast<DrawContext*>(opaque);
     VkImageMemoryBarrier to_color{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -308,9 +327,11 @@ void record_draw(VkCommandBuffer command, void* opaque) {
     vertex_ready.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     vertex_ready.buffer = c.vertex_buffer;
     vertex_ready.offset = 0;
-    vertex_ready.size = sizeof(TriangleVertex) * 3;
+    vertex_ready.size = VK_WHOLE_SIZE;
+    VkBufferMemoryBarrier barriers[2]{vertex_ready, vertex_ready};
+    barriers[1].buffer = c.index_buffer;
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
-                         0, 0, nullptr, 1, &vertex_ready, 0, nullptr);
+                         0, 0, nullptr, 2, barriers, 0, nullptr);
 }
 struct TriangleDrawContext { DrawContext base; VkRenderPass render_pass; };
 void record_triangle(VkCommandBuffer command, void* opaque) {
@@ -332,7 +353,8 @@ void record_triangle(VkCommandBuffer command, void* opaque) {
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, c.base.pipeline);
     const VkDeviceSize offset = 0;
     vkCmdBindVertexBuffers(command, 0, 1, &c.base.vertex_buffer, &offset);
-    vkCmdDraw(command, 3, 1, 0, 0);
+    vkCmdBindIndexBuffer(command, c.base.index_buffer, 0, VK_INDEX_TYPE_UINT32);
+    vkCmdDrawIndexed(command, c.base.index_count, 1, 0, 0, 0);
     vkCmdEndRenderPass(command);
     VkImageMemoryBarrier to_read{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     to_read.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
@@ -494,37 +516,157 @@ bool VulkanBackend::ClearOffscreenTarget(float r, float g, float b, float a) noe
     return true;
 }
 
-bool VulkanBackend::RenderTriangle(const std::array<TriangleVertex, 3>& vertices) noexcept {
-    if (!IsInitialized() || !impl_->image || impl_->width == 0 || impl_->height == 0 ||
-        impl_->image_layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) return false;
-    for (const auto& v : vertices)
-        if (!std::isfinite(v.x) || !std::isfinite(v.y) || !valid_color(v.r) || !valid_color(v.g) || !valid_color(v.b)) return false;
+MeshHandle VulkanBackend::CreateMesh(const MeshVertex* vertices, std::uint32_t vertex_count,
+                                      const std::uint32_t* indices, std::uint32_t index_count) noexcept {
+    if (!IsInitialized() || !vertices || !indices || vertex_count == 0 || index_count == 0 ||
+        index_count % 3 != 0 || vertex_count > UINT32_MAX / sizeof(MeshVertex) ||
+        index_count > UINT32_MAX / sizeof(std::uint32_t)) return {};
+    for (std::uint32_t i = 0; i < vertex_count; ++i)
+        if (!std::isfinite(vertices[i].x) || !std::isfinite(vertices[i].y) ||
+            !std::isfinite(vertices[i].z) || !valid_color(vertices[i].r) ||
+            !valid_color(vertices[i].g) || !valid_color(vertices[i].b)) return {};
+    for (std::uint32_t i = 0; i < index_count; ++i) if (indices[i] >= vertex_count) return {};
+
     auto& s = *impl_;
-    VkBuffer buffer = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE;
-    VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    info.size = sizeof(vertices); info.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
-    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    if (vkCreateBuffer(s.device, &info, nullptr, &buffer) != VK_SUCCESS) return false;
-    VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(s.device, buffer, &req);
-    auto type = s.FindMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (type == UINT32_MAX) { vkDestroyBuffer(s.device, buffer, nullptr); return false; }
-    VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    alloc.allocationSize = req.size; alloc.memoryTypeIndex = type;
-    if (vkAllocateMemory(s.device, &alloc, nullptr, &memory) != VK_SUCCESS ||
-        vkBindBufferMemory(s.device, buffer, memory, 0) != VK_SUCCESS) {
-        if (memory) vkFreeMemory(s.device, memory, nullptr);
-        vkDestroyBuffer(s.device, buffer, nullptr); return false;
+    struct GpuBuffer { VkBuffer buffer = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; };
+    auto create_buffer = [&](VkDeviceSize size, VkBufferUsageFlags usage,
+                             VkMemoryPropertyFlags properties, GpuBuffer& out) -> bool {
+        VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        info.size = size; info.usage = usage; info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(s.device, &info, nullptr, &out.buffer) != VK_SUCCESS) return false;
+        VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(s.device, out.buffer, &req);
+        auto type = s.FindMemoryType(req.memoryTypeBits, properties);
+        if (type == UINT32_MAX) return false;
+        VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        alloc.allocationSize = req.size; alloc.memoryTypeIndex = type;
+        if (vkAllocateMemory(s.device, &alloc, nullptr, &out.memory) != VK_SUCCESS ||
+            vkBindBufferMemory(s.device, out.buffer, out.memory, 0) != VK_SUCCESS) return false;
+        return true;
+    };
+    auto destroy_buffer = [&](GpuBuffer& b) {
+        if (b.buffer) vkDestroyBuffer(s.device, b.buffer, nullptr);
+        if (b.memory) vkFreeMemory(s.device, b.memory, nullptr);
+        b = {};
+    };
+    auto upload = [&](const void* data, VkDeviceSize size, VkBufferUsageFlags final_usage,
+                      GpuBuffer& destination) -> bool {
+        GpuBuffer staging{};
+        if (!create_buffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging)) {
+            destroy_buffer(staging); return false;
+        }
+        void* mapped = nullptr;
+        if (vkMapMemory(s.device, staging.memory, 0, size, 0, &mapped) != VK_SUCCESS) {
+            destroy_buffer(staging); return false;
+        }
+        std::memcpy(mapped, data, static_cast<std::size_t>(size));
+        vkUnmapMemory(s.device, staging.memory);
+        if (!create_buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT | final_usage,
+                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, destination)) {
+            destroy_buffer(staging); destroy_buffer(destination); return false;
+        }
+        struct Copy { VkBuffer src, dst; VkDeviceSize size; } copy{staging.buffer, destination.buffer, size};
+        auto record_copy_buffer = [](VkCommandBuffer cmd, void* opaque) {
+            const auto& x = *static_cast<Copy*>(opaque);
+            VkBufferCopy region{0, 0, x.size};
+            vkCmdCopyBuffer(cmd, x.src, x.dst, 1, &region);
+            VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            barrier.dstAccessMask = final_usage_placeholder;
+        };
+        (void)record_copy_buffer;
+        // The transfer is submitted synchronously; the staging allocation can be released immediately.
+        struct CopyContext { VkBuffer src, dst; VkDeviceSize size; VkBufferUsageFlags usage; } context{
+            staging.buffer, destination.buffer, size, final_usage};
+        auto record = [](VkCommandBuffer cmd, void* opaque) {
+            const auto& x = *static_cast<CopyContext*>(opaque);
+            VkBufferCopy region{0, 0, x.size};
+            vkCmdCopyBuffer(cmd, x.src, x.dst, 1, &region);
+            VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            barrier.dstAccessMask = (x.usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+                ? VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT : VK_ACCESS_INDEX_READ_BIT;
+            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.buffer = x.dst; barrier.offset = 0; barrier.size = VK_WHOLE_SIZE;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                                 0, 0, nullptr, 1, &barrier, 0, nullptr);
+        };
+        const bool copied = s.Submit(record, &context);
+        destroy_buffer(staging);
+        if (!copied) { destroy_buffer(destination); return false; }
+        return true;
+    };
+
+    GpuBuffer vertex_gpu{}, index_gpu{};
+    const VkDeviceSize vertex_bytes = static_cast<VkDeviceSize>(vertex_count) * sizeof(MeshVertex);
+    const VkDeviceSize index_bytes = static_cast<VkDeviceSize>(index_count) * sizeof(std::uint32_t);
+    if (!upload(vertices, vertex_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertex_gpu) ||
+        !upload(indices, index_bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, index_gpu)) {
+        destroy_buffer(vertex_gpu); destroy_buffer(index_gpu); return {};
     }
-    void* mapped = nullptr;
-    if (vkMapMemory(s.device, memory, 0, sizeof(vertices), 0, &mapped) != VK_SUCCESS) {
-        vkFreeMemory(s.device, memory, nullptr); vkDestroyBuffer(s.device, buffer, nullptr); return false;
+
+    std::uint32_t slot_index;
+    if (!s.free_meshes.empty()) { slot_index = s.free_meshes.back(); s.free_meshes.pop_back(); }
+    else {
+        if (s.meshes.size() >= UINT32_MAX) { destroy_buffer(vertex_gpu); destroy_buffer(index_gpu); return {}; }
+        slot_index = static_cast<std::uint32_t>(s.meshes.size());
+        try { s.meshes.emplace_back(); }
+        catch (...) { destroy_buffer(vertex_gpu); destroy_buffer(index_gpu); return {}; }
     }
-    std::memcpy(mapped, vertices.data(), sizeof(vertices)); vkUnmapMemory(s.device, memory);
-    TriangleDrawContext context{{s.image, s.framebuffer, s.pipeline, s.pipeline_layout, buffer, s.width, s.height}, s.render_pass};
+    auto& slot = s.meshes[slot_index];
+    slot.vertex_buffer = vertex_gpu.buffer; slot.vertex_memory = vertex_gpu.memory;
+    slot.index_buffer = index_gpu.buffer; slot.index_memory = index_gpu.memory;
+    slot.vertex_count = vertex_count; slot.index_count = index_count; slot.alive = true;
+    return {slot_index, slot.generation};
+}
+
+bool VulkanBackend::DestroyMesh(MeshHandle mesh) noexcept {
+    if (!IsInitialized() || !mesh.IsValid()) return false;
+    auto& s = *impl_;
+    if (mesh.index >= s.meshes.size()) return false;
+    auto& slot = s.meshes[mesh.index];
+    if (!slot.alive || slot.generation != mesh.generation) return false;
+    if (vkDeviceWaitIdle(s.device) != VK_SUCCESS) return false;
+    if (slot.vertex_buffer) vkDestroyBuffer(s.device, slot.vertex_buffer, nullptr);
+    if (slot.vertex_memory) vkFreeMemory(s.device, slot.vertex_memory, nullptr);
+    if (slot.index_buffer) vkDestroyBuffer(s.device, slot.index_buffer, nullptr);
+    if (slot.index_memory) vkFreeMemory(s.device, slot.index_memory, nullptr);
+    slot.vertex_buffer = slot.index_buffer = VK_NULL_HANDLE;
+    slot.vertex_memory = slot.index_memory = VK_NULL_HANDLE;
+    slot.vertex_count = slot.index_count = 0; slot.alive = false;
+    ++slot.generation; if (slot.generation == 0) ++slot.generation;
+    s.free_meshes.push_back(mesh.index);
+    return true;
+}
+
+bool VulkanBackend::RenderIndexedMesh(MeshHandle mesh) noexcept {
+    if (!IsInitialized() || !impl_->image || !impl_->framebuffer ||
+        impl_->image_layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL || !mesh.IsValid()) return false;
+    auto& s = *impl_;
+    if (mesh.index >= s.meshes.size()) return false;
+    const auto& slot = s.meshes[mesh.index];
+    if (!slot.alive || slot.generation != mesh.generation || slot.index_count == 0) return false;
+    DrawContext base{s.image, s.framebuffer, s.pipeline, s.pipeline_layout,
+                     slot.vertex_buffer, slot.index_buffer, slot.index_count, s.width, s.height};
+    TriangleDrawContext context{base, s.render_pass};
     const bool success = s.Submit(record_triangle, &context);
-    vkDestroyBuffer(s.device, buffer, nullptr); vkFreeMemory(s.device, memory, nullptr);
     if (success) s.has_contents = true;
     return success;
+}
+
+bool VulkanBackend::RenderTriangle(const std::array<TriangleVertex, 3>& vertices) noexcept {
+    const MeshVertex mesh_vertices[3] = {
+        {vertices[0].x, vertices[0].y, 0.0f, vertices[0].r, vertices[0].g, vertices[0].b},
+        {vertices[1].x, vertices[1].y, 0.0f, vertices[1].r, vertices[1].g, vertices[1].b},
+        {vertices[2].x, vertices[2].y, 0.0f, vertices[2].r, vertices[2].g, vertices[2].b}
+    };
+    const std::uint32_t indices[3] = {0, 1, 2};
+    const auto mesh = CreateMesh(mesh_vertices, 3, indices, 3);
+    if (!mesh.IsValid()) return false;
+    const bool rendered = RenderIndexedMesh(mesh);
+    const bool destroyed = DestroyMesh(mesh);
+    return rendered && destroyed;
 }
 
 bool VulkanBackend::ReadPixel(std::uint32_t x, std::uint32_t y, std::array<std::uint8_t, 4>& rgba) noexcept {
