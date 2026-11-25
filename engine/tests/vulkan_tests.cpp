@@ -1,4 +1,5 @@
 #include "roe_vulkan_backend.h"
+#include "roe_camera.h"
 
 #include <array>
 #include <cmath>
@@ -44,9 +45,27 @@ int main() {
     const std::uint32_t indexed_indices[6] = {0, 1, 2, 2, 3, 0};
     const auto mesh = backend.CreateMesh(indexed_vertices, 4, indexed_indices, 6);
     require(mesh.IsValid(), "upload persistent indexed mesh to device-local GPU buffers");
-    require(backend.RenderIndexedMesh(mesh), "draw indexed mesh");
+    require(backend.RenderIndexedMesh(mesh), "draw indexed mesh with identity transforms");
     require(backend.ReadPixel(32, 32, pixel), "read indexed mesh center");
     require(pixel[0] > 10 || pixel[1] > 10 || pixel[2] > 10, "indexed mesh writes center pixel");
+
+    roe::Camera camera;
+    camera.position = {0.0f, 0.0f, 3.0f};
+    camera.target = {0.0f, 0.0f, 0.0f};
+    roe::Mat4 view{}, projection{};
+    require(camera.ViewMatrix(view), "build camera view matrix");
+    require(camera.ProjectionMatrix(1.0f, projection), "build camera projection matrix");
+    const roe::Mat4 view_projection = projection * view;
+    roe::Mat4 model = roe::Mat4::Identity();
+    model.values[12] = 0.25f;
+    require(backend.ClearOffscreenTarget(0.05f, 0.05f, 0.05f, 1.0f), "clear before transformed mesh");
+    require(backend.RenderIndexedMesh(mesh, view_projection.values, model.values),
+            "draw indexed mesh using camera and model matrices");
+    require(backend.ReadPixel(42, 32, pixel), "read translated mesh pixel");
+    require(pixel[0] > 20 || pixel[1] > 20 || pixel[2] > 20, "camera and model transforms move mesh into expected pixel");
+    require(backend.ReadPixel(20, 32, pixel), "read pixel outside translated mesh");
+    require(pixel[0] >= 12 && pixel[0] <= 14 && pixel[1] >= 12 && pixel[1] <= 14 &&
+            pixel[2] >= 12 && pixel[2] <= 14, "translated mesh leaves original left area clear");
     require(!backend.DestroyMesh({mesh.index, mesh.generation + 1}), "stale mesh handle rejected");
     require(backend.DestroyMesh(mesh), "destroy GPU mesh");
     require(!backend.RenderIndexedMesh(mesh), "destroyed GPU mesh cannot be drawn");
