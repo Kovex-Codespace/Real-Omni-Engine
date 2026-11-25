@@ -321,6 +321,17 @@ fn load_scene(project_path: String) -> Result<String, String> {
             if unsafe { RoeScene_SetTransform(native, id, p[0],p[1],p[2],r[0],r[1],r[2],s[0],s[1],s[2]) } == 0 {
                 return Err("Native transform synchronization failed while loading".into());
             }
+            let (mut rp, mut rr, mut rs) = ([0.0f32; 3], [0.0f32; 3], [0.0f32; 3]);
+            if unsafe { RoeScene_GetTransform(native, id,
+                &mut rp[0], &mut rp[1], &mut rp[2],
+                &mut rr[0], &mut rr[1], &mut rr[2],
+                &mut rs[0], &mut rs[1], &mut rs[2]) } == 0 {
+                return Err("Native transform readback failed while loading".into());
+            }
+            let close = |a: f32, b: f32| (a - b).abs() <= 1.0e-4;
+            if !(0..3).all(|i| close(p[i], rp[i]) && close(r[i], rr[i]) && close(s[i], rs[i])) {
+                return Err("Native transform round-trip validation failed while loading".into());
+            }
         }
         let count = unsafe { RoeScene_GetEntityCount(native) };
         if count as usize != objects.len() {
