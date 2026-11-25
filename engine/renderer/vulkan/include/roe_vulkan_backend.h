@@ -42,6 +42,7 @@ public:
                           const std::uint32_t* indices, std::uint32_t index_count) noexcept;
     bool DestroyMesh(MeshHandle mesh) noexcept;
     bool RenderIndexedMesh(MeshHandle mesh) noexcept;
+    bool RenderIndexedMesh(MeshHandle mesh, const float* view_projection, const float* model) noexcept;
     bool RenderTriangle(const std::array<TriangleVertex, 3>& vertices) noexcept;
     bool ReadPixel(std::uint32_t x, std::uint32_t y,
                    std::array<std::uint8_t, 4>& rgba) noexcept;
