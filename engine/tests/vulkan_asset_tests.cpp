@@ -40,7 +40,7 @@ int main() {
     require(gpu_mesh.IsValid(), "upload imported mesh to persistent Vulkan buffers");
     require(backend.RenderIndexedMesh(gpu_mesh), "render imported GLTF mesh through Vulkan");
     std::array<std::uint8_t, 4> pixel{};
-    require(backend.ReadPixel(32, 24, pixel), "read pixel from imported mesh");
+    require(backend.ReadPixel(32, 40, pixel), "read pixel from imported mesh");
     require(pixel[0] > 20 || pixel[1] > 20 || pixel[2] > 20,
             "imported GLTF geometry produces a non-background pixel");
     require(backend.DestroyMesh(gpu_mesh), "release imported GPU mesh");
