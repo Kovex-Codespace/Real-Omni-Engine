@@ -49,7 +49,7 @@ void c_api_bridge(){
  require(near(p[0],1.25f)&&near(p[1],-2.5f)&&near(p[2],3.75f),"C ABI position roundtrip");
  require(near(r[0],10)&&near(r[1],20)&&near(r[2],30),"C ABI rotation roundtrip");
  require(near(s[0],2)&&near(s[1],3)&&near(s[2],4),"C ABI scale roundtrip");
- require(!RoeScene_GetTransform(scene,999,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr),"C ABI rejects invalid readback");
+ require(!RoeScene_GetTransform(scene,999,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr),"C ABI rejects invalid readback");
  RoeScene_Destroy(scene); require(RoeScene_GetEntityCount(nullptr)==0,"C ABI null handle safe");
 }
 int main(){hierarchy();components();profiles();c_api_bridge();std::cout<<"All ROE scene, C ABI bridge, and runtime profile tests passed.\\n";}
