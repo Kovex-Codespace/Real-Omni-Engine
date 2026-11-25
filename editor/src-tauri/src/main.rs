@@ -224,6 +224,18 @@ fn save_scene(project_path: String, scene_json: String) -> Result<u32, String> {
             let s=vec3("scale",[1.0,1.0,1.0]);
             let ok=unsafe { RoeScene_SetTransform(native,id,p[0],p[1],p[2],r[0],r[1],r[2],s[0],s[1],s[2]) };
             if ok==0 { return Err("Native transform synchronization failed".to_string()); }
+            // Read the transform back from C++ so a successful save proves the
+            // editor-to-native bridge preserved the actual native scene state.
+            let (mut rp,mut rr,mut rs)=([0.0f32;3],[0.0f32;3],[0.0f32;3]);
+            let read_ok=unsafe { RoeScene_GetTransform(native,id,
+                &mut rp[0],&mut rp[1],&mut rp[2],
+                &mut rr[0],&mut rr[1],&mut rr[2],
+                &mut rs[0],&mut rs[1],&mut rs[2]) };
+            if read_ok==0 { return Err("Native transform readback failed".to_string()); }
+            let close=|a:f32,b:f32| (a-b).abs() <= 1.0e-4;
+            if !(0..3).all(|i| close(p[i],rp[i]) && close(r[i],rr[i]) && close(s[i],rs[i])) {
+                return Err("Native transform round-trip validation failed".to_string());
+            }
         }
         let count=unsafe { RoeScene_GetEntityCount(native) };
         let bytes=serde_json::to_vec_pretty(&parsed).map_err(|e| format!("Could not encode scene: {e}"))?;
