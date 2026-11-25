@@ -268,7 +268,64 @@ fn save_scene(project_path: String, scene_json: String) -> Result<u32, String> {
 #[tauri::command]
 fn load_scene(project_path: String) -> Result<String, String> {
     let path = scene_file(&project_path)?;
-    fs::read_to_string(path).map_err(|error| format!("Could not load scene: {error}"))
+    let raw = fs::read_to_string(path).map_err(|error| format!("Could not load scene: {error}"))?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|error| format!("Saved scene JSON is invalid: {error}"))?;
+    let version = parsed.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
+    let objects = parsed.get("objects").and_then(|v| v.as_array())
+        .ok_or("Saved scene has no objects array")?;
+    if parsed.get("format").and_then(|v| v.as_str()) != Some("roe-scene-preview")
+        || !(version == 1 || version == 2) {
+        return Err("Unsupported saved scene document".into());
+    }
+
+    // Validate the persisted snapshot by rebuilding it in the native scene layer
+    // before handing it back to the editor for reconstruction.
+    let scene_name = CString::new("LoadedScene").unwrap();
+    let native = unsafe { RoeScene_Create(scene_name.as_ptr()) };
+    if native.is_null() { return Err("Native C++ scene creation failed while loading".into()); }
+    let result = (|| {
+        for item in objects {
+            let entity_name = item.get("name").and_then(|v| v.as_str()).unwrap_or("Entity");
+            let c_name = CString::new(entity_name)
+                .map_err(|_| "Saved entity name contains a NUL byte")?;
+            let id = unsafe { RoeScene_CreateEntity(native, c_name.as_ptr()) };
+            if id == 0 { return Err("Native entity creation failed while loading".to_string()); }
+            let vec3 = |key: &str, defaults: [f32; 3]| -> Result<[f32; 3], String> {
+                let Some(value) = item.get(key) else { return Ok(defaults); };
+                let Some(array) = value.as_array() else {
+                    return Err(format!("Entity {entity_name:?} has invalid {key}: expected a 3-number array"));
+                };
+                if array.len() != 3 {
+                    return Err(format!("Entity {entity_name:?} has invalid {key}: expected exactly 3 numbers"));
+                }
+                let mut out = [0.0f32; 3];
+                for i in 0..3 {
+                    let number = array[i].as_f64()
+                        .ok_or_else(|| format!("Entity {entity_name:?} has non-numeric {key}[{i}]"))?;
+                    let converted = number as f32;
+                    if !number.is_finite() || !converted.is_finite() {
+                        return Err(format!("Entity {entity_name:?} has non-finite {key}[{i}]"));
+                    }
+                    out[i] = converted;
+                }
+                Ok(out)
+            };
+            let p = vec3("position", [0.0, 0.0, 0.0])?;
+            let r = vec3("rotation", [0.0, 0.0, 0.0])?;
+            let s = vec3("scale", [1.0, 1.0, 1.0])?;
+            if unsafe { RoeScene_SetTransform(native, id, p[0],p[1],p[2],r[0],r[1],r[2],s[0],s[1],s[2]) } == 0 {
+                return Err("Native transform synchronization failed while loading".into());
+            }
+        }
+        let count = unsafe { RoeScene_GetEntityCount(native) };
+        if count as usize != objects.len() {
+            return Err("Native scene entity count mismatch while loading".into());
+        }
+        Ok(raw)
+    })();
+    unsafe { RoeScene_Destroy(native); }
+    result
 }
 
 #[tauri::command]
