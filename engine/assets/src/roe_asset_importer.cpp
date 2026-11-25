@@ -59,7 +59,7 @@ ImportResult ImportModel(const std::string& path,ModelAsset& output,const Import
  for(unsigned i=0;i<scene->mNumMeshes;++i){
   const aiMesh* sm=scene->mMeshes[i];if(!(sm->mPrimitiveTypes&aiPrimitiveType_TRIANGLE))continue;
   MeshData m;m.name=sm->mName.C_Str();m.material_index=std::min(sm->mMaterialIndex,static_cast<unsigned>(output.materials.size()-1));m.vertices.reserve(sm->mNumVertices);
-  for(unsigned v=0;v<sm->mNumVertices;++v){const auto& p=sm->mVertices[v];MeshVertex x;x.position={p.x,p.y,p.z};
+  for(unsigned v=0;v<sm->mNumVertices;++v){const auto& p=sm->mVertices[v];ImportedVertex x;x.position={p.x,p.y,p.z};
    if(sm->HasNormals()){const auto& n=sm->mNormals[v];x.normal={n.x,n.y,n.z};}
    if(sm->HasTextureCoords(0)){x.uv_x=sm->mTextureCoords[0][v].x;x.uv_y=sm->mTextureCoords[0][v].y;}m.vertices.push_back(x);}
   for(unsigned f=0;f<sm->mNumFaces;++f){const aiFace& face=sm->mFaces[f];if(face.mNumIndices==3)m.indices.insert(m.indices.end(),face.mIndices,face.mIndices+3);}
