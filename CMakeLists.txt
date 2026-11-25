@@ -14,7 +14,7 @@ target_include_directories(roe_core PUBLIC engine/core/include)
 target_compile_features(roe_core PUBLIC cxx_std_20)
 target_compile_definitions(roe_core PRIVATE ROE_ENGINE_VERSION=\"${PROJECT_VERSION}-dev\")
 
-add_library(roe_scene STATIC engine/scene/src/roe_scene.cpp)
+add_library(roe_scene STATIC engine/scene/src/roe_scene.cpp engine/scene/src/roe_scene_c_api.cpp)
 add_library(ROE::Scene ALIAS roe_scene)
 target_include_directories(roe_scene PUBLIC engine/scene/include)
 target_compile_features(roe_scene PUBLIC cxx_std_20)
