@@ -218,16 +218,29 @@ fn save_scene(project_path: String, scene_json: String) -> Result<u32, String> {
             let name = CString::new(name).map_err(|_| "Entity name contains a NUL byte")?;
             let id = unsafe { RoeScene_CreateEntity(native, name.as_ptr()) };
             if id == 0 { return Err("Native entity creation failed".to_string()); }
-            let vec3 = |key: &str, defaults: [f32;3]| -> [f32;3] {
-                item.get(key).and_then(|v| v.as_array()).map(|a| {
-                    let mut out=defaults;
-                    for i in 0..3 { if let Some(n)=a.get(i).and_then(|v|v.as_f64()) { out[i]=n as f32; } }
-                    out
-                }).unwrap_or(defaults)
+            let vec3 = |key: &str, defaults: [f32;3]| -> Result<[f32;3], String> {
+                let Some(value) = item.get(key) else { return Ok(defaults); };
+                let Some(array) = value.as_array() else {
+                    return Err(format!("Entity {name:?} has invalid {key}: expected a 3-number array"));
+                };
+                if array.len() != 3 {
+                    return Err(format!("Entity {name:?} has invalid {key}: expected exactly 3 numbers"));
+                }
+                let mut out = [0.0f32; 3];
+                for i in 0..3 {
+                    let number = array[i].as_f64()
+                        .ok_or_else(|| format!("Entity {name:?} has non-numeric {key}[{i}]"))?;
+                    let converted = number as f32;
+                    if !number.is_finite() || !converted.is_finite() {
+                        return Err(format!("Entity {name:?} has non-finite {key}[{i}]"));
+                    }
+                    out[i] = converted;
+                }
+                Ok(out)
             };
-            let p=vec3("position",[0.0,0.0,0.0]);
-            let r=vec3("rotation",[0.0,0.0,0.0]);
-            let s=vec3("scale",[1.0,1.0,1.0]);
+            let p=vec3("position",[0.0,0.0,0.0])?;
+            let r=vec3("rotation",[0.0,0.0,0.0])?;
+            let s=vec3("scale",[1.0,1.0,1.0])?;
             let ok=unsafe { RoeScene_SetTransform(native,id,p[0],p[1],p[2],r[0],r[1],r[2],s[0],s[1],s[2]) };
             if ok==0 { return Err("Native transform synchronization failed".to_string()); }
             // Read the transform back from C++ so a successful save proves the
