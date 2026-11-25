@@ -24,6 +24,8 @@ This roadmap defines observable completion gates. A feature is not considered co
 
 ## v0.2 — Native 3D Rendering
 
+**Implementation status (2026-11-25):** the v0.2 off-screen rendering release gate is implemented on `agent/cpp-engine-revival`. The Vulkan path now has persistent indexed GPU meshes, depth testing, camera/model matrices, shared-depth multi-mesh submission, and an Assimp-to-Vulkan upload bridge. CI imports an embedded-buffer GLTF, uploads it and verifies rendered pixels. Native window presentation and PBR texture/normal mapping remain later milestones.
+
 - Persistent GPU vertex/index buffers and indexed mesh draws.
 - Depth attachment and depth testing.
 - Camera view/projection matrices consumed by Vulkan shaders.
