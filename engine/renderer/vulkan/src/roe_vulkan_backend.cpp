@@ -320,18 +320,6 @@ void record_draw(VkCommandBuffer command, void* opaque) {
     to_color.subresourceRange.levelCount = 1; to_color.subresourceRange.layerCount = 1;
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &to_color);
-    VkBufferMemoryBarrier vertex_ready{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-    vertex_ready.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
-    vertex_ready.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
-    vertex_ready.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    vertex_ready.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    vertex_ready.buffer = c.vertex_buffer;
-    vertex_ready.offset = 0;
-    vertex_ready.size = VK_WHOLE_SIZE;
-    VkBufferMemoryBarrier barriers[2]{vertex_ready, vertex_ready};
-    barriers[1].buffer = c.index_buffer;
-    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
-                         0, 0, nullptr, 2, barriers, 0, nullptr);
 }
 struct TriangleDrawContext { DrawContext base; VkRenderPass render_pass; };
 void record_triangle(VkCommandBuffer command, void* opaque) {
@@ -566,15 +554,6 @@ MeshHandle VulkanBackend::CreateMesh(const MeshVertex* vertices, std::uint32_t v
             destroy_buffer(staging); destroy_buffer(destination); return false;
         }
         struct Copy { VkBuffer src, dst; VkDeviceSize size; } copy{staging.buffer, destination.buffer, size};
-        auto record_copy_buffer = [](VkCommandBuffer cmd, void* opaque) {
-            const auto& x = *static_cast<Copy*>(opaque);
-            VkBufferCopy region{0, 0, x.size};
-            vkCmdCopyBuffer(cmd, x.src, x.dst, 1, &region);
-            VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-            barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            barrier.dstAccessMask = final_usage_placeholder;
-        };
-        (void)record_copy_buffer;
         // The transfer is submitted synchronously; the staging allocation can be released immediately.
         struct CopyContext { VkBuffer src, dst; VkDeviceSize size; VkBufferUsageFlags usage; } context{
             staging.buffer, destination.buffer, size, final_usage};
