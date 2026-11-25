@@ -1,4 +1,5 @@
 #include "roe_scene.h"
+#include "roe_scene_c_api.h"
 #include "roe_runtime_config.h"
 #include <cmath>
 #include <cstdlib>
@@ -35,4 +36,20 @@ void profiles(){
  roe::HardwareCapabilities dx{6,12,16,8,50,0,0,true,true};high.backend=roe::GraphicsBackend::DirectX12;
  r=roe::ValidateRuntime(high,dx);require(r.supported&&r.omni_gi_available,"DX12 Ultimate enables GI");
 }
-int main(){hierarchy();components();profiles();std::cout<<"All ROE scene and runtime profile tests passed.\n";}
+void c_api_bridge(){
+ auto scene=RoeScene_Create("C ABI"); require(scene!=nullptr,"C ABI scene create");
+ require(RoeScene_GetEntityCount(scene)==0,"C ABI empty count");
+ auto id=RoeScene_CreateEntity(scene,"Bridge Entity");
+ require(id!=0&&RoeScene_GetEntityCount(scene)==1,"C ABI entity create/count");
+ require(!RoeScene_SetTransform(scene,999,0,0,0,0,0,0,1,1,1),"C ABI rejects invalid entity");
+ require(!RoeScene_SetTransform(scene,id,NAN,0,0,0,0,0,1,1,1),"C ABI rejects non-finite transform");
+ require(RoeScene_SetTransform(scene,id,1.25f,-2.5f,3.75f,10,20,30,2,3,4),"C ABI accepts transform");
+ float p[3]{},r[3]{},s[3]{};
+ require(RoeScene_GetTransform(scene,id,&p[0],&p[1],&p[2],&r[0],&r[1],&r[2],&s[0],&s[1],&s[2]),"C ABI transform readback");
+ require(near(p[0],1.25f)&&near(p[1],-2.5f)&&near(p[2],3.75f),"C ABI position roundtrip");
+ require(near(r[0],10)&&near(r[1],20)&&near(r[2],30),"C ABI rotation roundtrip");
+ require(near(s[0],2)&&near(s[1],3)&&near(s[2],4),"C ABI scale roundtrip");
+ require(!RoeScene_GetTransform(scene,999,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr),"C ABI rejects invalid readback");
+ RoeScene_Destroy(scene); require(RoeScene_GetEntityCount(nullptr)==0,"C ABI null handle safe");
+}
+int main(){hierarchy();components();profiles();c_api_bridge();std::cout<<"All ROE scene, C ABI bridge, and runtime profile tests passed.\\n";}
