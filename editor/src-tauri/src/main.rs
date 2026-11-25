@@ -239,7 +239,9 @@ fn save_scene(project_path: String, scene_json: String) -> Result<u32, String> {
                 Ok(out)
             };
             let p=vec3("position",[0.0,0.0,0.0])?;
-            let r=vec3("rotation",[0.0,0.0,0.0])?;
+            // The editor stores Euler angles in radians; roe::Transform uses degrees.
+            let mut r=vec3("rotation",[0.0,0.0,0.0])?;
+            for angle in &mut r { *angle = angle.to_degrees(); }
             let s=vec3("scale",[1.0,1.0,1.0])?;
             let ok=unsafe { RoeScene_SetTransform(native,id,p[0],p[1],p[2],r[0],r[1],r[2],s[0],s[1],s[2]) };
             if ok==0 { return Err("Native transform synchronization failed".to_string()); }
@@ -312,7 +314,9 @@ fn load_scene(project_path: String) -> Result<String, String> {
                 Ok(out)
             };
             let p = vec3("position", [0.0, 0.0, 0.0])?;
-            let r = vec3("rotation", [0.0, 0.0, 0.0])?;
+            // Keep native scene rotation convention (degrees) consistent with roe::Transform.
+            let mut r = vec3("rotation", [0.0, 0.0, 0.0])?;
+            for angle in &mut r { *angle = angle.to_degrees(); }
             let s = vec3("scale", [1.0, 1.0, 1.0])?;
             if unsafe { RoeScene_SetTransform(native, id, p[0],p[1],p[2],r[0],r[1],r[2],s[0],s[1],s[2]) } == 0 {
                 return Err("Native transform synchronization failed while loading".into());
