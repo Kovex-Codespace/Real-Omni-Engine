@@ -553,7 +553,6 @@ MeshHandle VulkanBackend::CreateMesh(const MeshVertex* vertices, std::uint32_t v
                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, destination)) {
             destroy_buffer(staging); destroy_buffer(destination); return false;
         }
-        struct Copy { VkBuffer src, dst; VkDeviceSize size; } copy{staging.buffer, destination.buffer, size};
         // The transfer is submitted synchronously; the staging allocation can be released immediately.
         struct CopyContext { VkBuffer src, dst; VkDeviceSize size; VkBufferUsageFlags usage; } context{
             staging.buffer, destination.buffer, size, final_usage};
