@@ -2,7 +2,7 @@
 
 ## Camera
 
-The camera module provides validated look-at view matrices and perspective/orthographic projection matrices using Vulkan's zero-to-one depth convention and framebuffer Y orientation. It is math infrastructure; the current Vulkan off-screen triangle path has not yet consumed camera matrices.
+The camera module provides validated look-at view matrices and perspective/orthographic projection matrices using Vulkan's zero-to-one depth convention and framebuffer Y orientation. The Vulkan off-screen indexed-mesh path consumes view-projection and model matrices through vertex-stage push constants.
 
 ## Model import
 
@@ -14,7 +14,7 @@ When Assimp is available, the optional ROE::Assets target imports .gltf, .glb an
 
 CMake option ROE_ENABLE_ASSIMP controls discovery. Without Assimp the core engine still builds, but the model importer target is omitted. CI installs libassimp-dev and runs a real embedded-buffer glTF triangle import test.
 
-Imported node trees can also be instantiated into the runtime Scene. Each mesh entity retains a shared reference to the source ModelAsset and its mesh index, so CPU-side geometry stays alive while the scene instance exists. This is scene integration only; GPU upload/rendering and external texture copying remain separate unfinished steps.
+Imported node trees can also be instantiated into the runtime Scene. Each mesh entity retains a shared reference to the source ModelAsset and its mesh index, so CPU-side geometry stays alive while the scene instance exists. Scene instantiation retains CPU asset ownership. The v0.2 Vulkan asset bridge uploads an individual imported mesh and uses its material base color as vertex color; texture upload and full material shading remain later work.
 
 ## Vulkan 1.2 graphics backend
 
@@ -37,10 +37,10 @@ The automated tests clear a 64x64 target, draw indexed meshes, verify transforme
 
 ## Current limitations
 
-- Vulkan rendering is still off-screen and triangle-only; no native window, surface, swapchain or present loop.
+- Vulkan rendering is off-screen; no native window, surface, swapchain or present loop.
 - `RenderIndexedMeshes` records multiple indexed meshes in one render pass and shares the depth buffer across those draws. Imported normals, UVs, metallic/roughness values and texture paths are retained by the importer but are not yet consumed by the Vulkan shader; the current bridge uses material base color only.
 - Vulkan remains off-screen; there is no native window, surface, swapchain or presentation loop.
-- No interactive desktop editor shell, docking, viewport gizmos, asset browser or Play-mode UI yet. The intended panel layout and interaction rules are documented in EDITOR_UX.md.
+- The editor viewport is a separate Three.js/WebView preview, not yet connected to native Vulkan. Play/Pause/Stop are preview UI state only.
 - DirectX 12 backend, automatic hardware probing and Omni-GI renderer are not implemented.
 - The backend-independent RenderCommandList is not yet connected to Vulkan execution.
 - Scene component storage is a typed-pool foundation, not a cache-optimized production ECS.
