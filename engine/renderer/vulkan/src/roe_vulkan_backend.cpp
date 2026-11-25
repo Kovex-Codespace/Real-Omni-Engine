@@ -199,7 +199,13 @@ struct VulkanBackend::Impl {
         VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
         dynamic.dynamicStateCount = 2;
         dynamic.pDynamicStates = dynamic_states;
+        VkPushConstantRange transform_range{};
+        transform_range.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+        transform_range.offset = 0;
+        transform_range.size = sizeof(float) * 32;
         VkPipelineLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        layout_info.pushConstantRangeCount = 1;
+        layout_info.pPushConstantRanges = &transform_range;
         if (ok) ok = vkCreatePipelineLayout(device, &layout_info, nullptr, &pipeline_layout) == VK_SUCCESS;
         VkGraphicsPipelineCreateInfo pipeline_info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
         pipeline_info.stageCount = 2;
@@ -305,8 +311,10 @@ void record_copy(VkCommandBuffer command, void* opaque) {
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
                          0, nullptr, 1, &barrier, 0, nullptr);
 }
+struct DrawPushConstants { float view_projection[16]; float model[16]; };
 struct DrawContext { VkImage image; VkFramebuffer framebuffer; VkPipeline pipeline; VkPipelineLayout layout;
-    VkBuffer vertex_buffer; VkBuffer index_buffer; std::uint32_t index_count, width, height; };
+    VkBuffer vertex_buffer; VkBuffer index_buffer; std::uint32_t index_count, width, height;
+    DrawPushConstants transforms; };
 void record_draw(VkCommandBuffer command, void* opaque) {
     const auto& c = *static_cast<DrawContext*>(opaque);
     VkImageMemoryBarrier to_color{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -339,6 +347,8 @@ void record_triangle(VkCommandBuffer command, void* opaque) {
     vkCmdSetViewport(command, 0, 1, &viewport);
     vkCmdSetScissor(command, 0, 1, &scissor);
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, c.base.pipeline);
+    vkCmdPushConstants(command, c.base.layout, VK_SHADER_STAGE_VERTEX_BIT, 0,
+                       sizeof(DrawPushConstants), &c.base.transforms);
     const VkDeviceSize offset = 0;
     vkCmdBindVertexBuffers(command, 0, 1, &c.base.vertex_buffer, &offset);
     vkCmdBindIndexBuffer(command, c.base.index_buffer, 0, VK_INDEX_TYPE_UINT32);
@@ -619,14 +629,29 @@ bool VulkanBackend::DestroyMesh(MeshHandle mesh) noexcept {
 }
 
 bool VulkanBackend::RenderIndexedMesh(MeshHandle mesh) noexcept {
+    static constexpr float identity[16] = {
+        1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1
+    };
+    return RenderIndexedMesh(mesh, identity, identity);
+}
+
+bool VulkanBackend::RenderIndexedMesh(MeshHandle mesh, const float* view_projection,
+                                      const float* model) noexcept {
     if (!IsInitialized() || !impl_->image || !impl_->framebuffer ||
-        impl_->image_layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL || !mesh.IsValid()) return false;
+        impl_->image_layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL || !mesh.IsValid() ||
+        !view_projection || !model) return false;
+    DrawPushConstants transforms{};
+    for (std::size_t i = 0; i < 16; ++i) {
+        if (!std::isfinite(view_projection[i]) || !std::isfinite(model[i])) return false;
+        transforms.view_projection[i] = view_projection[i];
+        transforms.model[i] = model[i];
+    }
     auto& s = *impl_;
     if (mesh.index >= s.meshes.size()) return false;
     const auto& slot = s.meshes[mesh.index];
     if (!slot.alive || slot.generation != mesh.generation || slot.index_count == 0) return false;
     DrawContext base{s.image, s.framebuffer, s.pipeline, s.pipeline_layout,
-                     slot.vertex_buffer, slot.index_buffer, slot.index_count, s.width, s.height};
+                     slot.vertex_buffer, slot.index_buffer, slot.index_count, s.width, s.height, transforms};
     TriangleDrawContext context{base, s.render_pass};
     const bool success = s.Submit(record_triangle, &context);
     if (success) s.has_contents = true;
