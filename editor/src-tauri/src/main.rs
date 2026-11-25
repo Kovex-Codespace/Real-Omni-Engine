@@ -5,7 +5,6 @@ use std::{
 };
 use tauri_plugin_dialog::DialogExt;
 use std::ffi::{c_char, CString};
-use std::ptr;
 unsafe extern "C" {
     fn RoeScene_Create(name: *const c_char) -> *mut std::ffi::c_void;
     fn RoeScene_Destroy(scene: *mut std::ffi::c_void);
@@ -13,6 +12,13 @@ unsafe extern "C" {
     fn RoeScene_SetTransform(scene: *mut std::ffi::c_void, entity: u64,
         px:f32,py:f32,pz:f32,rx:f32,ry:f32,rz:f32,sx:f32,sy:f32,sz:f32) -> i32;
     fn RoeScene_GetEntityCount(scene: *mut std::ffi::c_void) -> u32;
+    fn RoeScene_GetTransform(
+        scene: *mut std::ffi::c_void,
+        entity: u64,
+        px: *mut f32, py: *mut f32, pz: *mut f32,
+        rx: *mut f32, ry: *mut f32, rz: *mut f32,
+        sx: *mut f32, sy: *mut f32, sz: *mut f32,
+    ) -> i32;
 }
 
 
