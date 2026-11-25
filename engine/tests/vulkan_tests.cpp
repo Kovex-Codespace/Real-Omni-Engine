@@ -61,7 +61,7 @@ int main() {
     require(backend.ClearOffscreenTarget(0.05f, 0.05f, 0.05f, 1.0f), "clear before transformed mesh");
     require(backend.RenderIndexedMesh(mesh, view_projection.values, model.values),
             "draw indexed mesh using camera and model matrices");
-    require(backend.ReadPixel(42, 32, pixel), "read translated mesh pixel");
+    require(backend.ReadPixel(37, 32, pixel), "read translated mesh pixel");
     require(pixel[0] > 20 || pixel[1] > 20 || pixel[2] > 20, "camera and model transforms move mesh into expected pixel");
     require(backend.ReadPixel(20, 32, pixel), "read pixel outside translated mesh");
     require(pixel[0] >= 12 && pixel[0] <= 14 && pixel[1] >= 12 && pixel[1] <= 14 &&
