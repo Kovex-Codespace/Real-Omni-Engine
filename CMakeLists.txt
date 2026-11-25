@@ -120,7 +120,7 @@ if(BUILD_TESTING)
 
  if(TARGET roe_vulkan)
   add_executable(roe_vulkan_tests engine/tests/vulkan_tests.cpp)
-  target_link_libraries(roe_vulkan_tests PRIVATE ROE::Vulkan)
+  target_link_libraries(roe_vulkan_tests PRIVATE ROE::Vulkan ROE::Renderer)
   target_compile_features(roe_vulkan_tests PRIVATE cxx_std_20)
   add_test(NAME roe_vulkan_tests COMMAND roe_vulkan_tests)
   set_tests_properties(roe_vulkan_tests PROPERTIES SKIP_RETURN_CODE 77)
