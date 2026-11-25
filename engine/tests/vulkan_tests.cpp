@@ -66,6 +66,32 @@ int main() {
     require(backend.ReadPixel(20, 32, pixel), "read pixel outside translated mesh");
     require(pixel[0] >= 12 && pixel[0] <= 14 && pixel[1] >= 12 && pixel[1] <= 14 &&
             pixel[2] >= 12 && pixel[2] <= 14, "translated mesh leaves original left area clear");
+    // Two overlapping meshes are submitted in one pass. The nearer red mesh is
+    // drawn first; the farther green mesh must fail the shared depth test.
+    const roe::MeshVertex near_vertices[3] = {
+        {-0.8f, -0.8f, 0.2f, 1.0f, 0.0f, 0.0f},
+        { 0.8f, -0.8f, 0.2f, 1.0f, 0.0f, 0.0f},
+        { 0.0f,  0.8f, 0.2f, 1.0f, 0.0f, 0.0f}
+    };
+    const roe::MeshVertex far_vertices[3] = {
+        {-0.8f, -0.8f, 0.8f, 0.0f, 1.0f, 0.0f},
+        { 0.8f, -0.8f, 0.8f, 0.0f, 1.0f, 0.0f},
+        { 0.0f,  0.8f, 0.8f, 0.0f, 1.0f, 0.0f}
+    };
+    const std::uint32_t triangle_indices[3] = {0, 1, 2};
+    const auto near_mesh = backend.CreateMesh(near_vertices, 3, triangle_indices, 3);
+    const auto far_mesh = backend.CreateMesh(far_vertices, 3, triangle_indices, 3);
+    require(near_mesh.IsValid() && far_mesh.IsValid(), "upload overlapping depth-test meshes");
+    require(backend.ClearOffscreenTarget(0.05f, 0.05f, 0.05f, 1.0f), "clear before multi-mesh pass");
+    const roe::MeshDraw draws[2] = {{near_mesh}, {far_mesh}};
+    require(backend.RenderIndexedMeshes(draws, 2, roe::Mat4::Identity().values),
+            "render multiple indexed meshes in one depth-tested pass");
+    require(backend.ReadPixel(32, 32, pixel), "read overlapping mesh pixel");
+    require(pixel[0] > pixel[1] && pixel[0] > 20,
+            "shared depth buffer keeps nearer mesh when farther mesh is drawn later");
+    require(backend.DestroyMesh(near_mesh) && backend.DestroyMesh(far_mesh),
+            "release batched mesh resources");
+
     require(!backend.DestroyMesh({mesh.index, mesh.generation + 1}), "stale mesh handle rejected");
     require(backend.DestroyMesh(mesh), "destroy GPU mesh");
     require(!backend.RenderIndexedMesh(mesh), "destroyed GPU mesh cannot be drawn");
