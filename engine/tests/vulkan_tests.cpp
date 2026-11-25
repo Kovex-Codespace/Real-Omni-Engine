@@ -35,6 +35,24 @@ int main() {
     require(backend.ReadPixel(0, 0, pixel), "read corner after triangle draw");
     require(pixel[0] >= 12 && pixel[0] <= 14 && pixel[1] >= 12 && pixel[1] <= 14 &&
             pixel[2] >= 12 && pixel[2] <= 14, "corner remains clear color");
+    const roe::MeshVertex indexed_vertices[4] = {
+        {-0.7f, -0.7f, 0.0f, 1.0f, 0.0f, 0.0f},
+        { 0.7f, -0.7f, 0.0f, 0.0f, 1.0f, 0.0f},
+        { 0.7f,  0.7f, 0.0f, 0.0f, 0.0f, 1.0f},
+        {-0.7f,  0.7f, 0.0f, 1.0f, 1.0f, 0.0f}
+    };
+    const std::uint32_t indexed_indices[6] = {0, 1, 2, 2, 3, 0};
+    const auto mesh = backend.CreateMesh(indexed_vertices, 4, indexed_indices, 6);
+    require(mesh.IsValid(), "upload persistent indexed mesh to device-local GPU buffers");
+    require(backend.RenderIndexedMesh(mesh), "draw indexed mesh");
+    require(backend.ReadPixel(32, 32, pixel), "read indexed mesh center");
+    require(pixel[0] > 10 || pixel[1] > 10 || pixel[2] > 10, "indexed mesh writes center pixel");
+    require(!backend.DestroyMesh({mesh.index, mesh.generation + 1}), "stale mesh handle rejected");
+    require(backend.DestroyMesh(mesh), "destroy GPU mesh");
+    require(!backend.RenderIndexedMesh(mesh), "destroyed GPU mesh cannot be drawn");
+    const auto invalid_mesh = backend.CreateMesh(indexed_vertices, 4, indexed_indices, 5);
+    require(!invalid_mesh.IsValid(), "non-triangle index count rejected");
+
     require(backend.CreateOffscreenTarget(16, 16), "resize target and recreate framebuffer");
     require(backend.ClearOffscreenTarget(0, 0, 0, 1), "clear resized target");
     require(backend.ReadPixel(8, 8, pixel), "read resized target");
