@@ -1,4 +1,28 @@
-build/
-bin/
-obj/
-.dotnet/
+# Build output
+/build/
+/**/build/
+/**/bin/
+/**/obj/
+
+# Native artifacts
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dll
+*.dylib
+*.exe
+
+# IDE and tool state
+.vscode/
+.idea/
+.DS_Store
+
+# Editor frontend build outputs
+/editor/node_modules/
+/editor/dist/
+/editor/src-tauri/target/
+
+# Generated Tauri app icon
+/editor/src-tauri/icons/icon.png

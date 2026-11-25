@@ -1,0 +1,59 @@
+#include "roe_scene.h"
+#include "roe_scene_c_api.h"
+#include "roe_runtime_config.h"
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+void require(bool b,const char* m){if(!b){std::cerr<<"FAILED: "<<m<<'\n';std::abort();}}
+bool near(float a,float b){return std::fabs(a-b)<0.001f;}
+struct Health{int value=100;};
+void hierarchy(){
+ roe::Scene scene("Test");auto p=scene.CreateEntity("Player"),c=scene.CreateEntity("Camera");
+ require(scene.EntityCount()==2,"entity count");p.LocalTransform()->position={10,0,0};p.LocalTransform()->rotation={0,0,90};c.LocalTransform()->position={2,0,0};
+ require(c.SetParent(p),"set parent");auto w=c.WorldPosition();require(near(w.x,10)&&near(w.y,2),"world transform combines parent");
+ require(c.Parent().Id()==p.Id()&&p.Children().size()==1,"hierarchy query");require(!p.SetParent(c),"cycle rejected");
+ require(c.ClearParent(),"clear parent");w=c.WorldPosition();require(near(w.x,2)&&near(w.y,0),"detached child transform");
+}
+void components(){
+ roe::Scene s;auto e=s.CreateEntity("Unit");auto& h=e.AddComponent<Health>();h.value=75;
+ require(e.GetComponent<Health>()&&e.GetComponent<Health>()->value==75,"component add/get");
+ require(e.RemoveComponent<Health>()&&!e.GetComponent<Health>(),"component remove");
+ auto child=s.CreateEntity("Child");require(child.SetParent(e),"attach child");auto old=e.Id();
+ require(s.DestroyEntity(e),"destroy");require(!e.IsValid()&&!child.IsValid(),"recursive destruction");
+ auto replacement=s.CreateEntity();require(replacement.Id().index==old.index&&replacement.Id().generation!=old.generation,"generation-safe reuse");
+ require(!s.FindEntity(old).IsValid(),"stale ID invalid");
+}
+void profiles(){
+ roe::HardwareCapabilities min{4,8,8,4,10,1,2,true,false};
+ roe::RuntimeConfig fast{roe::RuntimeProfile::FastTest,roe::GraphicsBackend::Vulkan,true};
+ auto r=roe::ValidateRuntime(fast,min);require(r.supported&&!r.omni_gi_available,"Fast Test works with GI forced off");
+ auto low_disk=min;low_disk.free_storage_gb=9;require(!roe::ValidateRuntime(fast,low_disk).supported,"less than 10 GB free storage is rejected");
+ auto effective=roe::ResolveRuntimeConfig(fast,min);require(!effective.omni_gi_enabled,"resolved Fast Test config forcibly disables GI");
+ roe::RuntimeConfig high{roe::RuntimeProfile::Recommended,roe::GraphicsBackend::Vulkan,true};
+ r=roe::ValidateRuntime(high,min);require(!r.supported&&!r.omni_gi_available,"minimum hardware fails recommended profile");
+ roe::HardwareCapabilities rec{6,12,16,8,50,1,3,true,false};
+ r=roe::ValidateRuntime(high,rec);require(r.supported&&r.omni_gi_available,"recommended Vulkan enables GI");
+ roe::HardwareCapabilities dx{6,12,16,8,50,0,0,true,true};high.backend=roe::GraphicsBackend::DirectX12;
+ r=roe::ValidateRuntime(high,dx);require(r.supported&&r.omni_gi_available,"DX12 Ultimate enables GI");
+}
+void c_api_bridge(){
+ auto scene=RoeScene_Create("C ABI"); require(scene!=nullptr,"C ABI scene create");
+ require(RoeScene_GetEntityCount(scene)==0,"C ABI empty count");
+ auto id=RoeScene_CreateEntity(scene,"Bridge Entity");
+ require(id!=0&&RoeScene_GetEntityCount(scene)==1,"C ABI entity create/count");
+ require(!RoeScene_SetTransform(scene,999,0,0,0,0,0,0,1,1,1),"C ABI rejects invalid entity");
+ require(!RoeScene_SetTransform(scene,id,NAN,0,0,0,0,0,1,1,1),"C ABI rejects non-finite transform");
+ require(RoeScene_SetTransform(scene,id,1.25f,-2.5f,3.75f,10,20,30,2,3,4),"C ABI accepts transform");
+ float p[3]{},r[3]{},s[3]{};
+ require(RoeScene_GetTransform(scene,id,&p[0],&p[1],&p[2],&r[0],&r[1],&r[2],&s[0],&s[1],&s[2]),"C ABI transform readback");
+ require(near(p[0],1.25f)&&near(p[1],-2.5f)&&near(p[2],3.75f),"C ABI position roundtrip");
+ require(near(r[0],10)&&near(r[1],20)&&near(r[2],30),"C ABI rotation roundtrip");
+ require(near(s[0],2)&&near(s[1],3)&&near(s[2],4),"C ABI scale roundtrip");
+ require(!RoeScene_GetTransform(scene,999,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr),"C ABI rejects invalid readback");
+ require(RoeScene_DestroyEntity(scene,id),"C ABI entity destroy");
+ require(RoeScene_GetEntityCount(scene)==0,"C ABI count after destroy");
+ require(!RoeScene_GetTransform(scene,id,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr),"C ABI rejects stale entity");
+ require(!RoeScene_DestroyEntity(scene,id),"C ABI rejects duplicate destroy");
+ RoeScene_Destroy(scene); require(RoeScene_GetEntityCount(nullptr)==0,"C ABI null handle safe");
+}
+int main(){hierarchy();components();profiles();c_api_bridge();std::cout<<"All ROE scene, C ABI bridge, and runtime profile tests passed.\\n";}

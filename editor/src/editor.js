@@ -1,0 +1,132 @@
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {TransformControls} from 'three/addons/controls/TransformControls.js';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {FBXLoader} from 'three/addons/loaders/FBXLoader.js';
+const $=id=>document.getElementById(id), view=$('view'), scene=new THREE.Scene();
+scene.background=new THREE.Color(0x202832);
+const camera=new THREE.PerspectiveCamera(50,1,.05,2000);camera.position.set(8,6,10);
+const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.shadowMap.enabled=true;renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.15;view.prepend(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xc9ddff,0x38313a,2));const sun=new THREE.DirectionalLight(0xffffff,2.2);sun.position.set(5,9,4);sun.castShadow=true;scene.add(sun);
+const grid=new THREE.GridHelper(40,40,0x788ba4,0x485769);scene.add(grid);const axes=new THREE.AxesHelper(1.5);scene.add(axes);
+const orbit=new OrbitControls(camera,renderer.domElement);orbit.enableDamping=true;orbit.target.set(0,.7,0);
+const gizmo=new TransformControls(camera,renderer.domElement);scene.add(gizmo);
+let selected=null,tool='select',playing=false,paused=false,snapshot=null,listMode=false,serial=0;const objects=[],assets=[];
+gizmo.addEventListener('dragging-changed',e=>orbit.enabled=!e.value&&!playing);gizmo.addEventListener('objectChange',()=>renderInspector());
+function log(s,type=''){const d=document.createElement('div');d.className=type;d.textContent='['+new Date().toLocaleTimeString()+'] '+s;$('console').prepend(d);$('logs').textContent=$('console').children.length}
+function toast(s,error=false){const d=document.createElement('div');d.className='toast'+(error?' error':'');d.textContent=s;$('toasts').append(d);setTimeout(()=>d.remove(),3200)}
+function status(s){$('status').textContent=s}
+function addObject(o,kind='Object',asset=null){o.userData.kind=kind;o.userData.id=++serial;if(!o.name||o.name==='Object3D')o.name=kind+' '+serial;o.traverse(n=>{if(n.isMesh){n.castShadow=true;n.receiveShadow=true}});scene.add(o);objects.push(o);if(asset)o.userData.asset=asset;select(o);return o}
+function primitive(type){let g,m,n;if(type==='cube'){g=new THREE.BoxGeometry(1.5,1.5,1.5);n='Cube'}else if(type==='sphere'){g=new THREE.SphereGeometry(.8,32,20);n='Sphere'}else{g=new THREE.PlaneGeometry(8,8);n='Plane'}m=new THREE.MeshStandardMaterial({color:type==='plane'?0x657b94:0x77a8e8,roughness:.68});const o=new THREE.Mesh(g,m);o.name=n;if(type==='plane'){o.rotation.x=-Math.PI/2;o.position.y=.02}else o.position.y=.8;addObject(o,'Mesh');o.userData.primitiveType=type;log(n+' created.','ok')}
+function select(o){selected=o;gizmo.detach();if(o&&!playing&&tool!=='select')gizmo.attach(o);renderTree();renderInspector();$('hint').classList.toggle('hide',objects.length>0);if(o)status('Selected: '+o.name)}
+function renderTree(){const root=$('tree'),q=$('search').value.toLowerCase();root.replaceChildren();objects.filter(o=>o.name.toLowerCase().includes(q)).forEach(o=>{const r=document.createElement('div');r.className='tree-row'+(o===selected?' selected':'');const sym=document.createElement('span');sym.textContent=o.isMesh?'◈':'▱';const name=document.createElement('span');name.textContent=o.name;const kind=document.createElement('small');kind.textContent=o.userData.kind;r.append(sym,name,kind);r.onclick=()=>select(o);root.append(r)});$('count').textContent=objects.length}
+function vectorField(label,v,callback,step='.1'){const row=document.createElement('div');row.className='field';const cap=document.createElement('label');cap.textContent=label;const group=document.createElement('div');group.className='vec';['x','y','z'].forEach((axis,i)=>{const l=document.createElement('label'),tag=document.createElement('i'),input=document.createElement('input');tag.textContent=axis.toUpperCase();input.type='number';input.step=step;input.value=Number(v[axis].toFixed(3));input.addEventListener('change',()=>{const n=Number(input.value);if(!Number.isFinite(n))return;v[axis]=n;callback()});l.append(tag,input);group.append(l)});row.append(cap,group);return row}
+function renderInspector(){const root=$('inspect');root.replaceChildren();if(!selected){const e=document.createElement('div');e.className='empty';e.innerHTML='<b>◉</b><strong>No object selected</strong><span>Select an object in the Scene or Hierarchy to inspect its properties.</span>';root.append(e);return}
+const name=document.createElement('input');name.className='object-name';name.value=selected.name;name.addEventListener('change',()=>{selected.name=name.value.trim()||'Object';renderTree()});root.append(name);
+const section=document.createElement('section');section.className='component';const h=document.createElement('h4');h.textContent='▦  Transform';const body=document.createElement('div');body.className='component-body';
+body.append(vectorField('Position',selected.position,()=>selected.updateMatrixWorld(true)),vectorField('Rotation',{x:THREE.MathUtils.radToDeg(selected.rotation.x),y:THREE.MathUtils.radToDeg(selected.rotation.y),z:THREE.MathUtils.radToDeg(selected.rotation.z)},()=>{const f=body.querySelectorAll('.field:nth-child(2) input');selected.rotation.set(...[0,1,2].map(i=>THREE.MathUtils.degToRad(Number(f[i].value)||0)))},'1'),vectorField('Scale',selected.scale,()=>selected.updateMatrixWorld(true)));section.append(h,body);root.append(section);
+const info=document.createElement('section');info.className='component';info.innerHTML='<h4>◇  Object Information</h4><div class="component-body status">Type: '+selected.userData.kind+'<br>Children: '+selected.children.length+(selected.userData.asset?'<br>Source: '+selected.userData.asset.name:'')+'</div>';root.append(info)}
+function frame(o){const b=new THREE.Box3().setFromObject(o);if(b.isEmpty())return;const s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3()),r=Math.max(s.x,s.y,s.z,1);orbit.target.copy(c);camera.position.copy(c).add(new THREE.Vector3(r*1.7,r*1.15,r*1.9));camera.near=Math.max(r/1000,.01);camera.far=Math.max(r*100,1000);camera.updateProjectionMatrix();orbit.update()}
+function setTool(t){tool=t;document.querySelectorAll('[data-tool]').forEach(b=>b.classList.toggle('active',b.dataset.tool===t));gizmo.setMode(t==='translate'?'translate':t==='rotate'?'rotate':'scale');if(t==='select')gizmo.detach();else if(selected&&!playing)gizmo.attach(selected);view.focus()}
+function renderAssets(){const root=$('assets');root.replaceChildren();const q=$('assetsearch').value.toLowerCase(),items=assets.filter(a=>a.name.toLowerCase().includes(q));if(!items.length){const e=document.createElement('div');e.className='empty';e.innerHTML='<b>▧</b><strong>'+(assets.length?'No matching assets':'No imported assets yet')+'</strong><span>Import a GLB, glTF or FBX model to get started.</span>';if(!assets.length){const b=document.createElement('button');b.className='primary';b.textContent='Import Model';b.onclick=()=> $('files').click();e.append(b)}root.append(e);return}const grid=document.createElement('div');grid.className='asset-grid';items.forEach(a=>{const card=document.createElement('div');card.className='asset-card';card.draggable=true;card.innerHTML='<span class="asset-icon">◈</span>';const n=document.createElement('b');n.textContent=a.name;const m=document.createElement('small');m.textContent=a.format+' · '+(a.size/1048576).toFixed(1)+' MB';card.append(n,m);card.onclick=()=>{const o=objects.find(x=>x.userData.asset===a);if(o){select(o);frame(o)}};card.ondragstart=e=>{e.dataTransfer.setData('text/plain',a.name)};grid.append(card)});root.append(grid)}
+function importFile(file){const ext=file.name.split('.').pop().toLowerCase();if(!['glb','gltf','fbx'].includes(ext)){log('Unsupported model: '+file.name,'error');toast('Choose a GLB, glTF or FBX file.',true);return}const url=URL.createObjectURL(file),loader=ext==='fbx'?new FBXLoader():new GLTFLoader();log('Importing '+file.name+'…');loader.load(url,result=>{const model=ext==='fbx'?result:result.scene;model.name=file.name.replace(/\.[^.]+$/,'');const asset={name:file.name,format:ext.toUpperCase(),size:file.size,root:model};assets.push(asset);addObject(model,'Imported Model',asset);renderAssets();frame(model);log('Imported '+file.name+' successfully.','ok');toast('Imported '+file.name);URL.revokeObjectURL(url)},undefined,error=>{log('Import failed: '+(error?.message||file.name),'error');toast('Import failed. See Console for details.',true);URL.revokeObjectURL(url)})}
+function playMode(on){if(on&&!playing){snapshot=objects.map(o=>({o,p:o.position.clone(),r:o.rotation.clone(),s:o.scale.clone()}));playing=true;paused=false}else if(!on&&playing){snapshot.forEach(x=>{x.o.position.copy(x.p);x.o.rotation.copy(x.r);x.o.scale.copy(x.s)});playing=false;paused=false;snapshot=null}document.body.classList.toggle('playing',playing);$('play').classList.toggle('running',playing);$('play').textContent=playing?'■ Stop':'▶ Play';$('pause').disabled=$('stop').disabled=!playing;orbit.enabled=!playing;gizmo.detach();log(playing?'Play preview started; editor transforms locked.':'Play preview stopped; transforms restored.','ok')}
+function sceneDocument(){return {format:'roe-scene-preview',version:2,viewport:{cameraPosition:camera.position.toArray(),orbitTarget:orbit.target.toArray(),gridVisible:grid.visible},objects:objects.map(o=>({name:o.name,type:o.userData.kind,primitiveType:o.userData.primitiveType||null,position:o.position.toArray(),rotation:[o.rotation.x,o.rotation.y,o.rotation.z],scale:o.scale.toArray(),source:o.userData.asset?.name||null}))}}
+async function save(){const data=sceneDocument(),json=JSON.stringify(data,null,2),projectPath=projectQuery.get('path')||'';if(window.__TAURI_INTERNALS__?.invoke&&projectPath){try{const nativeCount=await window.__TAURI_INTERNALS__.invoke('save_scene',{projectPath,sceneJson:json});log('Native C++ scene synchronized: '+nativeCount+' entities.','ok');log('Scene saved to project/Scenes/MainScene.roe.scene.json.','ok');toast('Scene saved to project');return}catch(error){log('Native scene save failed: '+String(error),'error');toast('Could not save project scene.',true);return}}const url=URL.createObjectURL(new Blob([json],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='MainScene.roe.scene.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);log('Scene layout exported as JSON (browser preview).','ok');toast('Scene exported')}
+function size(){const w=Math.max(1,view.clientWidth),h=Math.max(1,view.clientHeight);renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()}new ResizeObserver(size).observe(view);size();
+$('cube').onclick=()=>primitive('cube');$('sphere').onclick=()=>primitive('sphere');$('plane').onclick=()=>primitive('plane');$('empty').onclick=()=>{const o=new THREE.Group();o.name='Empty Object';addObject(o,'Empty');log('Empty object created.')};
+$('import').onclick=$('import2').onclick=$('emptyimport').onclick=()=>$('files').click();$('files').onchange=e=>{[...e.target.files].forEach(importFile);e.target.value=''};$('search').oninput=renderTree;$('assetsearch').oninput=renderAssets;$('save').onclick=save;$('play').onclick=()=>playMode(!playing);$('stop').onclick=()=>playMode(false);$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'▶':'Ⅱ';log(paused?'Play preview paused.':'Play preview resumed.')};$('grid').onclick=()=>{grid.visible=axes.visible=!grid.visible};$('focus').onclick=()=>selected&&frame(selected);$('list').onclick=()=>{listMode=!listMode;$('assets').classList.toggle('list-mode',listMode)};document.querySelectorAll('[data-tool]').forEach(b=>b.onclick=()=>setTool(b.dataset.tool));
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{const tab=b.dataset.tab;document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('active',x===b));$('console').classList.toggle('hidden',tab!=='console');$('build-output').classList.toggle('hidden',tab!=='output')});
+view.ondragover=e=>{e.preventDefault();view.classList.add('dragover')};view.ondragleave=()=>view.classList.remove('dragover');function handleDrop(e){e.preventDefault();view.classList.remove('dragover');if(e.dataTransfer.files.length){[...e.dataTransfer.files].forEach(importFile);return}const name=e.dataTransfer.getData('text/plain');const asset=assets.find(a=>a.name===name);if(asset?.root){const copy=asset.root.clone(true);copy.name=asset.root.name+' Copy';addObject(copy,'Imported Model',asset);frame(copy);log('Placed '+asset.name+' in the Scene.','ok')}}view.ondrop=handleDrop;$('assets').ondragover=e=>e.preventDefault();$('assets').ondrop=e=>{if(e.dataTransfer.files.length){e.preventDefault();[...e.dataTransfer.files].forEach(importFile)}};
+window.addEventListener('keydown',e=>{if(e.target.matches('input,textarea'))return;const k=e.key.toLowerCase();if(k==='q')setTool('select');if(k==='w')setTool('translate');if(k==='e')setTool('rotate');if(k==='r')setTool('scale');if(k==='f'&&selected)frame(selected);if(k==='delete'&&selected&&!playing){scene.remove(selected);objects.splice(objects.indexOf(selected),1);selected=null;gizmo.detach();renderTree();renderInspector();$('hint').classList.toggle('hide',objects.length>0);log('Object deleted.')}if((e.ctrlKey||e.metaKey)&&k==='s'){e.preventDefault();save()}if(e.key==='Escape'&&playing)playMode(false)});
+function animate(){requestAnimationFrame(animate);if(!paused){orbit.update();renderer.render(scene,camera)}$('campos').textContent='Camera · '+camera.position.toArray().map(v=>v.toFixed(1)).join(', ')}animate();
+const projectQuery=new URLSearchParams(location.search);
+const activeProject=projectQuery.get('project')||'Untitled Project';
+document.querySelector('.project-label span:nth-child(2)').textContent=activeProject;
+document.title='Real Omni Engine — '+activeProject;
+log('3D viewport ready. Import GLB, glTF or FBX models.','ok');
+status('Ready · Drop a model into the viewport to import');
+async function loadSavedScene(){const projectPath=projectQuery.get('path')||'';if(!window.__TAURI_INTERNALS__?.invoke||!projectPath)return;try{const raw=await window.__TAURI_INTERNALS__.invoke('load_scene',{projectPath}),data=JSON.parse(raw);if(data.format!=='roe-scene-preview'||!Array.isArray(data.objects))return;if(data.version>=2&&data.viewport){if(Array.isArray(data.viewport.cameraPosition))camera.position.fromArray(data.viewport.cameraPosition);if(Array.isArray(data.viewport.orbitTarget))orbit.target.fromArray(data.viewport.orbitTarget);if(typeof data.viewport.gridVisible==='boolean')grid.visible=axes.visible=data.viewport.gridVisible;camera.updateProjectionMatrix();orbit.update()}for(const item of data.objects){let o;if(item.primitiveType==='cube'||item.primitiveType==='sphere'||item.primitiveType==='plane'){let g,m;if(item.primitiveType==='cube')g=new THREE.BoxGeometry(1.5,1.5,1.5);else if(item.primitiveType==='sphere')g=new THREE.SphereGeometry(.8,32,20);else g=new THREE.PlaneGeometry(8,8);m=new THREE.MeshStandardMaterial({color:item.primitiveType==='plane'?0x657b94:0x77a8e8,roughness:.68});o=new THREE.Mesh(g,m);o.userData.primitiveType=item.primitiveType}else{o=new THREE.Group();if(item.source)log('Asset reference not reloaded (re-import required): '+item.source,'warn')}o.name=item.name||'Object';addObject(o,item.type||'Object');if(Array.isArray(item.position))o.position.fromArray(item.position);if(Array.isArray(item.rotation))o.rotation.set(...item.rotation);if(Array.isArray(item.scale))o.scale.fromArray(item.scale)}renderTree();renderInspector();renderAssets();log('Loaded saved scene layout.','ok')}catch(error){log('Scene load skipped: '+String(error),'warn')}}
+loadSavedScene();
+if(projectQuery.get('template')==='2d')toast('2D starter project selected. 2D renderer integration is not implemented yet.');
+if(projectQuery.get('template')==='empty')log('Empty project opened.');
+
+let pointerStart=null;
+renderer.domElement.addEventListener('pointerdown',e=>{pointerStart={x:e.clientX,y:e.clientY,button:e.button}});
+renderer.domElement.addEventListener('pointerup',e=>{
+ if(!pointerStart||pointerStart.button!==0||Math.hypot(e.clientX-pointerStart.x,e.clientY-pointerStart.y)>4){pointerStart=null;return}
+ pointerStart=null;
+ const rect=renderer.domElement.getBoundingClientRect();
+ const ndc=new THREE.Vector2(((e.clientX-rect.left)/rect.width)*2-1,-((e.clientY-rect.top)/rect.height)*2+1);
+ const raycaster=new THREE.Raycaster();raycaster.setFromCamera(ndc,camera);
+ const hits=raycaster.intersectObjects(objects,true);
+ if(hits.length){let target=hits[0].object;while(target.parent&&!objects.includes(target))target=target.parent;select(target)}
+ else if(!playing)select(null);
+});
+
+function installPanelSplitters(){
+ const layout=$('layout'),left=layout.children[0],middle=layout.children[1],right=layout.children[2],bottom=middle.querySelector('.bottom');
+ const leftGrip=document.createElement('div');leftGrip.className='splitter col';layout.insertBefore(leftGrip,middle);
+ const rightGrip=document.createElement('div');rightGrip.className='splitter col';layout.insertBefore(rightGrip,right);
+ layout.style.gridTemplateColumns='225px 5px minmax(300px,1fr) 5px 285px';
+ const attach=(grip,side)=>{
+  grip.addEventListener('pointerdown',event=>{
+   event.preventDefault();grip.setPointerCapture(event.pointerId);
+   const startX=event.clientX,startLeft=left.getBoundingClientRect().width,startRight=right.getBoundingClientRect().width;
+   const move=e=>{const dx=e.clientX-startX;const l=side==='left'?Math.max(155,Math.min(360,startLeft+dx)):startLeft;const r=side==='right'?Math.max(210,Math.min(420,startRight-dx)):startRight;layout.style.gridTemplateColumns=l+'px 5px minmax(280px,1fr) 5px '+r+'px'};
+   const up=()=>{grip.removeEventListener('pointermove',move);grip.removeEventListener('pointerup',up);grip.removeEventListener('pointercancel',up)};
+   grip.addEventListener('pointermove',move);grip.addEventListener('pointerup',up);grip.addEventListener('pointercancel',up);
+  });
+ };
+ attach(leftGrip,'left');attach(rightGrip,'right');
+ const rowGrip=document.createElement('div');rowGrip.className='splitter row';middle.insertBefore(rowGrip,bottom);
+ rowGrip.addEventListener('pointerdown',event=>{
+  event.preventDefault();rowGrip.setPointerCapture(event.pointerId);
+  const y=event.clientY,start=bottom.getBoundingClientRect().height;
+  const move=e=>{bottom.style.height=Math.max(125,Math.min(window.innerHeight*.62,start-(e.clientY-y)))+'px'};
+  const up=()=>{rowGrip.removeEventListener('pointermove',move);rowGrip.removeEventListener('pointerup',up);rowGrip.removeEventListener('pointercancel',up)};
+  rowGrip.addEventListener('pointermove',move);rowGrip.addEventListener('pointerup',up);rowGrip.addEventListener('pointercancel',up);
+ });
+}
+installPanelSplitters();
+
+
+// Assistant provider boundary: deliberately local-only. Replace this adapter later;
+// do not put model/network behavior in the chat presentation layer.
+const assistantProvider = {
+ async sendMessage(message) {
+  return { text: 'You typed: ' + message };
+ }
+};
+function appendChatMessage(message, role) {
+ const row=document.createElement('div');
+ row.className='chat-message '+(role==='user'?'user-message':'assistant-message');
+ const content=document.createElement('div');content.className='message-content';
+ const title=document.createElement('strong');title.textContent=role==='user'?'You':'Omni Assistant';
+ const body=document.createElement('p');body.textContent=message;
+ const time=document.createElement('span');time.className='message-time';time.textContent='LOCAL PLACEHOLDER';
+ content.append(title,body,time);
+ if(role!=='user'){const avatar=document.createElement('span');avatar.className='message-avatar';avatar.textContent='✦';row.append(avatar)}
+ row.append(content);$('chat-messages').append(row);$('chat-messages').scrollTop=$('chat-messages').scrollHeight;
+}
+$('chat-form').addEventListener('submit',async event=>{
+ event.preventDefault();
+ const input=$('chat-input'),message=input.value.trim();
+ if(!message)return;
+ appendChatMessage(message,'user');input.value='';
+ $('chat-send').disabled=true;
+ try{const response=await assistantProvider.sendMessage(message);appendChatMessage(response.text,'assistant')}
+ catch{appendChatMessage('The local placeholder could not respond.','assistant')}
+ finally{$('chat-send').disabled=false;input.focus()}
+});
+$('chat-input').addEventListener('keydown',event=>{
+ if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();$('chat-form').requestSubmit()}
+});
+document.querySelectorAll('[data-right-tab]').forEach(button=>button.addEventListener('click',()=>{
+ const assistant=button.dataset.rightTab==='assistant';
+ document.querySelectorAll('[data-right-tab]').forEach(tab=>{const active=tab===button;tab.classList.toggle('active',active);tab.setAttribute('aria-selected',String(active))});
+ $('inspector-panel').classList.toggle('hidden',assistant);
+ $('assistant-panel').classList.toggle('hidden',!assistant);
+ if(assistant)$('chat-input').focus();
+}));
+

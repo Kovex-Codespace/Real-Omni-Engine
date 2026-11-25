@@ -1,0 +1,91 @@
+# Real Omni Engine — Release Roadmap
+
+This roadmap defines observable completion gates. A feature is not considered complete merely because its source file exists; it must be integrated into the intended workflow and covered by a repeatable test or documented manual acceptance test.
+
+## v0.1.0 — Foundation
+
+**Goal:** establish a buildable C++20 engine foundation and a usable editor/project-manager preview.
+
+- C++20 core library and stable C API for lifecycle, actors, basic compatibility physics, and input state.
+- Scene / Entity / Transform / hierarchy / typed component storage.
+- Runtime hardware profiles and explicit Fast Test / Recommended validation.
+- Renderer resource registry and backend-independent command recording.
+- Camera view and projection math.
+- Optional Assimp import of GLTF, GLB, and FBX into CPU-side mesh/material/node data.
+- Imported model instantiation into the Scene, retaining shared asset ownership and node transforms.
+- Optional Vulkan 1.2 off-screen triangle pipeline with automated pixel readback test.
+- Editor Home / Project Manager, project templates, browser/WebView scene preview, hierarchy, inspector, asset browser and console.
+- Minimal Tauri shell for native folder selection and project creation.
+- CI build, unit tests, frontend build, Tauri check and UI screenshot capture.
+
+**Explicit exclusions:** native Vulkan window/swapchain presentation, Vulkan model rendering, PBR material rendering, native editor-to-engine viewport integration, game runtime, 2D renderer, Omniscript, production physics, animation, DirectX 12, Metal, hardware auto-detection, Omni-GI and a connected AI assistant.
+
+**Release gate:** all CI jobs pass; core/scene/runtime/renderer/camera/importer tests pass; Vulkan test passes when a Vulkan device is available (otherwise reports a supported skip); frontend production build and Tauri shell check pass; documentation accurately describes preview-only and off-screen limitations.
+
+## v0.2 — Native 3D Rendering
+
+**Implementation status (2026-11-25):** the v0.2 off-screen rendering release gate is implemented on `agent/cpp-engine-revival`. The Vulkan path now has persistent indexed GPU meshes, depth testing, camera/model matrices, shared-depth multi-mesh submission, and an Assimp-to-Vulkan upload bridge. CI imports an embedded-buffer GLTF, uploads it and verifies rendered pixels. Native window presentation and PBR texture/normal mapping remain later milestones.
+
+- Persistent GPU vertex/index buffers and indexed mesh draws.
+- Depth attachment and depth testing.
+- Camera view/projection matrices consumed by Vulkan shaders.
+- Multiple mesh draws and resource lifetime management.
+- Upload imported GLTF/GLB/FBX mesh data to Vulkan and render it off-screen.
+
+**Release gate:** a test imports a model and verifies its rendered pixels through Vulkan.
+
+## v0.3 — Native Editor Integration
+
+- Connect the editor's scene/asset model to native engine APIs.
+- Native scene viewport, selection, hierarchy and inspector synchronization.
+- Transform gizmos and scene save/reload with portable asset references.
+
+**Release gate:** import, place, select, transform, save and reopen a model using the native scene.
+
+## v0.4 — Materials and Lighting
+
+- PBR material pipeline, texture upload/cache, metallic/roughness and base color.
+- Directional/point/spot lights, shadows and environment lighting.
+- Material editor and imported material mapping.
+
+**Release gate:** a model displays its imported textures/materials under real-time lighting.
+
+## v0.5 — Game Runtime
+
+- Runtime/editor separation, game view and real Play/Pause/Stop lifecycle.
+- Input system, scene loading and project build/package pipeline.
+
+**Release gate:** a project can launch and run as a standalone game build.
+
+## v0.6 — Omniscript
+
+- Lexer, parser, runtime, entity/component APIs and lifecycle events.
+- Editor script editing, diagnostics and debugging foundations.
+
+**Release gate:** user-authored scripts control a running game scene.
+
+## v0.7 — Physics and Animation
+
+- Rigid bodies, colliders, collision queries and physics simulation.
+- Skeletal animation, animation clips and controller.
+
+**Release gate:** a controllable animated character interacts with physical objects.
+
+## v0.8 — 2D and Production Tools
+
+- 2D renderer, sprites, tilemaps and 2D physics.
+- UI canvas/components, particles and reusable prefabs.
+
+**Release gate:** both a small 2D game and a small 3D game can be authored in the editor.
+
+## v0.9 — Optimization and Release Candidate
+
+- CPU/GPU/memory profiling, resource streaming and bounded caches.
+- Multithreading where beneficial, stability and recovery improvements.
+- Hardware profile validation, packaging, sample projects and user documentation.
+
+**Release gate:** supported hardware profiles pass documented performance and stability tests.
+
+## v1.0 — First Stable Release
+
+A complete and documented 2D/3D creation workflow: author scenes, import assets, configure materials, write scripts, run and debug games, and package distributable builds. The release must have reproducible CI, installer/build artifacts, sample projects and clear hardware requirements.

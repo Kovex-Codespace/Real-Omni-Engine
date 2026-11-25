@@ -1,3 +1,7 @@
-# Real Omni Engine - Legacy Assets
-このディレクトリは、過去のプロトタイプ実装（C++、C#、Web試作等）を保管・参照するための領域です。
-現在のROE正式版開発は、ルートの `../roe-rust/` にて進められています。
+# Historical Prototypes
+
+This directory contains older experiments that have not yet been integrated into the active C++20 engine.
+
+- Keep potentially useful prototypes here until a replacement is implemented and verified.
+- Do not treat these files as production engine modules.
+- The active native core and test suite live under `../engine/` and are built from the repository-root `CMakeLists.txt`.

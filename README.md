@@ -1,9 +1,36 @@
-# Real Omni Engine (ROE)
+# Real Omni Engine
 
-**Motto:** Less Bloat. More Graphics.
+**Less Bloat. More Graphics.**
 
-## ディレクトリ構成
-- roe-rust/: [正式版] Rustによる新世代コア・コンパイラ・エディター
-- legacy/: [旧資産] 過去のC++、C#、Web試作コード（参考資料として保全）
+Real Omni Engine (ROE) is a lightweight, extensible 2D/3D engine developed primarily in **C++20**.
 
-開発・ビルドの詳細は `roe-rust/README.md` をご覧ください。
+## Active codebase
+
+- \`engine/core/\` — native API and runtime
+- \`engine/scene/\` — scenes, entities, transforms, hierarchy, components
+- \`engine/config/\` — runtime profiles and hardware policy
+- \`engine/renderer/\` — graphics backend (next subsystem)
+- \`engine/physics/\` — physics
+- \`engine/assets/\` — asset pipeline
+- \`engine/scripting/\` — Omniscript
+- \`engine/tests/\` — native regression tests
+- \`editor/\` — editor
+- \`platform/\` — OS and graphics capability detection
+- \`legacy/\` — preserved prototypes, not part of the active build
+
+## Hardware targets
+
+- **Fast Test:** 4 cores / 8 threads, 8 GB RAM, Vulkan 1.2 or DX12, 4 GB VRAM, 10 GB free storage. Omni-GI is always OFF.
+- **Recommended:** 6–8 cores, 16 GB RAM, Vulkan 1.3 or DX12 Ultimate, 6–8 GB VRAM, NVMe SSD target. Omni-GI can be enabled after capability validation.
+
+See [System Requirements](docs/SYSTEM_REQUIREMENTS.md).
+
+## Build
+
+Requirements: CMake 3.20+, a C++20 compiler, and Ninja (optional).
+
+\`\`\`sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+\`\`\`

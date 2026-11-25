@@ -1,0 +1,23 @@
+{
+  "name": "real-omni-editor",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "pretauri:dev": "node scripts/generate-tauri-icon.mjs",
+    "pretauri:build": "node scripts/generate-tauri-icon.mjs"
+  },
+  "dependencies": {
+    "three": "0.160.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "playwright": "1.56.1",
+    "vite": "^6.0.0"
+  }
+}
