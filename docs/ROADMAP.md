@@ -36,7 +36,9 @@ This roadmap defines observable completion gates. A feature is not considered co
 
 ## v0.3 — Native Editor Integration
 
-**Implementation status (2026-12-10):** hierarchy C ABI (SetParent/GetParent/GetChildren) added on `agent/cpp-engine-revival` with CTest coverage; native viewport, selection sync, gizmos, and imported-model reload remain open.
+**Numbering (2026-12-10):** the user-facing spec numbers this scope as **v0.4 (Native Scene Editor)**; the repo's former v0.3 scope is the same work. Other versions are NOT renumbered.
+
+**Implementation status (2026-12-10):** hierarchy C ABI (SetParent/GetParent/GetChildren) added on `agent/cpp-engine-revival` with CTest coverage (slice 1); a persistent native scene session in the Tauri shell followed (slice 2) — live create/destroy/transform/parent commands, editor-id ↔ native-id mapping stable across save/load, hierarchy/inspector sync with parents persisted in scene documents. Native viewport, selection sync, gizmos, and imported-model reload remain open.
 
 - Connect the editor's scene/asset model to native engine APIs.
 - Native scene viewport, selection, hierarchy and inspector synchronization.
