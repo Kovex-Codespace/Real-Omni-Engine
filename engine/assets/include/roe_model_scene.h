@@ -12,4 +12,13 @@ struct ModelInstance {
 };
 struct ModelInstantiateResult { bool success=false; std::string error; ModelInstance instance; };
 ModelInstantiateResult InstantiateModel(Scene& scene,std::shared_ptr<const ModelAsset> asset,const char* instance_name="Imported Model");
+// Portable scene-document model references (slice 3, spec v0.4).
+// A reference is either "Assets/<name>.glb" or a bare "<name>.glb" (legacy
+// documents), resolved under "<project_root>/Assets/". Absolute paths and
+// ".." components are rejected, so a saved scene can never escape the
+// project folder. Only .glb/.gltf/.fbx are accepted.
+struct ModelSourceResult { bool success=false; std::string error; std::string resolved_path; ModelInstance instance; };
+bool IsPortableModelSource(const std::string& source) noexcept;
+bool ResolveModelSourcePath(const std::string& project_root, const std::string& source, std::string& out);
+ModelSourceResult InstantiateModelFromSource(Scene& scene, const std::string& project_root, const std::string& source, const char* instance_name="Imported Model");
 } // namespace roe
