@@ -36,6 +36,8 @@ This roadmap defines observable completion gates. A feature is not considered co
 
 ## v0.3 — Native Editor Integration
 
+**Implementation status (2026-12-10):** hierarchy C ABI (SetParent/GetParent/GetChildren) added on `agent/cpp-engine-revival` with CTest coverage; native viewport, selection sync, gizmos, and imported-model reload remain open.
+
 - Connect the editor's scene/asset model to native engine APIs.
 - Native scene viewport, selection, hierarchy and inspector synchronization.
 - Transform gizmos and scene save/reload with portable asset references.
