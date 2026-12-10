@@ -1,26 +1,54 @@
 use serde::Serialize;
+use std::ffi::{c_char, CString};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 use tauri_plugin_dialog::DialogExt;
-use std::ffi::{c_char, CString};
 unsafe extern "C" {
     fn RoeScene_Create(name: *const c_char) -> *mut std::ffi::c_void;
     fn RoeScene_Destroy(scene: *mut std::ffi::c_void);
     fn RoeScene_CreateEntity(scene: *mut std::ffi::c_void, name: *const c_char) -> u64;
-    fn RoeScene_SetTransform(scene: *mut std::ffi::c_void, entity: u64,
-        px:f32,py:f32,pz:f32,rx:f32,ry:f32,rz:f32,sx:f32,sy:f32,sz:f32) -> i32;
+    fn RoeScene_DestroyEntity(scene: *mut std::ffi::c_void, entity: u64) -> i32;
+    fn RoeScene_SetTransform(
+        scene: *mut std::ffi::c_void,
+        entity: u64,
+        px: f32,
+        py: f32,
+        pz: f32,
+        rx: f32,
+        ry: f32,
+        rz: f32,
+        sx: f32,
+        sy: f32,
+        sz: f32,
+    ) -> i32;
     fn RoeScene_GetEntityCount(scene: *mut std::ffi::c_void) -> u32;
     fn RoeScene_GetTransform(
         scene: *mut std::ffi::c_void,
         entity: u64,
-        px: *mut f32, py: *mut f32, pz: *mut f32,
-        rx: *mut f32, ry: *mut f32, rz: *mut f32,
-        sx: *mut f32, sy: *mut f32, sz: *mut f32,
+        px: *mut f32,
+        py: *mut f32,
+        pz: *mut f32,
+        rx: *mut f32,
+        ry: *mut f32,
+        rz: *mut f32,
+        sx: *mut f32,
+        sy: *mut f32,
+        sz: *mut f32,
     ) -> i32;
+    fn RoeScene_SetParent(scene: *mut std::ffi::c_void, entity: u64, parent: u64) -> i32;
+    fn RoeScene_GetParent(scene: *mut std::ffi::c_void, entity: u64) -> u64;
+    fn RoeScene_GetChildCount(scene: *mut std::ffi::c_void, entity: u64) -> u32;
+    fn RoeScene_GetChildren(
+        scene: *mut std::ffi::c_void,
+        entity: u64,
+        out: *mut u64,
+        capacity: u32,
+    ) -> u32;
 }
-
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +93,331 @@ fn manifest_path(path: &Path) -> PathBuf {
     path.join("project.roe.json")
 }
 
+// ---------------------------------------------------------------------------
+// Persistent native scene session
+//
+// Before this slice, `save_scene`/`load_scene` rebuilt a throwaway native
+// C++ scene on every call, validated it, and destroyed it. The editor now
+// keeps one native scene alive for the whole editing session, so hierarchy
+// and inspector edits sync to the same native scene the save/load path
+// validates. The viewport is still the Three.js preview; native viewport
+// rendering is a later slice.
+//
+// The handle is stored as a `usize` address so the state stays `Send + Sync`.
+// It is only ever a `BridgeScene*` created by `RoeScene_Create` and is
+// destroyed exactly once, on close or replacement. Bridge entity ids are
+// stable for the lifetime of the scene (the bridge only appends to its
+// entity list), so the editor-id map below stays valid across save/load.
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct NativeSession {
+    handle: Option<usize>,
+    /// Editor stable `id` (persisted in scene documents) -> native bridge id.
+    entities: HashMap<u64, u64>,
+}
+
+#[derive(Default)]
+struct NativeSceneState {
+    inner: Mutex<NativeSession>,
+}
+
+fn session_handle(session: &NativeSession) -> Result<*mut std::ffi::c_void, String> {
+    match session.handle {
+        Some(address) => Ok(address as *mut std::ffi::c_void),
+        None => Err("No native scene session is open".into()),
+    }
+}
+
+fn native_id_for(session: &NativeSession, editor_id: u64) -> Result<u64, String> {
+    session
+        .entities
+        .get(&editor_id)
+        .copied()
+        .ok_or_else(|| format!("Editor entity {editor_id} has no native entity in this session"))
+}
+
+fn editor_id_for(session: &NativeSession, native_id: u64) -> Option<u64> {
+    session
+        .entities
+        .iter()
+        .find_map(|(editor, native)| (*native == native_id).then_some(*editor))
+}
+
+/// Destroy the current native scene (if any) and start an empty one.
+fn reset_session(session: &mut NativeSession, name: &str) -> Result<*mut std::ffi::c_void, String> {
+    if let Some(address) = session.handle.take() {
+        unsafe { RoeScene_Destroy(address as *mut std::ffi::c_void) };
+    }
+    session.entities.clear();
+    let c_name = CString::new(name).map_err(|_| "Scene name contains a NUL byte")?;
+    let handle = unsafe { RoeScene_Create(c_name.as_ptr()) };
+    if handle.is_null() {
+        return Err("Native C++ scene creation failed".into());
+    }
+    session.handle = Some(handle as usize);
+    Ok(handle)
+}
+
+fn open_native_session(state: &NativeSceneState, name: &str) -> Result<(), String> {
+    let mut session = state
+        .inner
+        .lock()
+        .map_err(|_| "Native scene session is unavailable".to_string())?;
+    reset_session(&mut session, name)?;
+    Ok(())
+}
+
+fn close_native_session(state: &NativeSceneState) {
+    let Ok(mut session) = state.inner.lock() else {
+        return;
+    };
+    if let Some(address) = session.handle.take() {
+        unsafe { RoeScene_Destroy(address as *mut std::ffi::c_void) };
+    }
+    session.entities.clear();
+}
+
+/// Collect every native descendant of `root` (excluding `root` itself).
+fn collect_native_descendants(handle: *mut std::ffi::c_void, root: u64) -> Vec<u64> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(current) = stack.pop() {
+        let total = unsafe { RoeScene_GetChildCount(handle, current) };
+        if total == 0 {
+            continue;
+        }
+        let mut children = vec![0u64; total as usize];
+        let written =
+            unsafe { RoeScene_GetChildren(handle, current, children.as_mut_ptr(), total) };
+        for child in children.into_iter().take(written as usize) {
+            if child != 0 {
+                out.push(child);
+                stack.push(child);
+            }
+        }
+    }
+    out
+}
+
+/// Destroy a mapped native entity and drop the editor-id mapping for it and
+/// every native descendant. The C++ scene destroys descendants recursively,
+/// so their mappings would otherwise go stale.
+fn destroy_mapped_entity(
+    session: &mut NativeSession,
+    handle: *mut std::ffi::c_void,
+    editor_id: u64,
+) -> bool {
+    let Some(native) = session.entities.get(&editor_id).copied() else {
+        return false;
+    };
+    let descendants = collect_native_descendants(handle, native);
+    let destroyed = unsafe { RoeScene_DestroyEntity(handle, native) } == 1;
+    session.entities.remove(&editor_id);
+    for child in descendants {
+        if let Some(child_editor) = editor_id_for(session, child) {
+            session.entities.remove(&child_editor);
+        }
+    }
+    destroyed
+}
+
+/// Editor documents store Euler angles in radians; `roe::Transform` uses degrees.
+fn editor_rotation_to_degrees(rotation: [f32; 3]) -> [f32; 3] {
+    let mut r = rotation;
+    for angle in &mut r {
+        *angle = angle.to_degrees();
+    }
+    r
+}
+
+fn parse_vec3(item: &serde_json::Value, key: &str, defaults: [f32; 3]) -> Result<[f32; 3], String> {
+    let name = item
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Entity");
+    let Some(value) = item.get(key) else {
+        return Ok(defaults);
+    };
+    let Some(array) = value.as_array() else {
+        return Err(format!(
+            "Entity {name:?} has invalid {key}: expected a 3-number array"
+        ));
+    };
+    if array.len() != 3 {
+        return Err(format!(
+            "Entity {name:?} has invalid {key}: expected exactly 3 numbers"
+        ));
+    }
+    let mut out = [0.0f32; 3];
+    for i in 0..3 {
+        let number = array[i]
+            .as_f64()
+            .ok_or_else(|| format!("Entity {name:?} has non-numeric {key}[{i}]"))?;
+        let converted = number as f32;
+        if !number.is_finite() || !converted.is_finite() {
+            return Err(format!("Entity {name:?} has non-finite {key}[{i}]"));
+        }
+        out[i] = converted;
+    }
+    Ok(out)
+}
+
+fn readback_transform(handle: *mut std::ffi::c_void, native: u64) -> Result<[f32; 9], String> {
+    let (mut p, mut r, mut s) = ([0.0f32; 3], [0.0f32; 3], [0.0f32; 3]);
+    let ok = unsafe {
+        RoeScene_GetTransform(
+            handle, native, &mut p[0], &mut p[1], &mut p[2], &mut r[0], &mut r[1], &mut r[2],
+            &mut s[0], &mut s[1], &mut s[2],
+        )
+    };
+    if ok == 0 {
+        return Err("Native transform readback failed".into());
+    }
+    Ok([p[0], p[1], p[2], r[0], r[1], r[2], s[0], s[1], s[2]])
+}
+
+/// Synchronize a parsed scene document into the persistent native scene.
+///
+/// Entities are matched by their stable editor `id` (persisted in the
+/// document). New ids create native entities, ids missing from the document
+/// are pruned, and parents are applied in a second pass so a parent defined
+/// later in the document still works. After the sync, every mapped entity's
+/// native parent must match the document, and transforms must round-trip
+/// to 1e-4. Documents without stable ids cannot be matched, so they rebuild
+/// the session from scratch (the pre-slice-2 behaviour).
+fn sync_document_into_session(
+    state: &NativeSceneState,
+    objects: &[serde_json::Value],
+) -> Result<u32, String> {
+    let mut session = state
+        .inner
+        .lock()
+        .map_err(|_| "Native scene session is unavailable".to_string())?;
+    let legacy = objects
+        .iter()
+        .any(|item| item.get("id").and_then(|v| v.as_u64()).is_none());
+    let handle = if session.handle.is_none() || legacy {
+        reset_session(&mut session, "EditorScene")?
+    } else {
+        session
+            .handle
+            .map(|address| address as *mut std::ffi::c_void)
+            .unwrap()
+    };
+    // Pass 1: create or reuse entities, sync transforms.
+    let mut seen: Vec<u64> = Vec::with_capacity(objects.len());
+    for item in objects {
+        let name = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Entity");
+        let editor_id = item.get("id").and_then(|v| v.as_u64());
+        let native = match editor_id {
+            Some(id) => {
+                seen.push(id);
+                match session.entities.get(&id).copied() {
+                    Some(existing) => existing,
+                    None => {
+                        let c_name =
+                            CString::new(name).map_err(|_| "Entity name contains a NUL byte")?;
+                        let created = unsafe { RoeScene_CreateEntity(handle, c_name.as_ptr()) };
+                        if created == 0 {
+                            return Err("Native entity creation failed".into());
+                        }
+                        session.entities.insert(id, created);
+                        created
+                    }
+                }
+            }
+            None => {
+                // Legacy document: unmapped entity, validated only.
+                let c_name = CString::new(name).map_err(|_| "Entity name contains a NUL byte")?;
+                let created = unsafe { RoeScene_CreateEntity(handle, c_name.as_ptr()) };
+                if created == 0 {
+                    return Err("Native entity creation failed".into());
+                }
+                created
+            }
+        };
+        let p = parse_vec3(item, "position", [0.0, 0.0, 0.0])?;
+        let r = editor_rotation_to_degrees(parse_vec3(item, "rotation", [0.0, 0.0, 0.0])?);
+        let s = parse_vec3(item, "scale", [1.0, 1.0, 1.0])?;
+        if unsafe {
+            RoeScene_SetTransform(
+                handle, native, p[0], p[1], p[2], r[0], r[1], r[2], s[0], s[1], s[2],
+            )
+        } == 0
+        {
+            return Err("Native transform synchronization failed".into());
+        }
+        let back = readback_transform(handle, native)?;
+        let close = |a: f32, b: f32| (a - b).abs() <= 1.0e-4;
+        if !(0..3)
+            .all(|i| close(p[i], back[i]) && close(r[i], back[i + 3]) && close(s[i], back[i + 6]))
+        {
+            return Err("Native transform round-trip validation failed".into());
+        }
+    }
+    // Pass 2: parents. Only call into the C ABI when the native parent
+    // differs from the document, so parentless entities are never asked to
+    // detach (and a parent defined later in the document still works).
+    for item in objects {
+        let Some(editor_id) = item.get("id").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        let native = native_id_for(&session, editor_id)?;
+        let expected_editor = item.get("parent").and_then(|v| v.as_u64());
+        let current_native = unsafe { RoeScene_GetParent(handle, native) };
+        let current_editor = if current_native == 0 {
+            None
+        } else {
+            editor_id_for(&session, current_native)
+        };
+        if current_editor == expected_editor {
+            continue;
+        }
+        let parent_native = match expected_editor {
+            Some(parent_editor) => native_id_for(&session, parent_editor).map_err(|_| {
+                format!("Scene document references unknown parent id {parent_editor}")
+            })?,
+            None => 0,
+        };
+        if unsafe { RoeScene_SetParent(handle, native, parent_native) } == 0 {
+            return Err("Native parent assignment failed (unknown parent or cycle)".into());
+        }
+    }
+    // Pass 3: validate parents read back as the document states.
+    for item in objects {
+        let Some(editor_id) = item.get("id").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        let native = native_id_for(&session, editor_id)?;
+        let expected = item.get("parent").and_then(|v| v.as_u64());
+        let actual_native = unsafe { RoeScene_GetParent(handle, native) };
+        let actual = if actual_native == 0 {
+            None
+        } else {
+            editor_id_for(&session, actual_native)
+        };
+        if actual != expected {
+            return Err("Native parent round-trip validation failed".into());
+        }
+    }
+    // Prune native entities whose editor id is no longer in the document,
+    // so a save is authoritative for the persistent scene.
+    let stale: Vec<u64> = session
+        .entities
+        .keys()
+        .copied()
+        .filter(|id| !seen.contains(id))
+        .collect();
+    for editor_id in stale {
+        destroy_mapped_entity(&mut session, handle, editor_id);
+    }
+    Ok(unsafe { RoeScene_GetEntityCount(handle) })
+}
+
 #[tauri::command]
 fn create_project(
     name: String,
@@ -103,10 +456,7 @@ fn create_project(
                 serde_json::Value::String("Scenes/MainScene.roe.scene.json".into())
             }
         });
-        fs::write(
-            manifest_path(&root),
-            serde_json::to_vec_pretty(&manifest)?,
-        )?;
+        fs::write(manifest_path(&root), serde_json::to_vec_pretty(&manifest)?)?;
 
         if template != "empty" {
             let scene = serde_json::json!({
@@ -147,8 +497,8 @@ fn register_project(project_path: String) -> Result<ProjectInfo, String> {
     let manifest_file = manifest_path(&path);
     let raw = fs::read_to_string(&manifest_file)
         .map_err(|error| format!("Not a Real Omni project folder: {error}"))?;
-    let manifest: serde_json::Value = serde_json::from_str(&raw)
-        .map_err(|error| format!("Invalid project manifest: {error}"))?;
+    let manifest: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|error| format!("Invalid project manifest: {error}"))?;
     let name = manifest
         .get("name")
         .and_then(|value| value.as_str())
@@ -196,151 +546,61 @@ fn scene_file(project_path: &str) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-fn save_scene(project_path: String, scene_json: String) -> Result<u32, String> {
+fn save_scene(
+    state: tauri::State<NativeSceneState>,
+    project_path: String,
+    scene_json: String,
+) -> Result<u32, String> {
     let path = scene_file(&project_path)?;
     let parsed: serde_json::Value = serde_json::from_str(&scene_json)
         .map_err(|error| format!("Invalid scene JSON: {error}"))?;
     let version = parsed.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
-    let objects = parsed.get("objects").and_then(|v| v.as_array())
+    let objects = parsed
+        .get("objects")
+        .and_then(|v| v.as_array())
         .ok_or("Scene document has no objects array")?;
     if parsed.get("format").and_then(|v| v.as_str()) != Some("roe-scene-preview")
-        || !(version == 1 || version == 2) {
+        || !(version == 1 || version == 2)
+    {
         return Err("Unsupported scene document".into());
     }
 
-    // Rebuild the native C++ scene from the editor's scene snapshot before persisting it.
-    let scene_name = CString::new("EditorScene").unwrap();
-    let native = unsafe { RoeScene_Create(scene_name.as_ptr()) };
-    if native.is_null() { return Err("Native C++ scene creation failed".into()); }
-    let result = (|| {
-        for item in objects {
-            let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("Entity");
-            let name = CString::new(name).map_err(|_| "Entity name contains a NUL byte")?;
-            let id = unsafe { RoeScene_CreateEntity(native, name.as_ptr()) };
-            if id == 0 { return Err("Native entity creation failed".to_string()); }
-            let vec3 = |key: &str, defaults: [f32;3]| -> Result<[f32;3], String> {
-                let Some(value) = item.get(key) else { return Ok(defaults); };
-                let Some(array) = value.as_array() else {
-                    return Err(format!("Entity {name:?} has invalid {key}: expected a 3-number array"));
-                };
-                if array.len() != 3 {
-                    return Err(format!("Entity {name:?} has invalid {key}: expected exactly 3 numbers"));
-                }
-                let mut out = [0.0f32; 3];
-                for i in 0..3 {
-                    let number = array[i].as_f64()
-                        .ok_or_else(|| format!("Entity {name:?} has non-numeric {key}[{i}]"))?;
-                    let converted = number as f32;
-                    if !number.is_finite() || !converted.is_finite() {
-                        return Err(format!("Entity {name:?} has non-finite {key}[{i}]"));
-                    }
-                    out[i] = converted;
-                }
-                Ok(out)
-            };
-            let p=vec3("position",[0.0,0.0,0.0])?;
-            // The editor stores Euler angles in radians; roe::Transform uses degrees.
-            let mut r=vec3("rotation",[0.0,0.0,0.0])?;
-            for angle in &mut r { *angle = angle.to_degrees(); }
-            let s=vec3("scale",[1.0,1.0,1.0])?;
-            let ok=unsafe { RoeScene_SetTransform(native,id,p[0],p[1],p[2],r[0],r[1],r[2],s[0],s[1],s[2]) };
-            if ok==0 { return Err("Native transform synchronization failed".to_string()); }
-            // Read the transform back from C++ so a successful save proves the
-            // editor-to-native bridge preserved the actual native scene state.
-            let (mut rp,mut rr,mut rs)=([0.0f32;3],[0.0f32;3],[0.0f32;3]);
-            let read_ok=unsafe { RoeScene_GetTransform(native,id,
-                &mut rp[0],&mut rp[1],&mut rp[2],
-                &mut rr[0],&mut rr[1],&mut rr[2],
-                &mut rs[0],&mut rs[1],&mut rs[2]) };
-            if read_ok==0 { return Err("Native transform readback failed".to_string()); }
-            let close=|a:f32,b:f32| (a-b).abs() <= 1.0e-4;
-            if !(0..3).all(|i| close(p[i],rp[i]) && close(r[i],rr[i]) && close(s[i],rs[i])) {
-                return Err("Native transform round-trip validation failed".to_string());
-            }
-        }
-        let count=unsafe { RoeScene_GetEntityCount(native) };
-        let bytes=serde_json::to_vec_pretty(&parsed).map_err(|e| format!("Could not encode scene: {e}"))?;
-        fs::write(&path,bytes).map_err(|e| format!("Could not save scene: {e}"))?;
-        Ok(count)
-    })();
-    unsafe { RoeScene_Destroy(native); }
-    result
+    // Sync into the persistent native scene (create/update/prune, with
+    // transform and parent round-trip validation) instead of a throwaway scene.
+    let count = sync_document_into_session(&state, objects)?;
+    let bytes =
+        serde_json::to_vec_pretty(&parsed).map_err(|e| format!("Could not encode scene: {e}"))?;
+    fs::write(&path, bytes).map_err(|e| format!("Could not save scene: {e}"))?;
+    Ok(count)
 }
 
 #[tauri::command]
-fn load_scene(project_path: String) -> Result<String, String> {
+fn load_scene(
+    state: tauri::State<NativeSceneState>,
+    project_path: String,
+) -> Result<String, String> {
     let path = scene_file(&project_path)?;
     let raw = fs::read_to_string(path).map_err(|error| format!("Could not load scene: {error}"))?;
     let parsed: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|error| format!("Saved scene JSON is invalid: {error}"))?;
     let version = parsed.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
-    let objects = parsed.get("objects").and_then(|v| v.as_array())
+    let objects = parsed
+        .get("objects")
+        .and_then(|v| v.as_array())
         .ok_or("Saved scene has no objects array")?;
     if parsed.get("format").and_then(|v| v.as_str()) != Some("roe-scene-preview")
-        || !(version == 1 || version == 2) {
+        || !(version == 1 || version == 2)
+    {
         return Err("Unsupported saved scene document".into());
     }
 
-    // Validate the persisted snapshot by rebuilding it in the native scene layer
-    // before handing it back to the editor for reconstruction.
-    let scene_name = CString::new("LoadedScene").unwrap();
-    let native = unsafe { RoeScene_Create(scene_name.as_ptr()) };
-    if native.is_null() { return Err("Native C++ scene creation failed while loading".into()); }
-    let result = (|| {
-        for item in objects {
-            let entity_name = item.get("name").and_then(|v| v.as_str()).unwrap_or("Entity");
-            let c_name = CString::new(entity_name)
-                .map_err(|_| "Saved entity name contains a NUL byte")?;
-            let id = unsafe { RoeScene_CreateEntity(native, c_name.as_ptr()) };
-            if id == 0 { return Err("Native entity creation failed while loading".to_string()); }
-            let vec3 = |key: &str, defaults: [f32; 3]| -> Result<[f32; 3], String> {
-                let Some(value) = item.get(key) else { return Ok(defaults); };
-                let Some(array) = value.as_array() else {
-                    return Err(format!("Entity {entity_name:?} has invalid {key}: expected a 3-number array"));
-                };
-                if array.len() != 3 {
-                    return Err(format!("Entity {entity_name:?} has invalid {key}: expected exactly 3 numbers"));
-                }
-                let mut out = [0.0f32; 3];
-                for i in 0..3 {
-                    let number = array[i].as_f64()
-                        .ok_or_else(|| format!("Entity {entity_name:?} has non-numeric {key}[{i}]"))?;
-                    let converted = number as f32;
-                    if !number.is_finite() || !converted.is_finite() {
-                        return Err(format!("Entity {entity_name:?} has non-finite {key}[{i}]"));
-                    }
-                    out[i] = converted;
-                }
-                Ok(out)
-            };
-            let p = vec3("position", [0.0, 0.0, 0.0])?;
-            // Keep native scene rotation convention (degrees) consistent with roe::Transform.
-            let mut r = vec3("rotation", [0.0, 0.0, 0.0])?;
-            for angle in &mut r { *angle = angle.to_degrees(); }
-            let s = vec3("scale", [1.0, 1.0, 1.0])?;
-            if unsafe { RoeScene_SetTransform(native, id, p[0],p[1],p[2],r[0],r[1],r[2],s[0],s[1],s[2]) } == 0 {
-                return Err("Native transform synchronization failed while loading".into());
-            }
-            let (mut rp, mut rr, mut rs) = ([0.0f32; 3], [0.0f32; 3], [0.0f32; 3]);
-            if unsafe { RoeScene_GetTransform(native, id,
-                &mut rp[0], &mut rp[1], &mut rp[2],
-                &mut rr[0], &mut rr[1], &mut rr[2],
-                &mut rs[0], &mut rs[1], &mut rs[2]) } == 0 {
-                return Err("Native transform readback failed while loading".into());
-            }
-            let close = |a: f32, b: f32| (a - b).abs() <= 1.0e-4;
-            if !(0..3).all(|i| close(p[i], rp[i]) && close(r[i], rr[i]) && close(s[i], rs[i])) {
-                return Err("Native transform round-trip validation failed while loading".into());
-            }
-        }
-        let count = unsafe { RoeScene_GetEntityCount(native) };
-        if count as usize != objects.len() {
-            return Err("Native scene entity count mismatch while loading".into());
-        }
-        Ok(raw)
-    })();
-    unsafe { RoeScene_Destroy(native); }
-    result
+    // Rebuild the persistent native scene from the saved document; the
+    // editor keeps using the same session afterwards.
+    let count = sync_document_into_session(&state, objects)?;
+    if count as usize != objects.len() {
+        return Err("Native scene entity count mismatch while loading".into());
+    }
+    Ok(raw)
 }
 
 #[tauri::command]
@@ -359,8 +619,240 @@ fn choose_project(app: tauri::AppHandle) -> Option<String> {
         .map(|path| path.to_string())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeEntityInfo {
+    editor_id: u64,
+    native_id: u64,
+    parent_editor_id: Option<u64>,
+}
+
+/// Open (or replace) the persistent native scene for a project. The scene
+/// starts empty; `load_scene` fills it from the saved document. Loading is
+/// separate so a fresh project can start with an empty session.
+#[tauri::command]
+fn native_scene_open(
+    state: tauri::State<NativeSceneState>,
+    project_path: String,
+) -> Result<(), String> {
+    // Validate the project first so a bad path never replaces a live session.
+    let _ = scene_file(&project_path)?;
+    open_native_session(&state, "EditorScene")
+}
+
+/// Destroy the persistent native scene, if one is open.
+#[tauri::command]
+fn native_scene_close(state: tauri::State<NativeSceneState>) -> Result<(), String> {
+    close_native_session(&state);
+    Ok(())
+}
+
+/// List every entity in the persistent native scene, with the editor ids
+/// and parents as the native scene sees them. The editor reconciles its
+/// hierarchy and inspector state against this after save/load.
+#[tauri::command]
+fn native_list_entities(
+    state: tauri::State<NativeSceneState>,
+) -> Result<Vec<NativeEntityInfo>, String> {
+    let session = state
+        .inner
+        .lock()
+        .map_err(|_| "Native scene session is unavailable".to_string())?;
+    let handle = session_handle(&session)?;
+    let mut infos: Vec<NativeEntityInfo> = session
+        .entities
+        .iter()
+        .map(|(editor, native)| {
+            let parent_native = unsafe { RoeScene_GetParent(handle, *native) };
+            let parent_editor_id = if parent_native == 0 {
+                None
+            } else {
+                editor_id_for(&session, parent_native)
+            };
+            NativeEntityInfo {
+                editor_id: *editor,
+                native_id: *native,
+                parent_editor_id,
+            }
+        })
+        .collect();
+    infos.sort_by_key(|info| info.editor_id);
+    Ok(infos)
+}
+
+/// Create a native entity for an editor object, or return the existing one
+/// when the editor id was already synced (idempotent across reloads).
+/// Rotation in the native scene is in degrees; see `native_set_transform`.
+#[tauri::command]
+fn native_create_entity(
+    state: tauri::State<NativeSceneState>,
+    editor_id: u64,
+    name: String,
+    parent_editor_id: Option<u64>,
+) -> Result<u64, String> {
+    let mut session = state
+        .inner
+        .lock()
+        .map_err(|_| "Native scene session is unavailable".to_string())?;
+    if let Some(existing) = session.entities.get(&editor_id).copied() {
+        return Ok(existing);
+    }
+    let handle = session_handle(&session)?;
+    let parent_native = match parent_editor_id {
+        Some(parent_editor) => Some(native_id_for(&session, parent_editor)?),
+        None => None,
+    };
+    let c_name = CString::new(name).map_err(|_| "Entity name contains a NUL byte")?;
+    let native = unsafe { RoeScene_CreateEntity(handle, c_name.as_ptr()) };
+    if native == 0 {
+        return Err("Native entity creation failed".into());
+    }
+    if let Some(parent) = parent_native {
+        if unsafe { RoeScene_SetParent(handle, native, parent) } == 0 {
+            unsafe { RoeScene_DestroyEntity(handle, native) };
+            return Err("Native parent assignment failed (unknown parent or cycle)".into());
+        }
+    }
+    session.entities.insert(editor_id, native);
+    Ok(native)
+}
+
+/// Destroy the native entity for an editor object, including its mapped
+/// native descendants. Returns `false` when the editor id was already gone.
+#[tauri::command]
+fn native_destroy_entity(
+    state: tauri::State<NativeSceneState>,
+    editor_id: u64,
+) -> Result<bool, String> {
+    let mut session = state
+        .inner
+        .lock()
+        .map_err(|_| "Native scene session is unavailable".to_string())?;
+    if !session.entities.contains_key(&editor_id) {
+        return Ok(false);
+    }
+    let handle = session_handle(&session)?;
+    Ok(destroy_mapped_entity(&mut session, handle, editor_id))
+}
+
+/// Set an entity's native parent (`None` detaches). Returns `false` when the
+/// native scene rejects the change (cycle or self-parent); unknown ids are
+/// an error.
+#[tauri::command]
+fn native_set_parent(
+    state: tauri::State<NativeSceneState>,
+    editor_id: u64,
+    parent_editor_id: Option<u64>,
+) -> Result<bool, String> {
+    let session = state
+        .inner
+        .lock()
+        .map_err(|_| "Native scene session is unavailable".to_string())?;
+    let native = native_id_for(&session, editor_id)?;
+    let parent_native = match parent_editor_id {
+        Some(parent_editor) => native_id_for(&session, parent_editor)?,
+        None => 0,
+    };
+    let handle = session_handle(&session)?;
+    Ok(unsafe { RoeScene_SetParent(handle, native, parent_native) } == 1)
+}
+
+/// The editor id of an entity's native parent, or `None` for a root entity.
+#[tauri::command]
+fn native_get_parent(
+    state: tauri::State<NativeSceneState>,
+    editor_id: u64,
+) -> Result<Option<u64>, String> {
+    let session = state
+        .inner
+        .lock()
+        .map_err(|_| "Native scene session is unavailable".to_string())?;
+    let native = native_id_for(&session, editor_id)?;
+    let handle = session_handle(&session)?;
+    let parent_native = unsafe { RoeScene_GetParent(handle, native) };
+    Ok(if parent_native == 0 {
+        None
+    } else {
+        editor_id_for(&session, parent_native)
+    })
+}
+
+/// The editor ids of an entity's native children, in native order.
+#[tauri::command]
+fn native_get_children(
+    state: tauri::State<NativeSceneState>,
+    editor_id: u64,
+) -> Result<Vec<u64>, String> {
+    let session = state
+        .inner
+        .lock()
+        .map_err(|_| "Native scene session is unavailable".to_string())?;
+    let native = native_id_for(&session, editor_id)?;
+    let handle = session_handle(&session)?;
+    let total = unsafe { RoeScene_GetChildCount(handle, native) };
+    let mut children = vec![0u64; total as usize];
+    if total > 0 {
+        let written = unsafe { RoeScene_GetChildren(handle, native, children.as_mut_ptr(), total) };
+        children.truncate(written as usize);
+    }
+    Ok(children
+        .into_iter()
+        .filter_map(|child| editor_id_for(&session, child))
+        .collect())
+}
+
+/// Set an entity's native transform. Rotation is in degrees (native
+/// convention); the editor converts from radians before calling.
+#[tauri::command]
+fn native_set_transform(
+    state: tauri::State<NativeSceneState>,
+    editor_id: u64,
+    position: [f32; 3],
+    rotation: [f32; 3],
+    scale: [f32; 3],
+) -> Result<bool, String> {
+    let session = state
+        .inner
+        .lock()
+        .map_err(|_| "Native scene session is unavailable".to_string())?;
+    let native = native_id_for(&session, editor_id)?;
+    let handle = session_handle(&session)?;
+    Ok(unsafe {
+        RoeScene_SetTransform(
+            handle,
+            native,
+            position[0],
+            position[1],
+            position[2],
+            rotation[0],
+            rotation[1],
+            rotation[2],
+            scale[0],
+            scale[1],
+            scale[2],
+        )
+    } == 1)
+}
+
+/// Read an entity's native transform back as
+/// `[px, py, pz, rx, ry, rz, sx, sy, sz]` with rotation in degrees.
+#[tauri::command]
+fn native_get_transform(
+    state: tauri::State<NativeSceneState>,
+    editor_id: u64,
+) -> Result<[f32; 9], String> {
+    let session = state
+        .inner
+        .lock()
+        .map_err(|_| "Native scene session is unavailable".to_string())?;
+    let native = native_id_for(&session, editor_id)?;
+    let handle = session_handle(&session)?;
+    readback_transform(handle, native)
+}
+
 fn main() {
     tauri::Builder::default()
+        .manage(NativeSceneState::default())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             create_project,
@@ -369,7 +861,17 @@ fn main() {
             save_scene,
             load_scene,
             choose_directory,
-            choose_project
+            choose_project,
+            native_scene_open,
+            native_scene_close,
+            native_list_entities,
+            native_create_entity,
+            native_destroy_entity,
+            native_set_parent,
+            native_get_parent,
+            native_get_children,
+            native_set_transform,
+            native_get_transform
         ])
         .run(tauri::generate_context!())
         .expect("error while running Real Omni Engine");
