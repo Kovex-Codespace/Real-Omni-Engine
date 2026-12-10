@@ -1,7 +1,12 @@
 #include "roe_model_scene.h"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <exception>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
 
 namespace roe {
 namespace {
@@ -49,6 +54,82 @@ bool apply_imported_transform(Entity entity, const Mat4& matrix) noexcept {
            std::isfinite(transform->position.z);
 }
 } // namespace
+
+namespace {
+bool has_model_extension(const std::string& source) noexcept {
+    const auto dot = source.find_last_of('.');
+    if (dot == std::string::npos || dot + 1 >= source.size()) return false;
+    std::string ext;
+    for (std::size_t i = dot + 1; i < source.size(); ++i)
+        ext.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(source[i]))));
+    return ext == "glb" || ext == "gltf" || ext == "fbx";
+}
+std::vector<std::string> split_path_components(const std::string& source) {
+    std::vector<std::string> parts;
+    std::string current;
+    for (char c : source) {
+        if (c == '/' || c == '\\') {
+            if (!current.empty()) { parts.push_back(current); current.clear(); }
+        } else {
+            current.push_back(c);
+        }
+    }
+    if (!current.empty()) parts.push_back(current);
+    return parts;
+}
+} // namespace
+
+bool IsPortableModelSource(const std::string& source) noexcept {
+    if (source.empty() || source.find('\0') != std::string::npos) return false;
+    if (source.front() == '/' || source.front() == '\\') return false;
+    if (source.size() >= 2 && source[1] == ':' &&
+        std::isalpha(static_cast<unsigned char>(source[0])))
+        return false;
+    if (!has_model_extension(source)) return false;
+    for (const auto& part : split_path_components(source))
+        if (part == "..") return false;
+    return true;
+}
+
+bool ResolveModelSourcePath(const std::string& project_root, const std::string& source, std::string& out) {
+    if (project_root.empty() || !IsPortableModelSource(source)) return false;
+    const auto parts = split_path_components(source);
+    std::filesystem::path resolved(project_root);
+    if (parts.size() >= 2 && parts[0] == "Assets") {
+        for (const auto& part : parts) resolved /= part;
+    } else {
+        resolved /= "Assets";
+        for (const auto& part : parts) resolved /= part;
+    }
+    out = resolved.string();
+    return true;
+}
+
+ModelSourceResult InstantiateModelFromSource(Scene& scene, const std::string& project_root, const std::string& source, const char* name) {
+    ModelSourceResult result;
+    std::string resolved;
+    if (!ResolveModelSourcePath(project_root, source, resolved)) {
+        result.error = "Model source reference is not a portable project asset path: " + source;
+        return result;
+    }
+    ModelAsset asset;
+    const auto imported = ImportModel(resolved, asset);
+    if (!imported.success) {
+        result.error = "Could not import model '" + resolved + "': " + imported.error;
+        return result;
+    }
+    result.resolved_path = resolved;
+    auto shared = std::make_shared<const ModelAsset>(std::move(asset));
+    auto instantiated = InstantiateModel(scene, shared, name);
+    if (!instantiated.success) {
+        result.error = instantiated.error;
+        return result;
+    }
+    result.instance = std::move(instantiated.instance);
+    result.success = result.instance.IsValid();
+    if (!result.success) result.error = "Instantiated model is invalid.";
+    return result;
+}
 
 bool ModelInstance::IsValid() const noexcept {
  if(!root.IsValid())return false;
