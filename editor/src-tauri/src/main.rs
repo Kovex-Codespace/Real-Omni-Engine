@@ -850,6 +850,202 @@ fn native_get_transform(
     readback_transform(handle, native)
 }
 
+// ---------------------------------------------------------------------------
+// Project asset files (slice 3, spec v0.4)
+//
+// Imported models are stored as portable references ("Assets/<name>.glb")
+// in scene documents. The editor copies an imported file into the project
+// Assets/ folder on import and reads it back on reopen, so the model reloads
+// instead of an empty placeholder. Files travel over the existing invoke
+// bridge as base64 (no new crates); the codec below is the only new code.
+// ---------------------------------------------------------------------------
+
+const BASE64_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64_encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len() / 3 * 4 + 4);
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(BASE64_ALPHABET[(n >> 18) as usize & 63] as char);
+        out.push(BASE64_ALPHABET[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            BASE64_ALPHABET[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            BASE64_ALPHABET[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn base64_value(byte: u8) -> Result<u32, String> {
+    match byte {
+        b'A'..=b'Z' => Ok((byte - b'A') as u32),
+        b'a'..=b'z' => Ok((byte - b'a' + 26) as u32),
+        b'0'..=b'9' => Ok((byte - b'0' + 52) as u32),
+        b'+' => Ok(62),
+        b'/' => Ok(63),
+        _ => Err("Invalid base64 asset data".into()),
+    }
+}
+
+fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
+    if clean.len() % 4 != 0 {
+        return Err("Invalid base64 asset data".into());
+    }
+    let mut out = Vec::with_capacity(clean.len() / 4 * 3);
+    for (index, quad) in clean.chunks(4).enumerate() {
+        let last = index == clean.len() / 4 - 1;
+        let padding = quad.iter().rev().take_while(|&&b| b == b'=').count();
+        if padding > 2 || (!last && padding > 0) || quad[..4 - padding].contains(&b'=') {
+            return Err("Invalid base64 asset data".into());
+        }
+        let values: Vec<u32> = quad
+            .iter()
+            .map(|&b| if b == b'=' { Ok(0) } else { base64_value(b) })
+            .collect::<Result<Vec<u32>, String>>()?;
+        let n = (values[0] << 18) | (values[1] << 12) | (values[2] << 6) | values[3];
+        out.push((n >> 16) as u8);
+        if padding < 2 {
+            out.push((n >> 8) as u8);
+        }
+        if padding < 1 {
+            out.push(n as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// A bare model file name (no directories, no traversal) with a supported
+/// extension. Used for both imported files and saved references.
+fn safe_asset_name(file_name: &str) -> Result<String, String> {
+    let clean = file_name.trim();
+    if clean.is_empty()
+        || clean.contains('/')
+        || clean.contains('\\')
+        || clean.chars().any(char::is_control)
+    {
+        return Err("Asset file name must be a simple file name".into());
+    }
+    let Some((stem, ext)) = clean.rsplit_once('.') else {
+        return Err("Asset file needs a GLB, glTF or FBX extension".into());
+    };
+    if stem.is_empty() || stem == ".." {
+        return Err("Asset file name is not valid".into());
+    }
+    if !matches!(ext.to_lowercase().as_str(), "glb" | "gltf" | "fbx") {
+        return Err("Unsupported model format (expected GLB, glTF or FBX)".into());
+    }
+    Ok(clean.to_string())
+}
+
+/// Resolve a portable asset reference ("Assets/<name>" or a bare "<name>"
+/// from older documents) to a file inside the project Assets/ folder.
+/// Anything that would escape the folder is rejected.
+fn resolve_asset_path(project_path: &str, relative: &str) -> Result<PathBuf, String> {
+    let root = PathBuf::from(project_path);
+    if !manifest_path(&root).is_file() {
+        return Err("This folder does not contain project.roe.json".into());
+    }
+    let normalized = relative.trim().replace('\\', "/");
+    let parts: Vec<&str> = normalized.split('/').collect();
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || *part == "." || *part == "..")
+    {
+        return Err("Asset reference must stay inside the project Assets folder".into());
+    }
+    let name = if parts[0] == "Assets" {
+        parts[1..].join("/")
+    } else {
+        normalized.clone()
+    };
+    let name = safe_asset_name(&name)?;
+    Ok(root.join("Assets").join(name))
+}
+
+/// Copy an imported model into the project Assets/ folder and return its
+/// portable reference ("Assets/<name>"). An identical file already there is
+/// reused; a name clash with different contents gets a numbered suffix.
+#[tauri::command]
+fn save_asset_file(
+    project_path: String,
+    file_name: String,
+    data_base64: String,
+) -> Result<String, String> {
+    let root = PathBuf::from(&project_path);
+    if !manifest_path(&root).is_file() {
+        return Err("This folder does not contain project.roe.json".into());
+    }
+    let name = safe_asset_name(&file_name)?;
+    let bytes = base64_decode(&data_base64)?;
+    if bytes.is_empty() {
+        return Err("Asset file is empty".into());
+    }
+    let assets_dir = root.join("Assets");
+    fs::create_dir_all(&assets_dir)
+        .map_err(|error| format!("Could not create project Assets folder: {error}"))?;
+    let (stem, ext) = name.rsplit_once('.').unwrap();
+    let mut candidate = assets_dir.join(&name);
+    if candidate.exists() {
+        if fs::read(&candidate)
+            .map_err(|error| format!("Could not read existing asset file: {error}"))?
+            == bytes
+        {
+            return Ok(format!("Assets/{name}"));
+        }
+        let mut found = false;
+        for index in 2..=100u32 {
+            let numbered = assets_dir.join(format!("{stem}-{index}.{ext}"));
+            if !numbered.exists() {
+                candidate = numbered;
+                found = true;
+                break;
+            }
+            if fs::read(&numbered)
+                .map_err(|error| format!("Could not read existing asset file: {error}"))?
+                == bytes
+            {
+                return Ok(format!(
+                    "Assets/{}",
+                    numbered.file_name().unwrap().to_string_lossy()
+                ));
+            }
+        }
+        if !found {
+            return Err("Too many conflicting asset files with this name".into());
+        }
+    }
+    fs::write(&candidate, &bytes).map_err(|error| format!("Could not save asset file: {error}"))?;
+    Ok(format!(
+        "Assets/{}",
+        candidate.file_name().unwrap().to_string_lossy()
+    ))
+}
+
+/// Read a project asset file back as base64, for the editor viewport to
+/// reload on reopen. Only portable references under Assets/ are accepted.
+#[tauri::command]
+fn read_asset_file(project_path: String, relative_path: String) -> Result<String, String> {
+    let path = resolve_asset_path(&project_path, &relative_path)?;
+    let bytes = fs::read(&path).map_err(|error| format!("Could not read asset file: {error}"))?;
+    Ok(base64_encode(&bytes))
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(NativeSceneState::default())
@@ -860,6 +1056,8 @@ fn main() {
             open_project,
             save_scene,
             load_scene,
+            save_asset_file,
+            read_asset_file,
             choose_directory,
             choose_project,
             native_scene_open,
