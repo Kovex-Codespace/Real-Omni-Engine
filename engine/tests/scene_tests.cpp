@@ -56,4 +56,56 @@ void c_api_bridge(){
  require(!RoeScene_DestroyEntity(scene,id),"C ABI rejects duplicate destroy");
  RoeScene_Destroy(scene); require(RoeScene_GetEntityCount(nullptr)==0,"C ABI null handle safe");
 }
-int main(){hierarchy();components();profiles();c_api_bridge();std::cout<<"All ROE scene, C ABI bridge, and runtime profile tests passed.\\n";}
+void c_api_hierarchy(){
+ auto scene=RoeScene_Create("C ABI Hierarchy");require(scene!=nullptr,"C ABI hierarchy scene create");
+ auto parent=RoeScene_CreateEntity(scene,"Parent");
+ auto child=RoeScene_CreateEntity(scene,"Child");
+ auto grand=RoeScene_CreateEntity(scene,"Grandchild");
+ require(parent!=0&&child!=0&&grand!=0,"C ABI hierarchy entity create");
+ require(RoeScene_GetParent(scene,child)==0,"C ABI child starts parentless");
+ require(RoeScene_GetChildCount(scene,parent)==0,"C ABI parent starts childless");
+ require(RoeScene_SetParent(scene,child,parent)==1,"C ABI set parent");
+ require(RoeScene_SetParent(scene,grand,child)==1,"C ABI set grandparent");
+ require(RoeScene_GetParent(scene,child)==parent,"C ABI get parent");
+ require(RoeScene_GetParent(scene,grand)==child,"C ABI get grandparent");
+ require(RoeScene_GetChildCount(scene,parent)==1,"C ABI child count");
+ require(RoeScene_GetChildCount(scene,child)==1,"C ABI grandchild count");
+ RoeSceneEntity kids[4]{};
+ require(RoeScene_GetChildren(scene,parent,kids,4)==1&&kids[0]==child,"C ABI get children");
+ require(RoeScene_GetChildren(scene,parent,nullptr,0)==1,"C ABI get children null out returns total");
+ auto child2=RoeScene_CreateEntity(scene,"Child2");
+ require(RoeScene_SetParent(scene,child2,parent)==1,"C ABI set second parent");
+ require(RoeScene_GetChildCount(scene,parent)==2,"C ABI two children");
+ RoeSceneEntity one[1]{};
+ require(RoeScene_GetChildren(scene,parent,one,1)==1&&one[0]==child,"C ABI get children honours capacity");
+ require(RoeScene_GetChildren(scene,parent,nullptr,0)==2,"C ABI get children null out returns total count");
+ require(RoeScene_SetParent(scene,parent,child)==0,"C ABI cycle rejected");
+ require(RoeScene_GetParent(scene,parent)==0,"C ABI parent still root after cycle attempt");
+ require(RoeScene_SetParent(scene,parent,grand)==0,"C ABI indirect cycle rejected");
+ require(RoeScene_SetParent(scene,child,child)==0,"C ABI self-parent rejected");
+ require(RoeScene_GetParent(scene,child)==parent,"C ABI parent unchanged after self-parent attempt");
+ require(RoeScene_SetParent(scene,child,0)==1,"C ABI detach");
+ require(RoeScene_GetParent(scene,child)==0,"C ABI detached child has no parent");
+ require(RoeScene_GetChildCount(scene,parent)==1,"C ABI child count after detach");
+ require(RoeScene_GetParent(scene,grand)==child,"C ABI grandchild still attached after detach");
+ require(RoeScene_SetParent(scene,999,parent)==0,"C ABI set parent rejects invalid entity");
+ require(RoeScene_SetParent(scene,child,999)==0,"C ABI set parent rejects invalid parent");
+ require(RoeScene_SetParent(nullptr,child,parent)==0,"C ABI set parent rejects null handle");
+ require(RoeScene_SetParent(scene,child,parent)==1,"C ABI reattach after invalid attempts");
+ require(RoeScene_GetParent(nullptr,child)==0,"C ABI get parent null handle safe");
+ require(RoeScene_GetParent(scene,999)==0,"C ABI get parent rejects invalid entity");
+ require(RoeScene_GetChildCount(nullptr,child)==0,"C ABI child count null handle safe");
+ require(RoeScene_GetChildCount(scene,999)==0,"C ABI child count rejects invalid entity");
+ require(RoeScene_GetChildren(nullptr,child,kids,4)==0,"C ABI get children null handle safe");
+ require(RoeScene_GetChildren(scene,999,kids,4)==0,"C ABI get children rejects invalid entity");
+ require(RoeScene_GetChildren(scene,child,nullptr,0)==1,"C ABI get children null out after reattach");
+ require(RoeScene_DestroyEntity(scene,parent)==1,"C ABI destroy parent");
+ require(RoeScene_GetEntityCount(scene)==0,"C ABI recursive destroy empties scene");
+ require(RoeScene_GetParent(scene,child)==0,"C ABI stale child get parent is 0");
+ require(RoeScene_SetParent(scene,child,parent)==0,"C ABI stale child set parent is 0");
+ require(RoeScene_GetChildCount(scene,parent)==0,"C ABI stale parent child count is 0");
+ require(RoeScene_GetChildren(scene,child,kids,4)==0,"C ABI stale child get children is 0");
+ RoeScene_Destroy(scene);
+ require(RoeScene_GetParent(nullptr,1)==0,"C ABI get parent null handle after destroy");
+}
+int main(){hierarchy();components();profiles();c_api_bridge();c_api_hierarchy();std::cout<<"All ROE scene, C ABI bridge, and runtime profile tests passed.\\n";}
