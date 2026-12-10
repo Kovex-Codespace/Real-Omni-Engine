@@ -108,4 +108,33 @@ void c_api_hierarchy(){
  RoeScene_Destroy(scene);
  require(RoeScene_GetParent(nullptr,1)==0,"C ABI get parent null handle after destroy");
 }
-int main(){hierarchy();components();profiles();c_api_bridge();c_api_hierarchy();std::cout<<"All ROE scene, C ABI bridge, and runtime profile tests passed.\\n";}
+void c_api_session(){
+ // Simulates the Tauri persistent-session call pattern: one scene lives
+ // across create/transform/parent/save-like/destroy steps, the way the
+ // editor's native scene session uses the C ABI.
+ auto scene=RoeScene_Create("Session");require(scene!=nullptr,"C ABI session scene create");
+ auto root=RoeScene_CreateEntity(scene,"Root");
+ auto child=RoeScene_CreateEntity(scene,"Child");
+ auto grand=RoeScene_CreateEntity(scene,"Grandchild");
+ require(root!=0&&child!=0&&grand!=0,"C ABI session entity create");
+ require(RoeScene_SetTransform(scene,root,0,0,0,0,0,0,1,1,1),"C ABI session root transform");
+ require(RoeScene_SetTransform(scene,child,1,0,0,0,0,0,1,1,1),"C ABI session child transform");
+ require(RoeScene_SetParent(scene,child,root)==1,"C ABI session set parent");
+ require(RoeScene_SetParent(scene,grand,child)==1,"C ABI session set grandparent");
+ require(RoeScene_GetParent(scene,grand)==child,"C ABI session grandparent readback");
+ // Save-like round-trip: transforms read back as written.
+ float p[3]{},r[3]{},s[3]{};
+ require(RoeScene_GetTransform(scene,child,&p[0],&p[1],&p[2],&r[0],&r[1],&r[2],&s[0],&s[1],&s[2]),"C ABI session transform readback");
+ require(near(p[0],1.0f),"C ABI session position roundtrip");
+ // Destroying one entity prunes its mapped descendants, like the editor's
+ // destroy path must.
+ require(RoeScene_DestroyEntity(scene,child)==1,"C ABI session destroy child");
+ require(RoeScene_GetEntityCount(scene)==1,"C ABI session count after recursive destroy");
+ require(RoeScene_GetParent(scene,grand)==0,"C ABI session stale grandchild");
+ require(RoeScene_GetChildCount(scene,root)==0,"C ABI session root childless after destroy");
+ // The session survives: new entities can still be created afterwards.
+ auto fresh=RoeScene_CreateEntity(scene,"Fresh");
+ require(fresh!=0&&RoeScene_GetEntityCount(scene)==2,"C ABI session reusable after destroy");
+ RoeScene_Destroy(scene);
+}
+int main(){hierarchy();components();profiles();c_api_bridge();c_api_hierarchy();c_api_session();std::cout<<"All ROE scene, C ABI bridge, and runtime profile tests passed.\\n";}
