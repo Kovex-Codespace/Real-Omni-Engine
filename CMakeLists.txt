@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(ROE_ENABLE_VULKAN "Build the optional Vulkan 1.2 renderer when the SDK and glslc are available" ON)
 option(ROE_ENABLE_ASSIMP "Build GLTF/GLB/FBX model importing when Assimp is available" ON)
+option(ROE_ENABLE_NATIVE_VIEWPORT "Build the GLFW native viewport window when GLFW can be obtained" ON)
 
 add_library(roe_core SHARED engine/core/src/roe_core.cpp engine/core/src/roe_c_api.cpp)
 add_library(ROE::Core ALIAS roe_core)
@@ -80,12 +81,55 @@ if(TARGET roe_vulkan AND TARGET roe_assets)
  target_compile_features(roe_vulkan_assets PUBLIC cxx_std_20)
 endif()
 
+# Native viewport: a real GLFW window presented by the Vulkan swapchain
+# path. GLFW comes from the system when installed, otherwise from a pinned
+# FetchContent download. On Linux the X11 development libraries must already
+# be present (headless CI does not install them): without them the viewport
+# is skipped with a visible reason instead of failing the whole build.
+if(TARGET roe_vulkan AND ROE_ENABLE_NATIVE_VIEWPORT)
+ find_package(glfw3 3.4 QUIET)
+ if(NOT TARGET glfw AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(X11 QUIET)
+  if(NOT (X11_FOUND AND X11_Xrandr_FOUND AND X11_Xinerama_FOUND AND
+          X11_Xcursor_FOUND AND X11_Xi_FOUND AND X11_Xext_FOUND))
+   message(STATUS "ROE native viewport disabled: X11 development libraries "
+                  "(libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev "
+                  "libxi-dev libxext-dev) are required to build GLFW on Linux")
+   set(ROE_NATIVE_VIEWPORT_UNAVAILABLE TRUE)
+  endif()
+ endif()
+ if(NOT TARGET glfw AND NOT ROE_NATIVE_VIEWPORT_UNAVAILABLE)
+  include(FetchContent)
+  set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+   set(GLFW_BUILD_X11 ON CACHE BOOL "" FORCE)
+   set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "" FORCE)
+  endif()
+  FetchContent_Declare(glfw
+   URL https://github.com/glfw/glfw/releases/download/3.4/glfw-3.4.zip
+   URL_HASH SHA256=b5ec004b2712fd08e8861dc271428f048775200a2df719ccf575143ba749a3e9)
+  FetchContent_MakeAvailable(glfw)
+ endif()
+ if(TARGET glfw)
+  add_executable(roe_native_viewport apps/roe_native_viewport/main.cpp)
+  target_link_libraries(roe_native_viewport PRIVATE ROE::Vulkan ROE::Renderer glfw)
+  target_compile_features(roe_native_viewport PRIVATE cxx_std_20)
+  message(STATUS "ROE native viewport enabled (GLFW window + Vulkan swapchain)")
+ endif()
+endif()
+
 set(ROE_WARNING_TARGETS roe_core roe_scene roe_renderer)
 if(TARGET roe_assets)
  list(APPEND ROE_WARNING_TARGETS roe_assets)
 endif()
 if(TARGET roe_vulkan)
  list(APPEND ROE_WARNING_TARGETS roe_vulkan)
+endif()
+if(TARGET roe_native_viewport)
+ list(APPEND ROE_WARNING_TARGETS roe_native_viewport)
 endif()
 if(MSVC)
  foreach(target IN LISTS ROE_WARNING_TARGETS)
@@ -118,6 +162,11 @@ if(BUILD_TESTING)
  target_link_libraries(roe_camera_tests PRIVATE ROE::Renderer)
  target_compile_features(roe_camera_tests PRIVATE cxx_std_20)
  add_test(NAME roe_camera_tests COMMAND roe_camera_tests)
+
+ add_executable(roe_swapchain_selection_tests engine/tests/swapchain_selection_tests.cpp)
+ target_include_directories(roe_swapchain_selection_tests PRIVATE engine/renderer/vulkan/include)
+ target_compile_features(roe_swapchain_selection_tests PRIVATE cxx_std_20)
+ add_test(NAME roe_swapchain_selection_tests COMMAND roe_swapchain_selection_tests)
 
  if(TARGET roe_assets)
   add_executable(roe_asset_importer_tests engine/tests/asset_importer_tests.cpp)

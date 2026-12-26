@@ -28,7 +28,19 @@ struct TriangleVertex {
     float r, g, b;
 };
 
-// Optional Vulkan 1.2 off-screen renderer. No window or swapchain yet.
+enum class PresentResult {
+    Presented,     // a frame was submitted and presented
+    NeedsRecreate, // surface changed (resize/minimized/out of date); retry next frame
+    Failed,
+};
+
+// Optional Vulkan 1.2 renderer. Two modes share one device and mesh store:
+// off-screen targets (tests, thumbnails) and real presentation to a window
+// surface. The backend itself has no windowing dependency: the caller (GLFW
+// in the native viewport app) supplies the instance extensions it needs and
+// creates the surface from the instance handle, then hands ownership of the
+// surface to AttachPresentationSurface. Handles cross this boundary as
+// uintptr_t so this header does not include Vulkan headers.
 class VulkanBackend {
 public:
     VulkanBackend() = default;
@@ -59,6 +71,26 @@ public:
 
     std::uint32_t TargetWidth() const noexcept;
     std::uint32_t TargetHeight() const noexcept;
+
+    // Presentation setup, in order: create the instance with the windowing
+    // system's required extensions, create a surface from the returned
+    // instance handle, then attach it. Attach picks a graphics+present
+    // device, enables VK_KHR_swapchain, and builds the swapchain.
+    bool CreatePresentationInstance(const char* const* extensions,
+                                    std::uint32_t extension_count) noexcept;
+    std::uintptr_t PresentationInstanceHandle() const noexcept;
+    bool AttachPresentationSurface(std::uintptr_t surface, std::uint32_t width,
+                                   std::uint32_t height) noexcept;
+    bool HasPresentation() const noexcept;
+    // Records the new framebuffer size; the swapchain is recreated lazily
+    // before the next presented frame. Zero means minimized: presentation
+    // pauses and PresentMeshes reports NeedsRecreate.
+    void ResizePresentation(std::uint32_t width, std::uint32_t height) noexcept;
+    PresentResult PresentMeshes(const MeshDraw* draws, std::uint32_t draw_count,
+                                const float* view_projection,
+                                float clear_r, float clear_g, float clear_b) noexcept;
+    std::uint32_t PresentationWidth() const noexcept;
+    std::uint32_t PresentationHeight() const noexcept;
 
 private:
     struct Impl;
