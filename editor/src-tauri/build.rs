@@ -1,3 +1,113 @@
+use std::path::PathBuf;
+use std::process::Command;
+
+// Native engine bridge for the editor shell.
+//
+// The scene C ABI is always compiled in. The asset-import C ABI
+// (RoeAssets_*) is compiled from the real Assimp importer when Assimp is
+// found at build time, and from a stub with the same symbols when it is
+// not, so the shell links either way and the editor can ask
+// RoeAssets_IsAvailable which one it got. Assimp is probed via
+// ROE_ASSIMP_DIR / ASSIMP_DIR, then pkg-config, then common system
+// locations; nothing is downloaded and no crate is added.
+
+struct AssimpPaths {
+    include_dirs: Vec<PathBuf>,
+    lib_dirs: Vec<PathBuf>,
+}
+
+fn assimp_header_in(dir: &PathBuf) -> bool {
+    dir.join("assimp").join("Importer.hpp").is_file()
+}
+
+fn probe_env_dir() -> Option<AssimpPaths> {
+    for var in ["ROE_ASSIMP_DIR", "ASSIMP_DIR"] {
+        println!("cargo:rerun-if-env-changed={var}");
+        if let Ok(root) = std::env::var(var) {
+            let root = PathBuf::from(root);
+            let include = root.join("include");
+            if assimp_header_in(&include) {
+                let lib_dirs = ["lib", "lib64", "lib/x86_64-linux-gnu"]
+                    .iter()
+                    .map(|sub| root.join(sub))
+                    .filter(|dir| dir.is_dir())
+                    .collect();
+                return Some(AssimpPaths {
+                    include_dirs: vec![include],
+                    lib_dirs,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn probe_pkg_config() -> Option<AssimpPaths> {
+    let output = Command::new("pkg-config")
+        .args(["--cflags", "--libs", "assimp"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut include_dirs = Vec::new();
+    let mut lib_dirs = Vec::new();
+    for flag in text.split_whitespace() {
+        if let Some(dir) = flag.strip_prefix("-I") {
+            include_dirs.push(PathBuf::from(dir));
+        } else if let Some(dir) = flag.strip_prefix("-L") {
+            lib_dirs.push(PathBuf::from(dir));
+        }
+    }
+    // pkg-config may omit the default include path; the header check
+    // below still has to pass somewhere before we trust it.
+    if include_dirs.iter().any(assimp_header_in)
+        || assimp_header_in(&PathBuf::from("/usr/include"))
+    {
+        Some(AssimpPaths {
+            include_dirs,
+            lib_dirs,
+        })
+    } else {
+        None
+    }
+}
+
+fn probe_system() -> Option<AssimpPaths> {
+    let include_candidates = [
+        "/usr/include",
+        "/usr/local/include",
+        "/opt/homebrew/include",
+        "/opt/local/include",
+    ];
+    let include = include_candidates
+        .iter()
+        .map(PathBuf::from)
+        .find(assimp_header_in)?;
+    let lib_dirs = [
+        "/usr/lib/x86_64-linux-gnu",
+        "/usr/lib/aarch64-linux-gnu",
+        "/usr/lib64",
+        "/usr/lib",
+        "/usr/local/lib",
+        "/opt/homebrew/lib",
+        "/opt/local/lib",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .filter(|dir| {
+        dir.join("libassimp.so").exists()
+            || dir.join("libassimp.dylib").exists()
+            || dir.join("libassimp.a").exists()
+    })
+    .collect();
+    Some(AssimpPaths {
+        include_dirs: vec![include],
+        lib_dirs,
+    })
+}
+
 fn main() {
     tauri_build::build();
     cc::Build::new()
@@ -7,8 +117,54 @@ fn main() {
         .file("../../engine/scene/src/roe_scene.cpp")
         .file("../../engine/scene/src/roe_scene_c_api.cpp")
         .compile("roe_scene_native");
-    println!("cargo:rerun-if-changed=../../engine/scene/include/roe_scene.h");
-    println!("cargo:rerun-if-changed=../../engine/scene/include/roe_scene_c_api.h");
-    println!("cargo:rerun-if-changed=../../engine/scene/src/roe_scene.cpp");
-    println!("cargo:rerun-if-changed=../../engine/scene/src/roe_scene_c_api.cpp");
+    for path in [
+        "../../engine/scene/include/roe_scene.h",
+        "../../engine/scene/include/roe_scene_c_api.h",
+        "../../engine/scene/src/roe_scene.cpp",
+        "../../engine/scene/src/roe_scene_c_api.cpp",
+        "../../engine/scene/src/roe_scene_bridge_internal.h",
+        "../../engine/assets/include/roe_assets_c_api.h",
+        "../../engine/assets/include/roe_asset_importer.h",
+        "../../engine/assets/include/roe_model_scene.h",
+        "../../engine/assets/src/roe_asset_importer.cpp",
+        "../../engine/assets/src/roe_model_scene.cpp",
+        "../../engine/assets/src/roe_assets_c_api.cpp",
+        "../../engine/assets/src/roe_assets_c_api_stub.cpp",
+    ] {
+        println!("cargo:rerun-if-changed={path}");
+    }
+
+    let assimp = probe_env_dir().or_else(probe_pkg_config).or_else(probe_system);
+    match assimp {
+        Some(paths) => {
+            let mut build = cc::Build::new();
+            build
+                .cpp(true)
+                .std("c++20")
+                .include("../../engine/scene/include")
+                .include("../../engine/assets/include")
+                .file("../../engine/assets/src/roe_asset_importer.cpp")
+                .file("../../engine/assets/src/roe_model_scene.cpp")
+                .file("../../engine/assets/src/roe_assets_c_api.cpp");
+            for dir in &paths.include_dirs {
+                build.include(dir);
+            }
+            build.compile("roe_assets_native");
+            for dir in &paths.lib_dirs {
+                println!("cargo:rustc-link-search=native={}", dir.display());
+            }
+            println!("cargo:rustc-link-lib=assimp");
+        }
+        None => {
+            println!(
+                "cargo:warning=Assimp not found: native model import is disabled in this editor build (plain-entity fallback). Install Assimp or set ROE_ASSIMP_DIR to enable it."
+            );
+            cc::Build::new()
+                .cpp(true)
+                .std("c++20")
+                .include("../../engine/assets/include")
+                .file("../../engine/assets/src/roe_assets_c_api_stub.cpp")
+                .compile("roe_assets_native");
+        }
+    }
 }

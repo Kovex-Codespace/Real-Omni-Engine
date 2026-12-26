@@ -48,6 +48,20 @@ unsafe extern "C" {
         out: *mut u64,
         capacity: u32,
     ) -> u32;
+    // Asset-import bridge (slice 6): real Assimp importer when it was
+    // available at build time, otherwise a stub reporting unavailable.
+    fn RoeAssets_IsAvailable() -> i32;
+    fn RoeAssets_InstantiateModelFromSource(
+        scene: *mut std::ffi::c_void,
+        project_root: *const c_char,
+        source: *const c_char,
+        name: *const c_char,
+        out_root: *mut u64,
+        out_entities: *mut u64,
+        capacity: u32,
+        error: *mut c_char,
+        error_capacity: u32,
+    ) -> u32;
 }
 
 #[derive(Serialize)]
@@ -222,6 +236,72 @@ fn destroy_mapped_entity(
     destroyed
 }
 
+/// Whether the native Assimp importer was linked into this build.
+/// `build.rs` compiles a stub with the same symbols when Assimp is
+/// absent, so this is a runtime question, not a compile-time one.
+fn native_assets_available() -> bool {
+    unsafe { RoeAssets_IsAvailable() == 1 }
+}
+
+/// Instantiate an imported model in the native scene and map its root to
+/// `editor_id`, so the native scene holds the model's real node/mesh
+/// hierarchy under the editor object instead of one plain entity.
+/// Returns the root native id, or `None` when the importer is
+/// unavailable or instantiation fails (callers keep the plain-entity
+/// fallback; a missing model file must not fail a whole save/load).
+/// An existing plain entity is upgraded in place unless editor-mapped
+/// descendants hang under it, which a recursive destroy would orphan.
+fn ensure_imported_entity(
+    session: &mut NativeSession,
+    handle: *mut std::ffi::c_void,
+    editor_id: u64,
+    name: &str,
+    project_path: &str,
+    source: &str,
+) -> Option<u64> {
+    if !native_assets_available() {
+        return None;
+    }
+    if let Some(existing) = session.entities.get(&editor_id).copied() {
+        if unsafe { RoeScene_GetChildCount(handle, existing) } > 0 {
+            return Some(existing);
+        }
+        let descendants = collect_native_descendants(handle, existing);
+        if descendants
+            .iter()
+            .any(|child| editor_id_for(session, *child).is_some())
+        {
+            return None;
+        }
+    }
+    let c_project = CString::new(project_path).ok()?;
+    let c_source = CString::new(source).ok()?;
+    let c_name = CString::new(name).ok()?;
+    let mut root = 0u64;
+    let mut error = vec![0u8; 512];
+    let created = unsafe {
+        RoeAssets_InstantiateModelFromSource(
+            handle,
+            c_project.as_ptr(),
+            c_source.as_ptr(),
+            c_name.as_ptr(),
+            &mut root,
+            std::ptr::null_mut(),
+            0,
+            error.as_mut_ptr() as *mut c_char,
+            error.len() as u32,
+        )
+    };
+    if created == 0 || root == 0 {
+        return None;
+    }
+    if session.entities.contains_key(&editor_id) {
+        destroy_mapped_entity(session, handle, editor_id);
+    }
+    session.entities.insert(editor_id, root);
+    Some(root)
+}
+
 /// Editor documents store Euler angles in radians; `roe::Transform` uses degrees.
 fn editor_rotation_to_degrees(rotation: [f32; 3]) -> [f32; 3] {
     let mut r = rotation;
@@ -289,6 +369,7 @@ fn readback_transform(handle: *mut std::ffi::c_void, native: u64) -> Result<[f32
 fn sync_document_into_session(
     state: &NativeSceneState,
     objects: &[serde_json::Value],
+    project_path: Option<&str>,
 ) -> Result<u32, String> {
     let mut session = state
         .inner
@@ -313,10 +394,21 @@ fn sync_document_into_session(
             .and_then(|v| v.as_str())
             .unwrap_or("Entity");
         let editor_id = item.get("id").and_then(|v| v.as_u64());
+        // Imported models instantiate their native node/mesh hierarchy
+        // under the editor object when the Assimp bridge is linked;
+        // otherwise (or when the file is missing) the plain entity
+        // below is the fallback, exactly as before slice 6.
+        let imported = match (editor_id, project_path, item.get("source").and_then(|v| v.as_str()))
+        {
+            (Some(id), Some(project), Some(source)) if !source.is_empty() => {
+                ensure_imported_entity(&mut session, handle, id, name, project, source)
+            }
+            _ => None,
+        };
         let native = match editor_id {
             Some(id) => {
                 seen.push(id);
-                match session.entities.get(&id).copied() {
+                match imported.or_else(|| session.entities.get(&id).copied()) {
                     Some(existing) => existing,
                     None => {
                         let c_name =
@@ -567,7 +659,7 @@ fn save_scene(
 
     // Sync into the persistent native scene (create/update/prune, with
     // transform and parent round-trip validation) instead of a throwaway scene.
-    let count = sync_document_into_session(&state, objects)?;
+    let count = sync_document_into_session(&state, objects, Some(&project_path))?;
     let bytes =
         serde_json::to_vec_pretty(&parsed).map_err(|e| format!("Could not encode scene: {e}"))?;
     fs::write(&path, bytes).map_err(|e| format!("Could not save scene: {e}"))?;
@@ -596,8 +688,10 @@ fn load_scene(
 
     // Rebuild the persistent native scene from the saved document; the
     // editor keeps using the same session afterwards.
-    let count = sync_document_into_session(&state, objects)?;
-    if count as usize != objects.len() {
+    let count = sync_document_into_session(&state, objects, Some(&project_path))?;
+    // Imported models add native node/mesh entities under their editor
+    // object, so the native count may exceed the document object count.
+    if (count as usize) < objects.len() {
         return Err("Native scene entity count mismatch while loading".into());
     }
     Ok(raw)
@@ -715,6 +809,65 @@ fn native_create_entity(
     }
     session.entities.insert(editor_id, native);
     Ok(native)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeImportInfo {
+    editor_id: u64,
+    native_id: u64,
+    /// Root + node + mesh entities now in the native scene for this model.
+    entity_count: u32,
+}
+
+/// Instantiate an imported model in the persistent native scene: the
+/// editor object maps to the model root, with the real node/mesh
+/// hierarchy as native descendants. Errors when this build has no
+/// Assimp importer linked, so the editor can fall back to a plain
+/// native entity and say why.
+#[tauri::command]
+fn native_import_model(
+    state: tauri::State<NativeSceneState>,
+    editor_id: u64,
+    name: String,
+    project_path: String,
+    source: String,
+    parent_editor_id: Option<u64>,
+) -> Result<NativeImportInfo, String> {
+    if !native_assets_available() {
+        return Err(
+            "Native model import is unavailable: this editor build was made without Assimp"
+                .into(),
+        );
+    }
+    let mut session = state
+        .inner
+        .lock()
+        .map_err(|_| "Native scene session is unavailable".to_string())?;
+    let handle = session_handle(&session)?;
+    let root = ensure_imported_entity(
+        &mut session,
+        handle,
+        editor_id,
+        &name,
+        &project_path,
+        &source,
+    )
+    .ok_or_else(|| format!("Native model instantiation failed for {source}"))?;
+    if let Some(parent_editor) = parent_editor_id {
+        let parent_native = native_id_for(&session, parent_editor)?;
+        if unsafe { RoeScene_GetParent(handle, root) } != parent_native
+            && unsafe { RoeScene_SetParent(handle, root, parent_native) } == 0
+        {
+            return Err("Native parent assignment failed (unknown parent or cycle)".into());
+        }
+    }
+    let entity_count = 1 + collect_native_descendants(handle, root).len() as u32;
+    Ok(NativeImportInfo {
+        editor_id,
+        native_id: root,
+        entity_count,
+    })
 }
 
 /// Destroy the native entity for an editor object, including its mapped
@@ -1064,6 +1217,7 @@ fn main() {
             native_scene_close,
             native_list_entities,
             native_create_entity,
+            native_import_model,
             native_destroy_entity,
             native_set_parent,
             native_get_parent,

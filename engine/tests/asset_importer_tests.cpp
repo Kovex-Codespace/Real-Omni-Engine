@@ -1,4 +1,7 @@
 #include "roe_model_scene.h"
+#include "roe_assets_c_api.h"
+#include "roe_scene_c_api.h"
+#include <cstring>
 #include <cstdlib>
 #include <cmath>
 #include <filesystem>
@@ -67,6 +70,41 @@ int main(){
  require(!missing_ref.success && !missing_ref.error.empty(), "missing asset file rejected with an error");
  auto traversal = roe::InstantiateModelFromSource(source_scene, project.string(), "../triangle.gltf");
  require(!traversal.success, "traversal reference never instantiates");
+ // Slice 6 (spec v0.4): the assets C ABI the Tauri editor links.
+ // Instantiating through it must register root/node/mesh in the bridge
+ // scene so RoeScene_* hierarchy and transform queries resolve them.
+ require(RoeAssets_IsAvailable()==1,"assets C ABI reports the real importer");
+ RoeSceneHandle bridge=RoeScene_Create("EditorScene");
+ require(bridge!=nullptr,"bridge scene created");
+ RoeSceneEntity root=0; RoeSceneEntity ids[8]={}; char error[256]={};
+ const auto created=RoeAssets_InstantiateModelFromSource(bridge,project.string().c_str(),"Assets/triangle.gltf","Imported Triangle",&root,ids,8,error,sizeof(error));
+ require(created==3,"C ABI instantiation creates root, node and mesh entities");
+ require(root!=0&&ids[0]==root&&ids[1]!=0&&ids[2]!=0,"C ABI returns root first, then node and mesh bridge ids");
+ require(RoeScene_GetEntityCount(bridge)==3,"bridge scene holds the instantiated hierarchy");
+ require(RoeScene_GetChildCount(bridge,root)==1,"model root has the node as native child");
+ RoeSceneEntity children[4]={};
+ require(RoeScene_GetChildren(bridge,root,children,4)==1&&children[0]==ids[1],"root child is the imported node");
+ require(RoeScene_GetParent(bridge,ids[1])==root,"imported node parent is the model root");
+ require(RoeScene_GetParent(bridge,ids[2])==ids[1],"imported mesh parent is its node");
+ float px=0,py=0,pz=0,rx=0,ry=0,rz=0,sx=0,sy=0,sz=0;
+ require(RoeScene_GetTransform(bridge,ids[1],&px,&py,&pz,&rx,&ry,&rz,&sx,&sy,&sz)==1,"imported node transform readable through the bridge");
+ require(px==2.0f&&py==3.0f&&pz==4.0f,"imported node translation survives the C ABI");
+ require(std::abs(rz-90.0f)<0.01f&&std::abs(sx-2.0f)<0.01f,"imported node rotation and scale survive the C ABI");
+ // Capacity truncation still reports the total created.
+ RoeSceneEntity first_only[1]={};
+ require(RoeAssets_InstantiateModelFromSource(bridge,project.string().c_str(),"triangle.gltf","Again",nullptr,first_only,1,error,sizeof(error))==3,"C ABI reports total entities even when the id buffer truncates");
+ require(RoeScene_GetEntityCount(bridge)==6,"second instantiation adds its own hierarchy");
+ // Error cases create nothing and fill the error buffer.
+ std::memset(error,0,sizeof(error));
+ require(RoeAssets_InstantiateModelFromSource(bridge,project.string().c_str(),"../triangle.gltf","Evil",nullptr,nullptr,0,error,sizeof(error))==0,"traversal reference rejected through the C ABI");
+ require(error[0]!='\0',"traversal rejection fills the error buffer");
+ require(RoeAssets_InstantiateModelFromSource(bridge,project.string().c_str(),"Assets/missing.gltf","Missing",nullptr,nullptr,0,error,sizeof(error))==0,"missing model rejected through the C ABI");
+ require(RoeAssets_InstantiateModelFromSource(nullptr,project.string().c_str(),"Assets/triangle.gltf","NoScene",nullptr,nullptr,0,error,sizeof(error))==0,"null scene rejected through the C ABI");
+ require(RoeAssets_InstantiateModelFromSource(bridge,nullptr,"Assets/triangle.gltf","NoRoot",nullptr,nullptr,0,error,sizeof(error))==0,"null project root rejected through the C ABI");
+ require(RoeScene_GetEntityCount(bridge)==6,"failed instantiations create no entities");
+ require(RoeScene_DestroyEntity(bridge,root)==1,"destroying the model root destroys its hierarchy");
+ require(RoeScene_GetEntityCount(bridge)==3,"only the second hierarchy remains after root destroy");
+ RoeScene_Destroy(bridge);
  std::filesystem::remove_all(project, cleanup_ec);
  std::cout<<"Asset importer tests passed.\n";
 }

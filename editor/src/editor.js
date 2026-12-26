@@ -41,10 +41,20 @@ async function loadModelFromSource(source,ext){
 function nativeRotation(o){return [THREE.MathUtils.radToDeg(o.rotation.x),THREE.MathUtils.radToDeg(o.rotation.y),THREE.MathUtils.radToDeg(o.rotation.z)]}
 function syncEntityToNative(o){
  const invoke=tauriInvoke();if(!invoke||!projectPath())return;
- invoke('native_create_entity',{editorId:o.userData.id,name:o.name,parentEditorId:o.userData.parentId??null}).then(id=>{
-  o.userData.nativeId=id;if(selected===o)renderInspector();
-  return invoke('native_set_transform',{editorId:o.userData.id,position:o.position.toArray(),rotation:nativeRotation(o),scale:o.scale.toArray()});
- }).catch(error=>log('Native entity sync failed: '+String(error),'error'));
+ const finish=id=>{o.userData.nativeId=id;if(selected===o)renderInspector();return invoke('native_set_transform',{editorId:o.userData.id,position:o.position.toArray(),rotation:nativeRotation(o),scale:o.scale.toArray()})};
+ const plain=()=>invoke('native_create_entity',{editorId:o.userData.id,name:o.name,parentEditorId:o.userData.parentId??null}).then(finish);
+ // Imported models instantiate their real node/mesh hierarchy in the
+ // native scene when the Assimp bridge is linked; without it the shell
+ // reports why and the plain native entity remains the fallback.
+ const source=o.userData.asset?.sourcePath;
+ if(source){
+  invoke('native_import_model',{editorId:o.userData.id,name:o.name,projectPath:projectPath(),source,parentEditorId:o.userData.parentId??null})
+   .then(info=>{log('Native model hierarchy synchronized: '+info.entityCount+' entities.','ok');return finish(info.nativeId)})
+   .catch(error=>{log('Native model import unavailable, using plain entity: '+String(error),'warn');return plain()})
+   .catch(error=>log('Native entity sync failed: '+String(error),'error'));
+  return;
+ }
+ plain().catch(error=>log('Native entity sync failed: '+String(error),'error'));
 }
 function pushTransform(o){
  const invoke=tauriInvoke();if(!invoke||!projectPath()||o.userData.nativeId==null)return;

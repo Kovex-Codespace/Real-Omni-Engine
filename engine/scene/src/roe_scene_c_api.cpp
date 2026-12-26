@@ -1,13 +1,12 @@
 #include "roe_scene_c_api.h"
 #include "roe_scene.h"
-#include <cmath>
-#include <vector>
+#include "roe_scene_bridge_internal.h"
 namespace {
-struct BridgeScene { roe::Scene scene; std::vector<roe::Entity> entities; explicit BridgeScene(const char* n):scene(n){} };
-BridgeScene* get(RoeSceneHandle h){return static_cast<BridgeScene*>(h);}
-roe::Entity entity(BridgeScene* s,RoeSceneEntity id){if(!s||id==0||id>s->entities.size())return {};auto e=s->entities[static_cast<size_t>(id-1)];return e.IsValid()?e:roe::Entity{};}
-RoeSceneEntity id_for(BridgeScene* s,roe::Entity e){if(!s||!e)return 0;for(size_t i=0;i<s->entities.size();++i){auto c=s->entities[i];if(c.IsValid()&&c.Id()==e.Id())return static_cast<RoeSceneEntity>(i+1);}return 0;}
-bool finite(float v){return std::isfinite(v);}
+using roe::bridge::BridgeScene;
+using roe::bridge::entity;
+using roe::bridge::finite;
+using roe::bridge::get;
+using roe::bridge::id_for;
 }
 extern "C" {
 RoeSceneHandle RoeScene_Create(const char* name){try{return new BridgeScene(name);}catch(...){return nullptr;}}
