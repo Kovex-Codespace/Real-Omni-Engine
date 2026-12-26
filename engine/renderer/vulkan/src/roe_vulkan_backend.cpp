@@ -834,7 +834,8 @@ PresentResult VulkanBackend::PresentMeshes(const MeshDraw* draws, std::uint32_t 
                                            const float* view_projection,
                                            float clear_r, float clear_g,
                                            float clear_b) noexcept {
-    if (!HasPresentation() || !draws || draw_count == 0 || !view_projection ||
+    // Zero draws is a valid empty scene: present the clear color only.
+    if (!HasPresentation() || (draw_count > 0 && !draws) || !view_projection ||
         !valid_color(clear_r) || !valid_color(clear_g) || !valid_color(clear_b))
         return PresentResult::Failed;
     auto& s = *impl_;

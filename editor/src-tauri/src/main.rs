@@ -1199,6 +1199,113 @@ fn read_asset_file(project_path: String, relative_path: String) -> Result<String
     Ok(base64_encode(&bytes))
 }
 
+/// Locate the native viewport executable: explicit ROE_NATIVE_VIEWPORT
+/// override first, then build outputs near the editor binary / working
+/// directory, then PATH. Returns every candidate tried on failure so the
+/// editor can show a clear, actionable error (never a silent fallback).
+fn find_native_viewport() -> Result<PathBuf, String> {
+    let exe_name = if cfg!(windows) {
+        "roe_native_viewport.exe"
+    } else {
+        "roe_native_viewport"
+    };
+    let mut tried: Vec<PathBuf> = Vec::new();
+    let mut check = |candidate: PathBuf| -> Option<PathBuf> {
+        if candidate.is_file() {
+            Some(candidate)
+        } else {
+            tried.push(candidate);
+            None
+        }
+    };
+    if let Some(override_path) = std::env::var_os("ROE_NATIVE_VIEWPORT") {
+        if let Some(found) = check(PathBuf::from(override_path)) {
+            return Ok(found);
+        }
+    }
+    let mut bases: Vec<PathBuf> = Vec::new();
+    if let Ok(current) = std::env::current_exe() {
+        let mut dir = current.parent().map(|p| p.to_path_buf());
+        for _ in 0..6 {
+            match dir {
+                Some(d) => {
+                    bases.push(d.clone());
+                    dir = d.parent().map(|p| p.to_path_buf());
+                }
+                None => break,
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        bases.push(cwd);
+    }
+    for base in &bases {
+        for relative in [
+            exe_name.to_string(),
+            format!("build/{exe_name}"),
+            format!("build/Release/{exe_name}"),
+            format!("build/Debug/{exe_name}"),
+        ] {
+            if let Some(found) = check(base.join(relative)) {
+                return Ok(found);
+            }
+        }
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            if let Some(found) = check(dir.join(exe_name)) {
+                return Ok(found);
+            }
+        }
+    }
+    Err(format!(
+        "Native viewport executable not found. Build it first (cmake -S . -B build \
+         -DROE_ENABLE_VULKAN=ON, then cmake --build build --target roe_native_viewport) \
+         or set ROE_NATIVE_VIEWPORT to its path. Tried: {}",
+        tried
+            .iter()
+            .take(8)
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+
+/// Launch the native viewport window showing the editor's current scene.
+/// The current document (including unsaved edits) is written to a temp
+/// scene file and handed to roe_native_viewport with the project root, so
+/// imported models resolve under Assets/. The Three.js pane stays a
+/// preview; this is the real native rendering path.
+#[tauri::command]
+fn launch_native_viewport(project_path: String, scene_json: String) -> Result<String, String> {
+    let parsed: serde_json::Value = serde_json::from_str(&scene_json)
+        .map_err(|error| format!("Invalid scene JSON: {error}"))?;
+    if parsed.get("format").and_then(|v| v.as_str()) != Some("roe-scene-preview") {
+        return Err("Unsupported scene document".into());
+    }
+    let _ = scene_file(&project_path)?; // validate the project folder
+    let executable = find_native_viewport()?;
+    let scene_file_path = std::env::temp_dir().join(format!(
+        "roe-native-viewport-{}.scene.json",
+        std::process::id()
+    ));
+    fs::write(&scene_file_path, &scene_json)
+        .map_err(|error| format!("Could not write temporary scene file: {error}"))?;
+    std::process::Command::new(&executable)
+        .arg("--scene")
+        .arg(&scene_file_path)
+        .arg("--project")
+        .arg(&project_path)
+        .spawn()
+        .map_err(|error| {
+            format!(
+                "Could not launch native viewport {}: {error}",
+                executable.display()
+            )
+        })?;
+    Ok(executable.display().to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(NativeSceneState::default())
@@ -1223,7 +1330,8 @@ fn main() {
             native_get_parent,
             native_get_children,
             native_set_transform,
-            native_get_transform
+            native_get_transform,
+            launch_native_viewport
         ])
         .run(tauri::generate_context!())
         .expect("error while running Real Omni Engine");

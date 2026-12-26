@@ -1,10 +1,17 @@
 // Real Omni Engine native viewport: a real GLFW window presented by the
 // engine's Vulkan swapchain path. This is the presentation surface the
-// editor viewport will embed/launch; it is not an image preview and does
-// not use Three.js. Run with --frames N to exit after N presented frames
-// (smoke check on a real display).
+// editor launches; it is not an image preview and does not use Three.js.
+// With --scene <file> [--project <dir>] it renders the editor's current
+// scene document (primitives at their transforms/hierarchy, imported
+// models through the asset bridge when linked); without it, a demo cube.
+// Run with --frames N to exit after N presented frames (smoke check).
 #include "roe_camera.h"
+#include "roe_scene_document.h"
 #include "roe_vulkan_backend.h"
+#ifdef ROE_VIEWPORT_HAS_ASSETS
+#include "roe_model_scene.h"
+#include "roe_vulkan_asset_bridge.h"
+#endif
 
 #include <vulkan/vulkan.h>
 #define GLFW_INCLUDE_NONE
@@ -15,6 +22,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <vector>
 
 namespace {
 
@@ -72,20 +81,196 @@ std::array<float, 16> RotationY(float angle) {
     return {c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1};
 }
 
+
+roe::MeshHandle CreateSphere(roe::VulkanBackend& backend) {
+    constexpr int kRings = 12, kSegments = 20;
+    std::vector<roe::MeshVertex> vertices;
+    std::vector<std::uint32_t> indices;
+    for (int ring = 0; ring <= kRings; ++ring) {
+        const float phi = 3.14159265f * static_cast<float>(ring) / kRings;
+        for (int seg = 0; seg <= kSegments; ++seg) {
+            const float theta = 2.0f * 3.14159265f * static_cast<float>(seg) / kSegments;
+            roe::MeshVertex v{};
+            v.x = std::sin(phi) * std::cos(theta);
+            v.y = std::cos(phi);
+            v.z = std::sin(phi) * std::sin(theta);
+            v.r = 0.47f; v.g = 0.66f; v.b = 0.91f;
+            vertices.push_back(v);
+        }
+    }
+    for (int ring = 0; ring < kRings; ++ring)
+        for (int seg = 0; seg < kSegments; ++seg) {
+            const auto a = static_cast<std::uint32_t>(ring * (kSegments + 1) + seg);
+            const auto b = a + kSegments + 1;
+            indices.insert(indices.end(), {a, b, a + 1, a + 1, b, b + 1});
+        }
+    return backend.CreateMesh(vertices.data(), static_cast<std::uint32_t>(vertices.size()),
+                              indices.data(), static_cast<std::uint32_t>(indices.size()));
+}
+
+roe::MeshHandle CreatePlane(roe::VulkanBackend& backend) {
+    const roe::MeshVertex vertices[4] = {
+        {-0.5f, -0.5f, 0, 0.40f, 0.48f, 0.58f}, {0.5f, -0.5f, 0, 0.40f, 0.48f, 0.58f},
+        {0.5f, 0.5f, 0, 0.46f, 0.55f, 0.65f}, {-0.5f, 0.5f, 0, 0.46f, 0.55f, 0.65f},
+    };
+    const std::uint32_t indices[6] = {0, 1, 2, 0, 2, 3};
+    return backend.CreateMesh(vertices, 4, indices, 6);
+}
+
+std::array<float, 16> ToArray(const roe::Mat4& m) {
+    std::array<float, 16> out{};
+    for (int i = 0; i < 16; ++i) out[static_cast<std::size_t>(i)] = m.values[i];
+    return out;
+}
+
+roe::Mat4 ScaleMatrix(float x, float y, float z) {
+    roe::Mat4 m = roe::Mat4::Identity();
+    m.values[0] = x; m.values[5] = y; m.values[10] = z;
+    return m;
+}
+
+std::string ParentDir(const std::string& path) {
+    const auto slash = path.find_last_of("/\\");
+    return slash == std::string::npos ? std::string{} : path.substr(0, slash);
+}
+std::string BaseName(const std::string& path) {
+    const auto slash = path.find_last_of("/\\");
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+#ifdef ROE_VIEWPORT_HAS_ASSETS
+roe::Mat4 NodeWorldMatrix(const roe::ModelAsset& asset, std::int32_t index, int depth) {
+    if (index < 0 || depth > 64 ||
+        index >= static_cast<std::int32_t>(asset.nodes.size()))
+        return roe::Mat4::Identity();
+    const roe::ModelNode& node = asset.nodes[static_cast<std::size_t>(index)];
+    if (node.parent < 0) return node.local_transform;
+    return NodeWorldMatrix(asset, node.parent, depth + 1) * node.local_transform;
+}
+#endif
+
+// Builds the draw list for an editor scene document. Imported models render
+// their real meshes when the asset bridge is linked; otherwise (or when the
+// file cannot be imported) a placeholder cube marks the object and the
+// reason is printed -- never a silent substitution.
+std::vector<roe::MeshDraw> BuildSceneDraws(roe::VulkanBackend& backend,
+                                           const roe::SceneDocument& document,
+                                           const std::vector<roe::Entity>& entities,
+                                           const std::string& project_root,
+                                           roe::MeshHandle cube, roe::MeshHandle sphere,
+                                           roe::MeshHandle plane) {
+    std::vector<roe::MeshDraw> draws;
+#ifndef ROE_VIEWPORT_HAS_ASSETS
+    (void)backend;
+    (void)project_root;
+#endif
+    for (std::size_t i = 0; i < document.objects.size(); ++i) {
+        const roe::SceneDocumentObject& object = document.objects[i];
+        const roe::Mat4 world = entities[i].WorldMatrix();
+        if (object.primitive_type == "cube" || object.primitive_type == "sphere" ||
+            object.primitive_type == "plane") {
+            roe::MeshDraw draw;
+            draw.mesh = object.primitive_type == "cube" ? cube
+                        : object.primitive_type == "sphere" ? sphere : plane;
+            const float size = object.primitive_type == "cube" ? 1.5f
+                               : object.primitive_type == "sphere" ? 0.8f : 8.0f;
+            draw.model = ToArray(world * ScaleMatrix(size, size, size));
+            draws.push_back(draw);
+            continue;
+        }
+        if (object.source.empty()) continue; // empty object: nothing to draw
+        bool drew_model = false;
+#ifdef ROE_VIEWPORT_HAS_ASSETS
+        std::string resolved;
+        if (roe::ResolveModelSourcePath(project_root, object.source, resolved)) {
+            roe::ModelAsset asset;
+            const roe::ImportResult imported = roe::ImportModel(resolved, asset);
+            if (imported.success && asset.IsValid()) {
+                std::vector<roe::MeshHandle> meshes;
+                for (std::uint32_t m = 0; m < asset.meshes.size(); ++m)
+                    meshes.push_back(roe::UploadImportedMesh(backend, asset, m));
+                for (std::size_t n = 0; n < asset.nodes.size(); ++n) {
+                    const roe::Mat4 node_world =
+                        world * NodeWorldMatrix(asset, static_cast<std::int32_t>(n), 0);
+                    for (const std::uint32_t mesh_index : asset.nodes[n].mesh_indices) {
+                        if (mesh_index >= meshes.size() || !meshes[mesh_index].IsValid())
+                            continue;
+                        roe::MeshDraw draw;
+                        draw.mesh = meshes[mesh_index];
+                        draw.model = ToArray(node_world);
+                        draws.push_back(draw);
+                        drew_model = true;
+                    }
+                }
+            } else {
+                std::fprintf(stderr, "native viewport: import failed for %s: %s\n",
+                             object.source.c_str(), imported.error.c_str());
+            }
+        } else {
+            std::fprintf(stderr, "native viewport: cannot resolve %s under %s\n",
+                         object.source.c_str(), project_root.c_str());
+        }
+#else
+        std::fprintf(stderr,
+                     "native viewport: asset bridge not linked, placeholder for %s\n",
+                     object.source.c_str());
+#endif
+        if (!drew_model) {
+            roe::MeshDraw draw;
+            draw.mesh = cube;
+            draw.model = ToArray(world);
+            draws.push_back(draw);
+        }
+    }
+    return draws;
+}
 } // namespace
 
 int main(int argc, char** argv) {
     long frame_limit = 0; // 0 = run until the window closes
+    std::string scene_path, project_root;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
             frame_limit = std::strtol(argv[++i], nullptr, 10);
+        } else if (std::strcmp(argv[i], "--scene") == 0 && i + 1 < argc) {
+            scene_path = argv[++i];
+        } else if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) {
+            project_root = argv[++i];
         } else if (std::strcmp(argv[i], "--help") == 0) {
-            std::printf("usage: roe_native_viewport [--frames N]\n");
+            std::printf("usage: roe_native_viewport [--frames N] "
+                        "[--scene <scene.json> [--project <dir>]]\n");
             return 0;
         } else {
             std::fprintf(stderr, "unknown argument: %s\n", argv[i]);
             return 2;
         }
+    }
+    // Load the editor scene before opening the window, so a bad document
+    // fails fast with a clear message instead of an empty window.
+    roe::SceneDocument document;
+    roe::Scene native_scene("NativeViewportScene");
+    std::vector<roe::Entity> scene_entities;
+    const bool scene_mode = !scene_path.empty();
+    if (scene_mode) {
+        const roe::SceneDocumentResult loaded = roe::LoadSceneDocumentFile(scene_path);
+        if (!loaded.success) {
+            std::fprintf(stderr, "native viewport: %s\n", loaded.error.c_str());
+            return 1;
+        }
+        document = loaded.document;
+        std::string error;
+        scene_entities = roe::InstantiateSceneDocument(native_scene, document, error);
+        if (!document.objects.empty() && scene_entities.empty()) {
+            std::fprintf(stderr, "native viewport: %s\n", error.c_str());
+            return 1;
+        }
+        if (project_root.empty()) {
+            // <project>/Scenes/MainScene.roe.scene.json -> <project>
+            const std::string dir = ParentDir(scene_path);
+            project_root = BaseName(dir) == "Scenes" ? ParentDir(dir) : dir;
+        }
+        std::printf("native viewport: scene %s, %zu object(s), project %s\n",
+                    scene_path.c_str(), document.objects.size(), project_root.c_str());
     }
 
     if (!glfwInit()) {
@@ -137,7 +322,9 @@ int main(int argc, char** argv) {
 
     const auto cube = CreateCube(backend);
     const auto ground = CreateGround(backend);
-    if (!cube.IsValid() || !ground.IsValid()) {
+    const auto sphere = CreateSphere(backend);
+    const auto plane = CreatePlane(backend);
+    if (!cube.IsValid() || !ground.IsValid() || !sphere.IsValid() || !plane.IsValid()) {
         std::fprintf(stderr, "failed to upload viewport meshes\n");
         glfwDestroyWindow(window); glfwTerminate();
         return 1;
@@ -146,6 +333,35 @@ int main(int argc, char** argv) {
     roe::Camera camera;
     camera.position = {0.0f, 1.6f, 4.2f};
     camera.target = {0.0f, 0.0f, 0.0f};
+    std::vector<roe::MeshDraw> scene_draws;
+    if (scene_mode) {
+        scene_draws = BuildSceneDraws(backend, document, scene_entities, project_root,
+                                      cube, sphere, plane);
+        if (document.has_camera) {
+            camera.position = document.camera_position;
+            camera.target = document.camera_target;
+        } else if (!scene_entities.empty()) {
+            roe::Vec3 center{};
+            float radius = 1.0f;
+            for (const roe::Entity& entity : scene_entities) {
+                const roe::Vec3 p = entity.WorldPosition();
+                center.x += p.x; center.y += p.y; center.z += p.z;
+            }
+            const float inv = 1.0f / static_cast<float>(scene_entities.size());
+            center.x *= inv; center.y *= inv; center.z *= inv;
+            for (const roe::Entity& entity : scene_entities) {
+                const roe::Vec3 p = entity.WorldPosition();
+                const float d = std::sqrt((p.x - center.x) * (p.x - center.x) +
+                                          (p.y - center.y) * (p.y - center.y) +
+                                          (p.z - center.z) * (p.z - center.z));
+                if (d + 1.0f > radius) radius = d + 1.0f;
+            }
+            camera.target = center;
+            camera.position = {center.x + radius * 1.4f, center.y + radius,
+                               center.z + radius * 1.8f};
+        }
+        std::printf("native viewport: %zu draw(s)\n", scene_draws.size());
+    }
     long presented = 0;
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
@@ -165,11 +381,14 @@ int main(int argc, char** argv) {
                                      projection))
             break;
         const roe::Mat4 view_projection = projection * view;
-        roe::MeshDraw draws[2]{};
-        draws[0].mesh = ground;
-        draws[1].mesh = cube;
-        draws[1].model = RotationY(static_cast<float>(glfwGetTime()) * 0.6f);
-        const auto result = backend.PresentMeshes(draws, 2, view_projection.values,
+        roe::MeshDraw demo_draws[2]{};
+        demo_draws[0].mesh = ground;
+        demo_draws[1].mesh = cube;
+        demo_draws[1].model = RotationY(static_cast<float>(glfwGetTime()) * 0.6f);
+        const roe::MeshDraw* draws = scene_mode ? scene_draws.data() : demo_draws;
+        const auto draw_count = static_cast<std::uint32_t>(
+            scene_mode ? scene_draws.size() : 2);
+        const auto result = backend.PresentMeshes(draws, draw_count, view_projection.values,
                                                   0.05f, 0.06f, 0.08f);
         if (result == roe::PresentResult::Failed) {
             std::fprintf(stderr, "presentation failed\n");
