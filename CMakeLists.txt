@@ -126,7 +126,25 @@ if(TARGET roe_vulkan AND ROE_ENABLE_NATIVE_VIEWPORT)
  endif()
 endif()
 
-set(ROE_WARNING_TARGETS roe_core roe_scene roe_renderer)
+
+# CLI entry point: GUI editor is main, but the same engine core and scene
+# format are reachable from a terminal (roe new/check/import/run). The CLI
+# itself needs no Vulkan/GLFW; `roe run` launches roe_native_viewport.
+add_library(roe_cli_core STATIC apps/roe_cli/roe_cli.cpp)
+add_library(ROE::Cli ALIAS roe_cli_core)
+target_include_directories(roe_cli_core PUBLIC apps/roe_cli)
+target_link_libraries(roe_cli_core PUBLIC ROE::Scene)
+target_compile_definitions(roe_cli_core PRIVATE ROE_CLI_VERSION="${PROJECT_VERSION}-dev")
+target_compile_features(roe_cli_core PUBLIC cxx_std_20)
+if(TARGET roe_assets)
+ target_link_libraries(roe_cli_core PUBLIC ROE::Assets)
+ target_compile_definitions(roe_cli_core PRIVATE ROE_CLI_HAS_ASSETS)
+endif()
+add_executable(roe apps/roe_cli/main.cpp)
+target_link_libraries(roe PRIVATE ROE::Cli)
+target_compile_features(roe PRIVATE cxx_std_20)
+
+set(ROE_WARNING_TARGETS roe_core roe_scene roe_renderer roe_cli_core roe)
 if(TARGET roe_assets)
  list(APPEND ROE_WARNING_TARGETS roe_assets)
 endif()
@@ -172,6 +190,14 @@ if(BUILD_TESTING)
  target_link_libraries(roe_scene_document_tests PRIVATE ROE::Scene)
  target_compile_features(roe_scene_document_tests PRIVATE cxx_std_20)
  add_test(NAME roe_scene_document_tests COMMAND roe_scene_document_tests)
+
+ add_executable(roe_cli_tests engine/tests/cli_tests.cpp)
+ target_link_libraries(roe_cli_tests PRIVATE ROE::Cli)
+ target_compile_features(roe_cli_tests PRIVATE cxx_std_20)
+ if(TARGET roe_assets)
+  target_compile_definitions(roe_cli_tests PRIVATE ROE_CLI_HAS_ASSETS)
+ endif()
+ add_test(NAME roe_cli_tests COMMAND roe_cli_tests)
 
  add_executable(roe_swapchain_selection_tests engine/tests/swapchain_selection_tests.cpp)
  target_include_directories(roe_swapchain_selection_tests PRIVATE engine/renderer/vulkan/include)
