@@ -26,3 +26,35 @@ export function normalizeMaterial(value) {
 export function materialForDocument(material) {
   return normalizeMaterial(material);
 }
+
+// --- Material editing helpers (inspector UI) ---
+
+export function rgbaToHex(rgba) {
+  const channel = (v) =>
+    Math.round(Math.min(1, Math.max(0, Number(v) || 0)) * 255)
+      .toString(16)
+      .padStart(2, '0');
+  const c = Array.isArray(rgba) ? rgba : [1, 1, 1, 1];
+  return `#${channel(c[0])}${channel(c[1])}${channel(c[2])}`;
+}
+
+export function hexToRgba(hex, alpha = 1) {
+  const match = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+  if (!match) return null;
+  const value = parseInt(match[1], 16);
+  const a = Number.isFinite(alpha) ? Math.min(1, Math.max(0, alpha)) : 1;
+  return [((value >> 16) & 255) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255, a];
+}
+
+export function materialWithColor(material, rgba) {
+  const base = normalizeMaterial(material) || { baseColor: [1, 1, 1, 1], baseColorTexture: null };
+  return normalizeMaterial({ baseColor: rgba, baseColorTexture: base.baseColorTexture });
+}
+
+export function materialWithTexture(material, textureReference) {
+  const base = normalizeMaterial(material) || { baseColor: [1, 1, 1, 1], baseColorTexture: null };
+  return normalizeMaterial({
+    baseColor: base.baseColor,
+    baseColorTexture: textureReference || null,
+  });
+}

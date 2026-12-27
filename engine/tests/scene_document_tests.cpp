@@ -214,7 +214,7 @@ int main() {
     require(roe::ResolveTextureAssetPath(temp_dir.string(), outside_file.string()).status ==
                 roe::TextureRefStatus::OutsideProject,
             "absolute path rejected as OutsideProject");
-    require(roe::ResolveTextureAssetPath(temp_dir.string(), "Assets/bad.png").status ==
+    require(roe::ResolveTextureAssetPath(temp_dir.string(), "Assets/bad.tga").status ==
                 roe::TextureRefStatus::UnsupportedFormat,
             "unsupported texture format rejected");
 #ifndef _WIN32

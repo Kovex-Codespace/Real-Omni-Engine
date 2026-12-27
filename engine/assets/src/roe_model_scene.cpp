@@ -105,6 +105,55 @@ bool ResolveModelSourcePath(const std::string& project_root, const std::string& 
     return true;
 }
 
+
+bool ResolveModelTextureReference(const std::string& model_source,
+                                  const std::string& texture_path,
+                                  std::string& out_reference) {
+    out_reference.clear();
+    if (texture_path.empty() || texture_path.front() == '*' ||
+        texture_path.find("://") != std::string::npos ||
+        texture_path.rfind("data:", 0) == 0)
+        return false;
+    if (!IsSupportedTextureExtension(texture_path)) return false;
+    std::string portable_error;
+    if (!IsPortableTextureReference(texture_path, portable_error)) {
+        // ".." segments are handled below by containment, but absolute paths
+        // and drive prefixes are never acceptable.
+        if (texture_path.front() == '/' || texture_path.front() == '\\' ||
+            (texture_path.size() >= 2 && texture_path[1] == ':' &&
+             std::isalpha(static_cast<unsigned char>(texture_path[0]))))
+            return false;
+    }
+    // Start from the model file's folder inside Assets/.
+    std::vector<std::string> resolved;
+    const auto model_parts = split_path_components(model_source);
+    if (model_parts.size() >= 2 && model_parts[0] == "Assets") {
+        resolved.assign(model_parts.begin(), model_parts.end() - 1);
+    } else {
+        resolved.push_back("Assets");
+        if (model_parts.size() >= 2)
+            resolved.insert(resolved.end(), model_parts.begin(), model_parts.end() - 1);
+    }
+    for (const auto& part : split_path_components(texture_path)) {
+        if (part == ".") continue;
+        if (part == "..") {
+            if (resolved.size() <= 1) return false; // would leave Assets/
+            resolved.pop_back();
+            continue;
+        }
+        resolved.push_back(part);
+    }
+    if (resolved.size() < 2 || resolved[0] != "Assets") return false;
+    std::string reference;
+    for (std::size_t i = 0; i < resolved.size(); ++i) {
+        if (i) reference += '/';
+        reference += resolved[i];
+    }
+    if (!IsPortableTextureReference(reference, portable_error)) return false;
+    out_reference = reference;
+    return true;
+}
+
 ModelSourceResult InstantiateModelFromSource(Scene& scene, const std::string& project_root, const std::string& source, const char* name) {
     ModelSourceResult result;
     std::string resolved;
@@ -126,6 +175,19 @@ ModelSourceResult InstantiateModelFromSource(Scene& scene, const std::string& pr
         return result;
     }
     result.instance = std::move(instantiated.instance);
+    for (auto& mesh_entity : result.instance.mesh_entities) {
+        const auto* component = mesh_entity.GetComponent<ImportedMeshComponent>();
+        auto* material = mesh_entity.GetComponent<Material>();
+        if (!component || !material) continue;
+        const auto& model_material =
+            shared->materials[shared->meshes[component->mesh_index].material_index];
+        std::string reference;
+        if (model_material.embedded_texture_index < 0 &&
+            ResolveModelTextureReference(source, model_material.base_color_texture,
+                                         reference)) {
+            material->base_color_texture = reference;
+        }
+    }
     result.success = result.instance.IsValid();
     if (!result.success) result.error = "Instantiated model is invalid.";
     return result;
@@ -161,6 +223,15 @@ ModelInstantiateResult InstantiateModel(Scene& scene,std::shared_ptr<const Model
     auto mesh=scene.CreateEntity(asset->meshes[mesh_index].name.empty()?"Mesh":asset->meshes[mesh_index].name.c_str());
     if(!mesh.SetParent(result.instance.nodes[i]))throw std::runtime_error("Failed to attach imported mesh.");
     mesh.AddComponent<ImportedMeshComponent>(ImportedMeshComponent{asset,mesh_index});
+    // The model's own material rides on the mesh entity: base color always,
+    // external texture reference filled in by InstantiateModelFromSource
+    // (embedded textures stay in the asset for the renderer to decode).
+    const auto& model_material=asset->materials[asset->meshes[mesh_index].material_index];
+    Material material;
+    for(int c=0;c<4;++c)
+     material.base_color[static_cast<std::size_t>(c)]=
+      std::clamp(model_material.base_color[c],0.0f,1.0f);
+    mesh.AddComponent<Material>(material);
     result.instance.mesh_entities.push_back(mesh);
    }
   }

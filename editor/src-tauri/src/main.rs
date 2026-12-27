@@ -86,6 +86,15 @@ unsafe extern "C" {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct AssetInfo {
+    name: String,
+    format: String,
+    size: u64,
+    source_path: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ProjectInfo {
     name: String,
     template: String,
@@ -1255,13 +1264,18 @@ fn safe_asset_name(file_name: &str) -> Result<String, String> {
         return Err("Asset file name must be a simple file name".into());
     }
     let Some((stem, ext)) = clean.rsplit_once('.') else {
-        return Err("Asset file needs a GLB, glTF or FBX extension".into());
+        return Err("Asset file needs a model (GLB, glTF, FBX) or texture (PNG, BMP, PPM, JPG) extension".into());
     };
     if stem.is_empty() || stem == ".." {
         return Err("Asset file name is not valid".into());
     }
-    if !matches!(ext.to_lowercase().as_str(), "glb" | "gltf" | "fbx") {
-        return Err("Unsupported model format (expected GLB, glTF or FBX)".into());
+    if !matches!(
+        ext.to_lowercase().as_str(),
+        "glb" | "gltf" | "fbx" | "png" | "bmp" | "ppm" | "jpg" | "jpeg"
+    ) {
+        return Err(
+            "Unsupported asset format (expected GLB, glTF, FBX, PNG, BMP, PPM or JPG)".into(),
+        );
     }
     Ok(clean.to_string())
 }
@@ -1357,6 +1371,69 @@ fn read_asset_file(project_path: String, relative_path: String) -> Result<String
     let path = resolve_asset_path(&project_path, &relative_path)?;
     let bytes = fs::read(&path).map_err(|error| format!("Could not read asset file: {error}"))?;
     Ok(base64_encode(&bytes))
+}
+
+/// List the project Assets/ folder for the asset browser (spec v0.5).
+/// Only regular files directly under Assets/ are listed, with portable
+/// "Assets/<name>" references. A missing Assets/ folder is an empty list,
+/// never demo content. Symlinks are skipped so the listing cannot point
+/// outside the project.
+#[tauri::command]
+fn list_project_assets(project_path: String) -> Result<Vec<AssetInfo>, String> {
+    let root = PathBuf::from(&project_path);
+    if !manifest_path(&root).is_file() {
+        return Err("This folder does not contain project.roe.json".into());
+    }
+    let assets_dir = root.join("Assets");
+    let mut assets = Vec::new();
+    let entries = match fs::read_dir(&assets_dir) {
+        Ok(entries) => entries,
+        Err(_) => return Ok(assets),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("Could not list project assets: {error}"))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("Could not inspect project asset: {error}"))?;
+        if !file_type.is_file() {
+            continue; // directories and symlinks are not listed
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if safe_asset_name(&name).is_err() {
+            continue;
+        }
+        let size = entry
+            .metadata()
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        let format = name
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_uppercase())
+            .unwrap_or_default();
+        assets.push(AssetInfo {
+            source_path: format!("Assets/{name}"),
+            name,
+            format,
+            size,
+        });
+    }
+    assets.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(assets)
+}
+
+/// Push one editor object's material edit into the live native scene
+/// (inspector material editing, spec v0.5). A null material clears it.
+#[tauri::command]
+fn native_set_material(
+    state: tauri::State<NativeSceneState>,
+    editor_id: u64,
+    material: Option<serde_json::Value>,
+) -> Result<(), String> {
+    let session = state.inner.lock().map_err(|_| "Native scene state is poisoned")?;
+    let handle = session_handle(&session)?;
+    let native = native_id_for(&session, editor_id)?;
+    let item = serde_json::json!({ "name": "Entity", "material": material });
+    sync_material(handle, native, &item)
 }
 
 /// Locate the native viewport executable: explicit ROE_NATIVE_VIEWPORT
@@ -1478,6 +1555,8 @@ fn main() {
             load_scene,
             save_asset_file,
             read_asset_file,
+            list_project_assets,
+            native_set_material,
             choose_directory,
             choose_project,
             native_scene_open,

@@ -23,11 +23,13 @@ struct ImageData {
     }
 };
 
-// Lightweight zero-dependency image loader.
+// Lightweight zero-dependency image loader (own decoders, no bundled
+// third-party code, identical on Windows/Mac/Linux).
 // Currently supports:
+//   - PNG (color types 0/2/3/4/6, bit depths 1/2/4/8/16, Adam7 interlace)
 //   - PPM (P6 binary RGB, maxval 255)
 //   - BMP (uncompressed BI_RGB, 24-bit BGR and 32-bit BGRA, top-down or bottom-up)
-// Compressed formats (PNG, JPEG, WebP, RLE BMP) are intentionally not bundled here.
+// JPEG/WebP are not supported yet.
 bool DecodeImageBytes(const std::uint8_t* data, std::size_t size, ImageData& out,
                       std::string& error);
 bool LoadImageFile(const std::string& path, ImageData& out, std::string& error);

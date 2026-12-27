@@ -189,6 +189,44 @@ roe::TextureHandle LoadMaterialTexture(
 }
 
 #ifdef ROE_VIEWPORT_HAS_ASSETS
+// Texture embedded in the model file itself (glTF/GLB image, FBX media).
+roe::TextureHandle LoadEmbeddedTexture(
+    roe::VulkanBackend& backend, const roe::ModelAsset& asset,
+    std::int32_t texture_index, const std::string& cache_key,
+    std::unordered_map<std::string, roe::TextureHandle>& cache) {
+    if (texture_index < 0 ||
+        texture_index >= static_cast<std::int32_t>(asset.textures.size()))
+        return {};
+    const auto existing = cache.find(cache_key);
+    if (existing != cache.end()) return existing->second;
+    const roe::ModelTexture& texture =
+        asset.textures[static_cast<std::size_t>(texture_index)];
+    roe::TextureHandle handle{};
+    if (texture.IsRawRgba()) {
+        handle = backend.CreateTexture(texture.bytes.data(), texture.width,
+                                       texture.height);
+    } else {
+        roe::ImageData image;
+        std::string error;
+        if (!roe::DecodeImageBytes(texture.bytes.data(), texture.bytes.size(),
+                                   image, error)) {
+            std::fprintf(stderr,
+                         "native viewport: embedded texture decode failed (%s): %s\n",
+                         texture.format_hint.c_str(), error.c_str());
+            return {};
+        }
+        handle = backend.CreateTexture(image.pixels.data(), image.width, image.height);
+    }
+    if (!handle.IsValid()) {
+        std::fprintf(stderr, "native viewport: embedded texture upload failed\n");
+        return {};
+    }
+    cache.emplace(cache_key, handle);
+    return handle;
+}
+#endif
+
+#ifdef ROE_VIEWPORT_HAS_ASSETS
 roe::Mat4 NodeWorldMatrix(const roe::ModelAsset& asset, std::int32_t index, int depth) {
     if (index < 0 || depth > 64 ||
         index >= static_cast<std::int32_t>(asset.nodes.size()))
@@ -263,8 +301,43 @@ std::vector<roe::MeshDraw> BuildSceneDraws(
                         draw.mesh = meshes[mesh_index];
                         draw.model = ToArray(node_world);
                         if (material) {
+                            // Editor material override wins over the model's own.
                             draw.base_color = material->base_color;
                             draw.texture = override_texture;
+                        } else {
+                            // The model's own material: base color plus its
+                            // embedded or bundled texture.
+                            const roe::ModelMaterial& model_material =
+                                asset.materials[asset.meshes[mesh_index].material_index];
+                            draw.base_color = {model_material.base_color[0],
+                                               model_material.base_color[1],
+                                               model_material.base_color[2],
+                                               model_material.base_color[3]};
+                            if (model_material.embedded_texture_index >= 0) {
+                                draw.texture = LoadEmbeddedTexture(
+                                    backend, asset,
+                                    model_material.embedded_texture_index,
+                                    object.source + "#embedded" +
+                                        std::to_string(
+                                            model_material.embedded_texture_index),
+                                    texture_cache);
+                            } else {
+                                std::string reference;
+                                if (roe::ResolveModelTextureReference(
+                                        object.source,
+                                        model_material.base_color_texture, reference)) {
+                                    draw.texture = LoadMaterialTexture(
+                                        backend, project_root, reference, object.name,
+                                        texture_cache);
+                                } else if (!model_material.base_color_texture.empty()) {
+                                    std::fprintf(
+                                        stderr,
+                                        "native viewport: model texture reference "
+                                        "rejected on '%s': %s\n",
+                                        object.name.c_str(),
+                                        model_material.base_color_texture.c_str());
+                                }
+                            }
                         }
                         draws.push_back(draw);
                         drew_model = true;

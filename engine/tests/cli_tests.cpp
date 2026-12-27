@@ -121,15 +121,30 @@ int main() {
                 mat_abs_res.err.find("outside the project") != std::string::npos,
             "absolute texture path fails with clear error");
 
+    const fs::path mat_tga = base / "mat-tga.json";
+    { std::ofstream(mat_tga)
+        << "{\"format\":\"roe-scene-preview\",\"version\":2,\"objects\":["
+           "{\"name\":\"Box\",\"type\":\"Mesh\",\"primitiveType\":\"cube\","
+           "\"id\":1,\"material\":{\"baseColor\":[1,1,1,1],\"baseColorTexture\":\"Assets/pic.tga\"}}]}"; }
+    const auto mat_tga_res = run({"check", mat_tga.string(), "--project", project.string()});
+    require(mat_tga_res.code == 1 &&
+                mat_tga_res.err.find("unsupported texture") != std::string::npos,
+            "unsupported texture extension fails clearly");
+
+    // check: a real PNG texture decodes and passes (v0.5).
+    const std::uint8_t checker_png[] = {
+        137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,2,0,0,0,2,8,6,0,0,0,
+        114,182,13,36,0,0,0,23,73,68,65,84,120,156,5,193,1,1,0,0,0,130,32,166,247,
+        220,64,36,67,149,14,66,212,8,121,130,89,202,98,0,0,0,0,73,69,78,68,174,66,96,130};
+    { std::ofstream png_file(project / "Assets" / "pic.png", std::ios::binary);
+      png_file.write(reinterpret_cast<const char*>(checker_png), sizeof(checker_png)); }
     const fs::path mat_png = base / "mat-png.json";
     { std::ofstream(mat_png)
         << "{\"format\":\"roe-scene-preview\",\"version\":2,\"objects\":["
            "{\"name\":\"Box\",\"type\":\"Mesh\",\"primitiveType\":\"cube\","
            "\"id\":1,\"material\":{\"baseColor\":[1,1,1,1],\"baseColorTexture\":\"Assets/pic.png\"}}]}"; }
     const auto mat_png_res = run({"check", mat_png.string(), "--project", project.string()});
-    require(mat_png_res.code == 1 &&
-                mat_png_res.err.find("unsupported texture") != std::string::npos,
-            "unsupported texture extension fails clearly");
+    require(mat_png_res.code == 0, "PNG texture passes roe check");
 
 #ifndef _WIN32
     std::error_code sym_ec;

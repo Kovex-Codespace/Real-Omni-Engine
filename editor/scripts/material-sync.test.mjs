@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeMaterial, materialForDocument } from '../src/material-sync.js';
+import {
+  normalizeMaterial,
+  materialForDocument,
+  rgbaToHex,
+  hexToRgba,
+  materialWithColor,
+  materialWithTexture,
+} from '../src/material-sync.js';
 
 test('normalizeMaterial keeps color and texture, defaults alpha', () => {
   assert.deepEqual(
@@ -32,4 +39,16 @@ test('material survives a document round-trip copy', () => {
   saved.baseColor[0] = 9; // mutating the copy must not touch the original
   assert.equal(loaded.baseColor[0], 0.2);
   assert.equal(materialForDocument(null), null);
+});
+
+test('material editing helpers convert color and set texture', () => {
+  assert.equal(rgbaToHex([1, 0, 0, 1]), '#ff0000');
+  assert.equal(rgbaToHex([0.5, 0.25, 1, 0.5]), '#8040ff');
+  assert.deepEqual(hexToRgba('#ff8000', 0.5), [1, 128 / 255, 0, 0.5]);
+  assert.equal(hexToRgba('not-a-color'), null);
+  const colored = materialWithColor(null, [1, 0, 0, 1]);
+  assert.deepEqual(colored, { baseColor: [1, 0, 0, 1], baseColorTexture: null });
+  const textured = materialWithTexture(colored, 'Assets/checker.png');
+  assert.deepEqual(textured, { baseColor: [1, 0, 0, 1], baseColorTexture: 'Assets/checker.png' });
+  assert.equal(materialWithTexture(textured, null).baseColorTexture, null);
 });

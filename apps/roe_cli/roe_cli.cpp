@@ -257,6 +257,63 @@ int CommandCheck(const std::vector<std::string>& args, std::ostream& out,
                         << resolved.string() << ")\n";
                     ok = false;
                 }
+#ifdef ROE_CLI_HAS_ASSETS
+                else {
+                    // Import the model and validate its material textures:
+                    // embedded images must decode, bundled images must stay
+                    // inside Assets/ and decode.
+                    ModelAsset asset;
+                    const auto imported = ImportModel(resolved.string(), asset);
+                    if (!imported.success) {
+                        err << "roe: model import failed: " << object.source << " ("
+                            << imported.error << ")\n";
+                        ok = false;
+                    } else {
+                        for (const auto& model_material : asset.materials) {
+                            if (model_material.embedded_texture_index >= 0) {
+                                const auto& texture = asset.textures[static_cast<std::size_t>(
+                                    model_material.embedded_texture_index)];
+                                if (!texture.IsRawRgba()) {
+                                    ImageData image;
+                                    std::string image_error;
+                                    if (!DecodeImageBytes(texture.bytes.data(),
+                                                          texture.bytes.size(), image,
+                                                          image_error)) {
+                                        err << "roe: invalid embedded texture in "
+                                            << object.source << " (" << image_error << ")\n";
+                                        ok = false;
+                                    }
+                                }
+                            } else if (!model_material.base_color_texture.empty()) {
+                                std::string reference;
+                                if (!ResolveModelTextureReference(
+                                        object.source, model_material.base_color_texture,
+                                        reference)) {
+                                    err << "roe: model texture reference outside project: "
+                                        << model_material.base_color_texture << " (in "
+                                        << object.source << ")\n";
+                                    ok = false;
+                                } else {
+                                    const auto check =
+                                        ResolveTextureAssetPath(options.project, reference);
+                                    ImageData image;
+                                    std::string image_error;
+                                    if (!check.Ok()) {
+                                        err << "roe: " << check.error << " (in "
+                                            << object.source << ")\n";
+                                        ok = false;
+                                    } else if (!LoadImageFile(check.resolved_path, image,
+                                                              image_error)) {
+                                        err << "roe: invalid texture image: " << reference
+                                            << " (" << image_error << ")\n";
+                                        ok = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+#endif
             }
         }
         if (object.has_material && object.material.HasTexture()) {
@@ -268,7 +325,7 @@ int CommandCheck(const std::vector<std::string>& args, std::ostream& out,
                 ok = false;
             } else if (!IsSupportedTextureExtension(tex)) {
                 err << "roe: unsupported texture format on '" << object.name
-                    << "' (supported: .bmp, .ppm): " << tex << "\n";
+                    << "' (supported: .png, .bmp, .ppm): " << tex << "\n";
                 ok = false;
             } else if (options.project.empty()) {
                 out << "note: texture not verified (pass --project): " << tex << "\n";
@@ -279,7 +336,7 @@ int CommandCheck(const std::vector<std::string>& args, std::ostream& out,
                     ok = false;
                 } else {
                     // Existence is not enough: decode the image so a broken
-                    // BMP/PPM fails here instead of at render time.
+                    // PNG/BMP/PPM fails here instead of at render time.
                     ImageData image;
                     std::string image_error;
                     if (!LoadImageFile(check.resolved_path, image, image_error)) {

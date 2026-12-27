@@ -54,7 +54,7 @@
         <div class="panel-heading"><span class="heading-icon">▤</span><strong>PROJECT</strong><button id="list" class="panel-menu" title="Toggle list view">☷</button><button class="panel-menu" aria-label="Project menu">···</button></div>
         <div class="project-path"><span>Assets</span><span class="path-chevron">›</span><span class="muted">All files</span></div>
         <div class="assetbar"><input id="assetsearch" placeholder="Filter assets..." aria-label="Filter assets"><button id="import2" title="Import asset">＋</button></div>
-        <div class="assets" id="assets"><div class="empty"><b>▧</b><strong>No assets yet</strong><span>Import a model to begin.</span></div></div>
+        <div class="assets" id="assets"><div class="empty"><b>▧</b><strong>No assets yet</strong><span>Import a model or texture to begin.</span></div></div>
       </section>
     </aside>
 
@@ -101,7 +101,7 @@
   </div>
 
   <footer class="statusbar"><span><i class="tiny-dot"></i> <b id="status">Ready</b></span><span>ROE C++20　·　EDITOR UX PREVIEW</span><span class="status-spacer"></span><span>VULKAN BACKEND　·　NOT CONNECTED</span><span>⌁　LOCAL WORKSPACE</span></footer>
-  <input id="files" type="file" accept=".glb,.gltf,.fbx" multiple hidden>
+  <input id="files" type="file" accept=".glb,.gltf,.fbx,.png,.bmp,.ppm,.jpg,.jpeg" multiple hidden>
   <div id="toasts" aria-live="polite"></div>
   <script type="module" src="./src/editor.js"></script>
 </body>

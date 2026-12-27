@@ -106,5 +106,60 @@ int main(){
  require(RoeScene_GetEntityCount(bridge)==3,"only the second hierarchy remains after root destroy");
  RoeScene_Destroy(bridge);
  std::filesystem::remove_all(project, cleanup_ec);
+
+ // v0.5: embedded and bundled model textures.
+ const char* kEmbeddedGltf = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"TexNode","mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":0}]}],"materials":[{"name":"Mat","pbrMetallicRoughness":{"baseColorFactor":[0.5,0.25,1,1],"baseColorTexture":{"index":0}}}],"textures":[{"source":0}],"images":[{"bufferView":3,"mimeType":"image/png","name":"checker"}],"buffers":[{"uri":"data:application/octet-stream;base64,AAAAvwAAAAAAAAAAAAAAPwAAAAAAAAAAAAAAAAAAAD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAABAAIAAACJUE5HDQoaCgAAAA1JSERSAAAAAgAAAAIIBgAAAHK2DSQAAAAYSURBVHicBcEBAQAACMMgbv/OE0TSTcIDPu0F/n/GVa4AAAAASUVORK5CYII=","byteLength":149}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36,"target":34962},{"buffer":0,"byteOffset":36,"byteLength":24,"target":34962},{"buffer":0,"byteOffset":60,"byteLength":6,"target":34963},{"buffer":0,"byteOffset":68,"byteLength":81}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-0.5,0,0],"max":[0.5,0.5,0]},{"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"},{"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}]})";
+ const char* kExternalGltf = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"TexNode","mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":0}]}],"materials":[{"name":"Mat","pbrMetallicRoughness":{"baseColorFactor":[0.5,0.25,1,1],"baseColorTexture":{"index":0}}}],"textures":[{"source":0}],"images":[{"uri":"checker.png"}],"buffers":[{"uri":"data:application/octet-stream;base64,AAAAvwAAAAAAAAAAAAAAPwAAAAAAAAAAAAAAAAAAAD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAABAAIAAACJUE5HDQoaCgAAAA1JSERSAAAAAgAAAAIIBgAAAHK2DSQAAAAYSURBVHicBcEBAQAACMMgbv/OE0TSTcIDPu0F/n/GVa4AAAAASUVORK5CYII=","byteLength":149}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36,"target":34962},{"buffer":0,"byteOffset":36,"byteLength":24,"target":34962},{"buffer":0,"byteOffset":60,"byteLength":6,"target":34963},{"buffer":0,"byteOffset":68,"byteLength":81}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-0.5,0,0],"max":[0.5,0.5,0]},{"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"},{"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}]})";
+ {
+  const auto tex_project = std::filesystem::temp_directory_path()/"roe-model-texture-test";
+  std::filesystem::remove_all(tex_project, cleanup_ec);
+  std::filesystem::create_directories(tex_project/"Assets");
+  { std::ofstream f(tex_project/"Assets"/"embedded.gltf"); f<<kEmbeddedGltf; }
+  { std::ofstream f(tex_project/"Assets"/"external.gltf"); f<<kExternalGltf; }
+  const std::uint8_t checker_png[] = {137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,2,0,0,0,2,8,6,0,0,0,114,182,13,36,0,0,0,24,73,68,65,84,120,156,5,193,1,1,0,0,8,195,32,110,255,206,19,68,210,77,194,3,62,237,5,254,127,198,85,174,0,0,0,0,73,69,78,68,174,66,96,130};
+  { std::ofstream f(tex_project/"Assets"/"checker.png", std::ios::binary);
+     f.write(reinterpret_cast<const char*>(checker_png), sizeof(checker_png)); }
+  roe::ModelAsset embedded_asset;
+  auto embedded_import = roe::ImportModel((tex_project/"Assets"/"embedded.gltf").string(), embedded_asset);
+  require(embedded_import.success, "glTF with embedded PNG imports");
+  require(embedded_import.texture_count==1 && embedded_asset.textures.size()==1,
+          "embedded texture is carried in the asset");
+  require(embedded_asset.materials[0].embedded_texture_index==0,
+          "material points at the embedded texture");
+  require(embedded_asset.textures[0].bytes.size()>8 &&
+          embedded_asset.textures[0].bytes[0]==137 &&
+          embedded_asset.textures[0].bytes[1]=='P',
+          "embedded texture bytes are the PNG image");
+  roe::Scene embedded_scene;
+  auto embedded_instance = roe::InstantiateModelFromSource(
+      embedded_scene, tex_project.string(), "Assets/embedded.gltf", "Embedded");
+  require(embedded_instance.success, "embedded-texture model instantiates");
+  auto* embedded_material =
+      embedded_instance.instance.mesh_entities[0].GetComponent<roe::Material>();
+  require(embedded_material && embedded_material->base_color[0]==0.5f &&
+          embedded_material->base_color[1]==0.25f,
+          "mesh entity carries the model base color");
+  roe::Scene external_scene;
+  auto external_instance = roe::InstantiateModelFromSource(
+      external_scene, tex_project.string(), "Assets/external.gltf", "External");
+  require(external_instance.success, "glTF with bundled PNG instantiates");
+  auto* external_material =
+      external_instance.instance.mesh_entities[0].GetComponent<roe::Material>();
+  require(external_material &&
+          external_material->base_color_texture=="Assets/checker.png",
+          "bundled texture resolves to a portable Assets reference");
+  std::string reference;
+  require(roe::ResolveModelTextureReference("Assets/sub/model.gltf", "../checker.png", reference) &&
+          reference=="Assets/checker.png", "texture in parent Assets folder resolves");
+  require(!roe::ResolveModelTextureReference("Assets/model.gltf", "../evil.png", reference),
+          "texture escaping Assets is rejected");
+  require(!roe::ResolveModelTextureReference("Assets/model.gltf", "sub/../../evil.png", reference),
+          "texture escaping via subfolder is rejected");
+  require(!roe::ResolveModelTextureReference("Assets/model.gltf", "/abs/evil.png", reference),
+          "absolute texture path is rejected");
+  require(!roe::ResolveModelTextureReference("Assets/model.gltf", "https://x/evil.png", reference),
+          "URL texture is rejected");
+  std::filesystem::remove_all(tex_project, cleanup_ec);
+ }
  std::cout<<"Asset importer tests passed.\n";
 }

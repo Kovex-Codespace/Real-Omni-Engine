@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 namespace roe { namespace {
 bool finite(float v) noexcept{return std::isfinite(v);}
@@ -28,10 +29,12 @@ bool MeshData::IsValid() const noexcept {
  for(const auto& v:vertices)if(!finite(v.position.x)||!finite(v.position.y)||!finite(v.position.z)||!finite(v.normal.x)||!finite(v.normal.y)||!finite(v.normal.z)||!finite(v.uv_x)||!finite(v.uv_y))return false;
  return std::all_of(indices.begin(),indices.end(),[this](auto i){return i<vertices.size();});
 }
-void ModelAsset::Clear() noexcept{source_path.clear();meshes.clear();materials.clear();nodes.clear();}
+void ModelAsset::Clear() noexcept{source_path.clear();meshes.clear();materials.clear();textures.clear();nodes.clear();}
 bool ModelAsset::IsValid() const noexcept {
  if(nodes.empty()||materials.empty())return false;
  for(const auto& m:meshes)if(!m.IsValid()||m.material_index>=materials.size())return false;
+ for(const auto& m:materials)if(m.embedded_texture_index<-1||m.embedded_texture_index>=static_cast<std::int32_t>(textures.size()))return false;
+ for(const auto& t:textures){if(t.bytes.empty())return false;if(t.IsRawRgba()&&t.bytes.size()!=static_cast<std::size_t>(t.width)*t.height*4)return false;}
  for(std::size_t i=0;i<nodes.size();++i){const auto& n=nodes[i];if(n.parent < -1 || n.parent >= static_cast<std::int32_t>(i))return false;for(auto index:n.mesh_indices)if(index>=meshes.size())return false;}
  return true;
 }
@@ -46,12 +49,44 @@ ImportResult ImportModel(const std::string& path,ModelAsset& output,const Import
  if(options.join_identical_vertices)flags|=aiProcess_JoinIdenticalVertices;if(options.flip_uvs)flags|=aiProcess_FlipUVs;
  Assimp::Importer importer;const aiScene* scene=importer.ReadFile(path,flags);
  if(!scene||!scene->mRootNode||(scene->mFlags&AI_SCENE_FLAGS_INCOMPLETE)){r.error=importer.GetErrorString();if(r.error.empty())r.error="The importer returned an incomplete scene.";return r;}
- output.source_path=source.lexically_normal().string();output.materials.reserve(std::max(1u,scene->mNumMaterials));
+ output.source_path=source.lexically_normal().string();
+ // Embedded images (glTF/GLB bufferView images, FBX embedded media). Assimp
+ // references them from materials as "*<index>".
+ output.textures.reserve(scene->mNumTextures);
+ for(unsigned i=0;i<scene->mNumTextures;++i){
+  const aiTexture* st=scene->mTextures[i];ModelTexture t;
+  if(st->mFilename.length)t.name=st->mFilename.C_Str();
+  if(st->mHeight==0){
+   // Compressed image bytes (PNG/JPEG/...), mWidth is the byte count.
+   t.format_hint=st->achFormatHint;
+   const auto* bytes=reinterpret_cast<const std::uint8_t*>(st->pcData);
+   if(bytes&&st->mWidth>0)t.bytes.assign(bytes,bytes+st->mWidth);
+  }else{
+   // Raw texels in BGRA order; store as RGBA ready for GPU upload.
+   t.width=st->mWidth;t.height=st->mHeight;
+   t.bytes.resize(static_cast<std::size_t>(t.width)*t.height*4);
+   for(std::size_t px=0;px<static_cast<std::size_t>(t.width)*t.height;++px){
+    t.bytes[px*4+0]=st->pcData[px].r;t.bytes[px*4+1]=st->pcData[px].g;
+    t.bytes[px*4+2]=st->pcData[px].b;t.bytes[px*4+3]=st->pcData[px].a;
+   }
+  }
+  output.textures.push_back(std::move(t));
+ }
+ output.materials.reserve(std::max(1u,scene->mNumMaterials));
  for(unsigned i=0;i<scene->mNumMaterials;++i){
   const aiMaterial* sm=scene->mMaterials[i];ModelMaterial m;aiString name;if(sm->Get(AI_MATKEY_NAME,name)==AI_SUCCESS)m.name=name.C_Str();
   aiColor4D color;if(aiGetMaterialColor(sm,AI_MATKEY_BASE_COLOR,&color)!=AI_SUCCESS&&aiGetMaterialColor(sm,AI_MATKEY_COLOR_DIFFUSE,&color)!=AI_SUCCESS)color=aiColor4D(1,1,1,1);
   m.base_color[0]=color.r;m.base_color[1]=color.g;m.base_color[2]=color.b;m.base_color[3]=color.a;
-  sm->Get(AI_MATKEY_METALLIC_FACTOR,m.metallic);sm->Get(AI_MATKEY_ROUGHNESS_FACTOR,m.roughness);m.base_color_texture=texture_path(sm);output.materials.push_back(std::move(m));
+  sm->Get(AI_MATKEY_METALLIC_FACTOR,m.metallic);sm->Get(AI_MATKEY_ROUGHNESS_FACTOR,m.roughness);const std::string tex_ref=texture_path(sm);
+  if(tex_ref.size()>=2&&tex_ref[0]=='*'){
+   // Embedded texture reference "*<index>".
+   char* end=nullptr;const long index=std::strtol(tex_ref.c_str()+1,&end,10);
+   if(end&&*end=='\0'&&index>=0&&index<static_cast<long>(output.textures.size()))
+    m.embedded_texture_index=static_cast<std::int32_t>(index);
+  }else{
+   m.base_color_texture=tex_ref;
+  }
+  output.materials.push_back(std::move(m));
  }
  if(output.materials.empty())output.materials.emplace_back();
  output.meshes.reserve(scene->mNumMeshes);
@@ -65,7 +100,7 @@ ImportResult ImportModel(const std::string& path,ModelAsset& output,const Import
   for(unsigned f=0;f<sm->mNumFaces;++f){const aiFace& face=sm->mFaces[f];if(face.mNumIndices==3)m.indices.insert(m.indices.end(),face.mIndices,face.mIndices+3);}
   if(m.IsValid()){mesh_remap[i]=static_cast<std::uint32_t>(output.meshes.size());output.meshes.push_back(std::move(m));}
  }
- read_node(scene->mRootNode,-1,mesh_remap,output.nodes);r.mesh_count=static_cast<std::uint32_t>(output.meshes.size());r.material_count=static_cast<std::uint32_t>(output.materials.size());r.node_count=static_cast<std::uint32_t>(output.nodes.size());
+ read_node(scene->mRootNode,-1,mesh_remap,output.nodes);r.mesh_count=static_cast<std::uint32_t>(output.meshes.size());r.material_count=static_cast<std::uint32_t>(output.materials.size());r.node_count=static_cast<std::uint32_t>(output.nodes.size());r.texture_count=static_cast<std::uint32_t>(output.textures.size());
  r.success=output.IsValid();if(!r.success){output.Clear();r.error="The file loaded, but it contained no valid triangle meshes.";}return r;
 }
 } // namespace roe
