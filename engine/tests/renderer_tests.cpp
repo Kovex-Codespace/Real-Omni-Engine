@@ -1,8 +1,12 @@
+#include "roe_image.h"
 #include "roe_renderer.h"
 
 #include <cstdlib>
 #include <iostream>
+#include <cstdint>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 void require(bool condition, const char* message) {
     if (!condition) { std::cerr << "FAILED: " << message << '\n'; std::abort(); }
@@ -59,7 +63,24 @@ void command_recording() {
     require(commands.End(), "finish next command list");
 }
 
+void ppm_crlf_header() {
+    // Windows-written PPM: CRLF line endings must not shift pixel data.
+    const std::string header = "P6\r\n2 1\r\n255\r\n";
+    std::vector<std::uint8_t> bytes(header.begin(), header.end());
+    const std::uint8_t pixels[] = {255, 0, 0, 0, 255, 0};
+    bytes.insert(bytes.end(), pixels, pixels + sizeof(pixels));
+    roe::ImageData image;
+    std::string error;
+    require(roe::DecodeImageBytes(bytes.data(), bytes.size(), image, error),
+            "CRLF PPM decodes");
+    require(image.width == 2 && image.height == 1, "CRLF PPM dimensions");
+    require(image.pixels.size() == 8 && image.pixels[0] == 255 && image.pixels[1] == 0 &&
+                image.pixels[2] == 0 && image.pixels[4] == 0 && image.pixels[5] == 255,
+            "CRLF PPM pixels are not shifted");
+}
+
 int main() {
+    ppm_crlf_header();
     resource_lifecycle();
     invalid_descriptors();
     command_recording();

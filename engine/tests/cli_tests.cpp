@@ -70,7 +70,9 @@ int main() {
 
     // check: material texture references (valid, missing, outside project, unsupported)
     const fs::path valid_tex = project / "Assets" / "albedo.ppm";
-    { std::ofstream(valid_tex, std::ios::binary) << "P6\n1 1\n255\n\xff\x00\x00"; }
+    { std::ofstream out(valid_tex, std::ios::binary);
+      const char ppm[] = "P6\n1 1\n255\n\xff\x00\x00";
+      out.write(ppm, sizeof(ppm) - 1); }
     const fs::path outside_tex = base / "outside.ppm";
     { std::ofstream(outside_tex, std::ios::binary) << "P6\n1 1\n255\n\x00\xff\x00"; }
 
@@ -144,6 +146,21 @@ int main() {
                 "symlink escaping project fails with clear error");
     }
 #endif
+
+    // check: a broken image file fails even though it exists with a
+    // supported extension (contents are decoded, not just stat'ed).
+    { std::ofstream(project / "Assets" / "broken.bmp", std::ios::binary)
+        << "BMnot-a-real-bmp"; }
+    const fs::path mat_broken = base / "mat-broken.json";
+    { std::ofstream(mat_broken)
+        << "{\"format\":\"roe-scene-preview\",\"version\":2,\"objects\":["
+           "{\"name\":\"Box\",\"type\":\"Mesh\",\"primitiveType\":\"cube\","
+           "\"id\":1,\"material\":{\"baseColor\":[1,1,1,1],\"baseColorTexture\":\"Assets/broken.bmp\"}}]}"; }
+    const auto mat_broken_res =
+        run({"check", mat_broken.string(), "--project", project.string()});
+    require(mat_broken_res.code == 1 &&
+                mat_broken_res.err.find("invalid texture image") != std::string::npos,
+            "broken texture image fails roe check with clear error");
 
     // import: error cases
     require(run({"import", (base / "nope.glb").string(), "--project",

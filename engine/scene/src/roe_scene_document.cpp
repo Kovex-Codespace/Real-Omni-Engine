@@ -337,7 +337,11 @@ bool SerializeSceneDocument(const SceneDocument& document, std::string& out,
     std::ostringstream stream;
     stream.imbue(std::locale::classic());
     stream << std::setprecision(9);
-    const int version = document.version == 1 ? 1 : 2;
+    // Material is a version 2 field: never write it into a version 1
+    // document, where older readers would silently drop it.
+    bool has_material = false;
+    for (const auto& obj : document.objects) has_material = has_material || obj.has_material;
+    const int version = document.version == 1 && !has_material ? 1 : 2;
     stream << "{\n"
            << "  \"format\": \"roe-scene-preview\",\n"
            << "  \"version\": " << version << ",\n";

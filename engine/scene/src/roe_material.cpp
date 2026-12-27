@@ -151,6 +151,15 @@ TextureRefCheck ResolveTextureAssetPath(const std::string& project_root,
         result.error = "cannot resolve project Assets directory: " + assets_dir.string();
         return result;
     }
+    // Assets itself may be a symlink: its resolved target must stay inside
+    // the project, otherwise every reference under it escapes with it.
+    if (!IsPathWithin(canonical_root, canonical_assets) ||
+        canonical_assets == canonical_root) {
+        result.status = TextureRefStatus::OutsideProject;
+        result.error =
+            "project Assets/ directory resolves outside the project: " + reference;
+        return result;
+    }
     const fs::path canonical_candidate = fs::weakly_canonical(candidate, ec);
     if (ec) {
         result.status = TextureRefStatus::OutsideProject;

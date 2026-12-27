@@ -1,3 +1,4 @@
+#include "roe_scene_c_api.h"
 #include "roe_scene_document.h"
 
 #include <cmath>
@@ -137,6 +138,46 @@ int main() {
                 near(t_mat->base_color[1], 0.9f) && near(t_mat->base_color[3], 0.5f),
             "textured Material survives save/reload/instantiate");
 
+    // A version 1 document carrying material must serialize as version 2,
+    // so older readers cannot silently drop the material.
+    const auto v1_mat = roe::ParseSceneDocument(
+        R"({"format":"roe-scene-preview","version":1,"objects":[{"name":"Box","material":{"baseColor":[1,0,0],"baseColorTexture":null}}]})");
+    require(v1_mat.success, "v1 document with material parses");
+    std::string v1_out;
+    require(roe::SerializeSceneDocument(v1_mat.document, v1_out, error),
+            "serialize v1 document with material");
+    require(v1_out.find("\"version\": 2") != std::string::npos,
+            "material forces serialized version 2");
+
+    // Material through the C ABI (editor/Tauri sync path).
+    RoeSceneHandle c_scene = RoeScene_Create("MaterialCApi");
+    require(c_scene != nullptr, "C ABI scene created");
+    const RoeSceneEntity c_entity = RoeScene_CreateEntity(c_scene, "Box");
+    require(c_entity != 0, "C ABI entity created");
+    float cr = 0, cg = 0, cb = 0, ca = 0;
+    char c_texture[256] = {};
+    require(RoeScene_GetMaterial(c_scene, c_entity, &cr, &cg, &cb, &ca, c_texture,
+                                 sizeof(c_texture)) == 0,
+            "C ABI entity starts without material");
+    require(RoeScene_SetMaterial(c_scene, c_entity, 0.2f, 0.4f, 0.8f, 1.0f,
+                                 "Assets/checker.ppm") == 1,
+            "C ABI set material");
+    require(RoeScene_GetMaterial(c_scene, c_entity, &cr, &cg, &cb, &ca, c_texture,
+                                 sizeof(c_texture)) == 1 &&
+                near(cr, 0.2f) && near(cg, 0.4f) && near(cb, 0.8f) && near(ca, 1.0f) &&
+                std::string(c_texture) == "Assets/checker.ppm",
+            "C ABI material round-trips");
+    require(RoeScene_SetMaterial(c_scene, c_entity, 2.0f, 0.0f, 0.0f, 1.0f, nullptr) == 0,
+            "C ABI rejects out-of-range material color");
+    require(RoeScene_SetMaterial(c_scene, c_entity, 1.0f, 1.0f, 1.0f, 1.0f,
+                                 "../outside.ppm") == 0,
+            "C ABI rejects escaping texture reference");
+    require(RoeScene_ClearMaterial(c_scene, c_entity) == 1 &&
+                RoeScene_GetMaterial(c_scene, c_entity, nullptr, nullptr, nullptr, nullptr,
+                                     nullptr, 0) == 0,
+            "C ABI clear material");
+    RoeScene_Destroy(c_scene);
+
     // Malformed material rejections.
     require(!roe::ParseSceneDocument(
                  R"({"format":"roe-scene-preview","version":2,"objects":[{"material":"bad"}]})")
@@ -184,6 +225,20 @@ int main() {
         require(roe::ResolveTextureAssetPath(temp_dir.string(), "Assets/link.ppm").status ==
                     roe::TextureRefStatus::OutsideProject,
                 "symlink escaping Assets/ rejected as OutsideProject");
+    }
+    // Assets itself as a symlink to outside the project must not smuggle
+    // external files in as valid project textures.
+    const fs::path link_project = temp_dir / "link-project";
+    const fs::path link_outside = temp_dir / "link-outside";
+    fs::create_directories(link_project);
+    fs::create_directories(link_outside);
+    { std::ofstream(link_outside / "tex.ppm", std::ios::binary) << "P6\n1 1\n255\n\xff\x00\x00"; }
+    std::error_code assets_ec;
+    fs::create_directory_symlink(link_outside, link_project / "Assets", assets_ec);
+    if (!assets_ec) {
+        require(roe::ResolveTextureAssetPath(link_project.string(), "Assets/tex.ppm").status ==
+                    roe::TextureRefStatus::OutsideProject,
+                "Assets symlink escaping project rejected as OutsideProject");
     }
 #endif
     fs::remove_all(temp_dir);

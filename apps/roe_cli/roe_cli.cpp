@@ -4,6 +4,7 @@
 // game-making loop without opening the editor.
 #include "roe_cli.h"
 
+#include "roe_image.h"
 #include "roe_scene.h"
 #include "roe_scene_document.h"
 
@@ -276,6 +277,16 @@ int CommandCheck(const std::vector<std::string>& args, std::ostream& out,
                 if (!check.Ok()) {
                     err << "roe: " << check.error << " (object '" << object.name << "')\n";
                     ok = false;
+                } else {
+                    // Existence is not enough: decode the image so a broken
+                    // BMP/PPM fails here instead of at render time.
+                    ImageData image;
+                    std::string image_error;
+                    if (!LoadImageFile(check.resolved_path, image, image_error)) {
+                        err << "roe: invalid texture image: " << tex << " (" << image_error
+                            << ") (object '" << object.name << "')\n";
+                        ok = false;
+                    }
                 }
             }
         }

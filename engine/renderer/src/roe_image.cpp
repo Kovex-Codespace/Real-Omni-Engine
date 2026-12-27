@@ -106,7 +106,13 @@ bool DecodePpmP6(const std::uint8_t* data, std::size_t size, ImageData& out,
         error = "missing whitespace before PPM pixel data";
         return false;
     }
-    ++pos; // exactly one whitespace byte separates header from binary pixel data
+    // One whitespace separates header from binary pixel data; a CRLF pair
+    // (Windows-written PPM) counts as that single separator.
+    if (data[pos] == '\r' && pos + 1 < size && data[pos + 1] == '\n') {
+        pos += 2;
+    } else {
+        ++pos;
+    }
 
     const std::size_t pixel_count = static_cast<std::size_t>(width) * height;
     const std::size_t rgb_bytes = pixel_count * 3;
