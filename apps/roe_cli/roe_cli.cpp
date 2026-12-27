@@ -4,6 +4,7 @@
 // game-making loop without opening the editor.
 #include "roe_cli.h"
 
+#include "roe_image.h"
 #include "roe_scene.h"
 #include "roe_scene_document.h"
 
@@ -197,6 +198,13 @@ void PrintHierarchy(const SceneDocument& document, std::ostream& out) {
                 << (object.name.empty() ? "(unnamed)" : object.name);
             if (!object.primitive_type.empty()) out << " [" << object.primitive_type << "]";
             if (!object.source.empty()) out << " <" << object.source << ">";
+            if (object.has_material) {
+                const auto& c = object.material.base_color;
+                out << " {color=" << c[0] << "," << c[1] << "," << c[2] << "," << c[3];
+                if (object.material.HasTexture())
+                    out << ", tex=" << object.material.base_color_texture;
+                out << "}";
+            }
             out << "\n";
             if (object.has_id) walk(object.id, depth + 1);
         }
@@ -227,35 +235,129 @@ int CommandCheck(const std::vector<std::string>& args, std::ostream& out,
     }
     bool ok = true;
     for (const auto& object : loaded.document.objects) {
-        if (object.source.empty()) continue;
-        if (options.project.empty()) {
-            out << "note: source not verified (pass --project): " << object.source << "\n";
-            continue;
+        if (!object.source.empty()) {
+            const fs::path source(object.source);
+            bool escapes = source.is_absolute();
+            for (const auto& part : source) {
+                if (part == "..") escapes = true;
+            }
+            if (escapes) {
+                err << "roe: model source outside project: " << object.source << "\n";
+                ok = false;
+            } else if (options.project.empty()) {
+                out << "note: source not verified (pass --project): " << object.source << "\n";
+            } else {
+                const fs::path resolved =
+                    source.parent_path().filename() == "Assets" || source.has_parent_path()
+                        ? fs::path(options.project) / source
+                        : fs::path(options.project) / "Assets" / source;
+                std::error_code ec;
+                if (!fs::is_regular_file(resolved, ec)) {
+                    err << "roe: missing model source: " << object.source << " (looked for "
+                        << resolved.string() << ")\n";
+                    ok = false;
+                }
+#ifdef ROE_CLI_HAS_ASSETS
+                else {
+                    // Import the model and validate its material textures:
+                    // embedded images must decode, bundled images must stay
+                    // inside Assets/ and decode.
+                    ModelAsset asset;
+                    const auto imported = ImportModel(resolved.string(), asset);
+                    if (!imported.success) {
+                        err << "roe: model import failed: " << object.source << " ("
+                            << imported.error << ")\n";
+                        ok = false;
+                    } else {
+                        for (const auto& model_material : asset.materials) {
+                            if (model_material.embedded_texture_index >= 0) {
+                                const auto& texture = asset.textures[static_cast<std::size_t>(
+                                    model_material.embedded_texture_index)];
+                                if (!texture.IsRawRgba()) {
+                                    ImageData image;
+                                    std::string image_error;
+                                    if (!DecodeImageBytes(texture.bytes.data(),
+                                                          texture.bytes.size(), image,
+                                                          image_error)) {
+                                        err << "roe: invalid embedded texture in "
+                                            << object.source << " (" << image_error << ")\n";
+                                        ok = false;
+                                    }
+                                }
+                            } else if (!model_material.base_color_texture.empty()) {
+                                std::string reference;
+                                if (!ResolveModelTextureReference(
+                                        object.source, model_material.base_color_texture,
+                                        reference)) {
+                                    err << "roe: model texture reference outside project: "
+                                        << model_material.base_color_texture << " (in "
+                                        << object.source << ")\n";
+                                    ok = false;
+                                } else {
+                                    const auto check =
+                                        ResolveTextureAssetPath(options.project, reference);
+                                    ImageData image;
+                                    std::string image_error;
+                                    if (!check.Ok()) {
+                                        err << "roe: " << check.error << " (in "
+                                            << object.source << ")\n";
+                                        ok = false;
+                                    } else if (!LoadImageFile(check.resolved_path, image,
+                                                              image_error)) {
+                                        err << "roe: invalid texture image: " << reference
+                                            << " (" << image_error << ")\n";
+                                        ok = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+#endif
+            }
         }
-        // Portable references resolve under <project>/Assets/; reject
-        // anything that would escape the project folder.
-        const fs::path source(object.source);
-        bool escapes = source.is_absolute();
-        for (const auto& part : source) {
-            if (part == "..") escapes = true;
-        }
-        const fs::path resolved =
-            source.parent_path().filename() == "Assets" || source.has_parent_path()
-                ? fs::path(options.project) / source
-                : fs::path(options.project) / "Assets" / source;
-        std::error_code ec;
-        if (escapes || !fs::is_regular_file(resolved, ec)) {
-            err << "roe: missing model source: " << object.source << " (looked for "
-                << resolved.string() << ")\n";
-            ok = false;
+        if (object.has_material && object.material.HasTexture()) {
+            const std::string& tex = object.material.base_color_texture;
+            std::string ref_error;
+            if (!IsPortableTextureReference(tex, ref_error)) {
+                err << "roe: invalid texture reference on '" << object.name << "': " << ref_error
+                    << "\n";
+                ok = false;
+            } else if (!IsSupportedTextureExtension(tex)) {
+                err << "roe: unsupported texture format on '" << object.name
+                    << "' (supported: .png, .bmp, .ppm): " << tex << "\n";
+                ok = false;
+            } else if (options.project.empty()) {
+                out << "note: texture not verified (pass --project): " << tex << "\n";
+            } else {
+                const auto check = ResolveTextureAssetPath(options.project, tex);
+                if (!check.Ok()) {
+                    err << "roe: " << check.error << " (object '" << object.name << "')\n";
+                    ok = false;
+                } else {
+                    // Existence is not enough: decode the image so a broken
+                    // PNG/BMP/PPM fails here instead of at render time.
+                    ImageData image;
+                    std::string image_error;
+                    if (!LoadImageFile(check.resolved_path, image, image_error)) {
+                        err << "roe: invalid texture image: " << tex << " (" << image_error
+                            << ") (object '" << object.name << "')\n";
+                        ok = false;
+                    }
+                }
+            }
         }
     }
-    out << "Scene OK: " << args[1] << "\n"
-        << "  version " << loaded.document.version << ", "
-        << loaded.document.objects.size() << " object(s), " << scene.EntityCount()
-        << " native entit" << (scene.EntityCount() == 1 ? "y" : "ies") << "\n";
-    PrintHierarchy(loaded.document, out);
-    return ok ? 0 : 1;
+    if (ok) {
+        out << "Scene OK: " << args[1] << "\n"
+            << "  version " << loaded.document.version << ", "
+            << loaded.document.objects.size() << " object(s), " << scene.EntityCount()
+            << " native entit" << (scene.EntityCount() == 1 ? "y" : "ies") << "\n";
+        PrintHierarchy(loaded.document, out);
+        return 0;
+    }
+    err << "roe: scene check failed: " << args[1] << "\n";
+    return 1;
 }
 
 std::string Quote(const std::string& text) {

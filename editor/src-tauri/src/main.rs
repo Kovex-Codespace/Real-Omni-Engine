@@ -40,6 +40,26 @@ unsafe extern "C" {
         sz: *mut f32,
     ) -> i32;
     fn RoeScene_SetParent(scene: *mut std::ffi::c_void, entity: u64, parent: u64) -> i32;
+    fn RoeScene_SetMaterial(
+        scene: *mut std::ffi::c_void,
+        entity: u64,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+        base_color_texture: *const c_char,
+    ) -> i32;
+    fn RoeScene_ClearMaterial(scene: *mut std::ffi::c_void, entity: u64) -> i32;
+    fn RoeScene_GetMaterial(
+        scene: *mut std::ffi::c_void,
+        entity: u64,
+        r: *mut f32,
+        g: *mut f32,
+        b: *mut f32,
+        a: *mut f32,
+        texture_out: *mut c_char,
+        texture_capacity: u32,
+    ) -> i32;
     fn RoeScene_GetParent(scene: *mut std::ffi::c_void, entity: u64) -> u64;
     fn RoeScene_GetChildCount(scene: *mut std::ffi::c_void, entity: u64) -> u32;
     fn RoeScene_GetChildren(
@@ -62,6 +82,15 @@ unsafe extern "C" {
         error: *mut c_char,
         error_capacity: u32,
     ) -> u32;
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AssetInfo {
+    name: String,
+    format: String,
+    size: u64,
+    source_path: String,
 }
 
 #[derive(Serialize)]
@@ -357,6 +386,145 @@ fn readback_transform(handle: *mut std::ffi::c_void, native: u64) -> Result<[f32
     Ok([p[0], p[1], p[2], r[0], r[1], r[2], s[0], s[1], s[2]])
 }
 
+/// Parse an object's optional material: `None` when absent/null, otherwise
+/// base color RGBA (alpha defaults to 1) and the optional portable texture
+/// reference. Mirrors the C++ scene-document rules so a malformed material
+/// fails the save instead of being silently dropped.
+fn parse_material(
+    item: &serde_json::Value,
+) -> Result<Option<([f32; 4], Option<String>)>, String> {
+    let name = item
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Entity");
+    let Some(value) = item.get("material") else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(object) = value.as_object() else {
+        return Err(format!("Entity {name:?} material must be an object or null"));
+    };
+    let mut rgba = [1.0f32, 1.0, 1.0, 1.0];
+    if let Some(color) = object.get("baseColor") {
+        let Some(array) = color.as_array() else {
+            return Err(format!(
+                "Entity {name:?} material baseColor must be an array of 3 or 4 numbers"
+            ));
+        };
+        if array.len() != 3 && array.len() != 4 {
+            return Err(format!(
+                "Entity {name:?} material baseColor must be an array of 3 or 4 numbers"
+            ));
+        }
+        for (i, entry) in array.iter().enumerate() {
+            let number = entry.as_f64().ok_or_else(|| {
+                format!("Entity {name:?} material baseColor entries must be numbers")
+            })?;
+            if !number.is_finite() || !(0.0..=1.0).contains(&number) {
+                return Err(format!(
+                    "Entity {name:?} material baseColor values must be finite and in [0, 1]"
+                ));
+            }
+            rgba[i] = number as f32;
+        }
+    }
+    let texture = match object.get("baseColorTexture") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        Some(serde_json::Value::String(_)) => None,
+        Some(_) => {
+            return Err(format!(
+                "Entity {name:?} material baseColorTexture must be a string or null"
+            ))
+        }
+    };
+    Ok(Some((rgba, texture)))
+}
+
+/// Push one object's material (or its absence) into the native scene and
+/// read it back, so save/load cannot silently lose it.
+fn sync_material(
+    handle: *mut std::ffi::c_void,
+    native: u64,
+    item: &serde_json::Value,
+) -> Result<(), String> {
+    match parse_material(item)? {
+        None => {
+            if unsafe { RoeScene_ClearMaterial(handle, native) } == 0 {
+                return Err("Native material clear failed".into());
+            }
+            let has = unsafe {
+                RoeScene_GetMaterial(
+                    handle,
+                    native,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if has != 0 {
+                return Err("Native material clear round-trip validation failed".into());
+            }
+            Ok(())
+        }
+        Some((rgba, texture)) => {
+            let c_texture = match &texture {
+                Some(text) => Some(
+                    CString::new(text.as_str())
+                        .map_err(|_| "Material texture reference contains a NUL byte")?,
+                ),
+                None => None,
+            };
+            let texture_ptr = c_texture
+                .as_ref()
+                .map(|text| text.as_ptr())
+                .unwrap_or(std::ptr::null());
+            if unsafe {
+                RoeScene_SetMaterial(
+                    handle, native, rgba[0], rgba[1], rgba[2], rgba[3], texture_ptr,
+                )
+            } == 0
+            {
+                return Err("Native material synchronization failed (invalid color or texture reference)".into());
+            }
+            let mut back = [0.0f32; 4];
+            let mut texture_buf = vec![0u8; 4096];
+            let has = unsafe {
+                RoeScene_GetMaterial(
+                    handle,
+                    native,
+                    &mut back[0],
+                    &mut back[1],
+                    &mut back[2],
+                    &mut back[3],
+                    texture_buf.as_mut_ptr() as *mut c_char,
+                    texture_buf.len() as u32,
+                )
+            };
+            if has == 0 {
+                return Err("Native material round-trip validation failed".into());
+            }
+            let back_texture = unsafe {
+                std::ffi::CStr::from_ptr(texture_buf.as_ptr() as *const c_char)
+            }
+            .to_string_lossy()
+            .into_owned();
+            let close = |a: f32, b: f32| (a - b).abs() <= 1.0e-6;
+            if !(0..4).all(|i| close(rgba[i], back[i]))
+                || back_texture != texture.clone().unwrap_or_default()
+            {
+                return Err("Native material round-trip validation failed".into());
+            }
+            Ok(())
+        }
+    }
+}
+
 /// Synchronize a parsed scene document into the persistent native scene.
 ///
 /// Entities are matched by their stable editor `id` (persisted in the
@@ -450,6 +618,7 @@ fn sync_document_into_session(
         {
             return Err("Native transform round-trip validation failed".into());
         }
+        sync_material(handle, native, item)?;
     }
     // Pass 2: parents. Only call into the C ABI when the native parent
     // differs from the document, so parentless entities are never asked to
@@ -1095,13 +1264,18 @@ fn safe_asset_name(file_name: &str) -> Result<String, String> {
         return Err("Asset file name must be a simple file name".into());
     }
     let Some((stem, ext)) = clean.rsplit_once('.') else {
-        return Err("Asset file needs a GLB, glTF or FBX extension".into());
+        return Err("Asset file needs a model (GLB, glTF, FBX) or texture (PNG, BMP, PPM, JPG) extension".into());
     };
     if stem.is_empty() || stem == ".." {
         return Err("Asset file name is not valid".into());
     }
-    if !matches!(ext.to_lowercase().as_str(), "glb" | "gltf" | "fbx") {
-        return Err("Unsupported model format (expected GLB, glTF or FBX)".into());
+    if !matches!(
+        ext.to_lowercase().as_str(),
+        "glb" | "gltf" | "fbx" | "png" | "bmp" | "ppm" | "jpg" | "jpeg"
+    ) {
+        return Err(
+            "Unsupported asset format (expected GLB, glTF, FBX, PNG, BMP, PPM or JPG)".into(),
+        );
     }
     Ok(clean.to_string())
 }
@@ -1197,6 +1371,69 @@ fn read_asset_file(project_path: String, relative_path: String) -> Result<String
     let path = resolve_asset_path(&project_path, &relative_path)?;
     let bytes = fs::read(&path).map_err(|error| format!("Could not read asset file: {error}"))?;
     Ok(base64_encode(&bytes))
+}
+
+/// List the project Assets/ folder for the asset browser (spec v0.5).
+/// Only regular files directly under Assets/ are listed, with portable
+/// "Assets/<name>" references. A missing Assets/ folder is an empty list,
+/// never demo content. Symlinks are skipped so the listing cannot point
+/// outside the project.
+#[tauri::command]
+fn list_project_assets(project_path: String) -> Result<Vec<AssetInfo>, String> {
+    let root = PathBuf::from(&project_path);
+    if !manifest_path(&root).is_file() {
+        return Err("This folder does not contain project.roe.json".into());
+    }
+    let assets_dir = root.join("Assets");
+    let mut assets = Vec::new();
+    let entries = match fs::read_dir(&assets_dir) {
+        Ok(entries) => entries,
+        Err(_) => return Ok(assets),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("Could not list project assets: {error}"))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("Could not inspect project asset: {error}"))?;
+        if !file_type.is_file() {
+            continue; // directories and symlinks are not listed
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if safe_asset_name(&name).is_err() {
+            continue;
+        }
+        let size = entry
+            .metadata()
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        let format = name
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_uppercase())
+            .unwrap_or_default();
+        assets.push(AssetInfo {
+            source_path: format!("Assets/{name}"),
+            name,
+            format,
+            size,
+        });
+    }
+    assets.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(assets)
+}
+
+/// Push one editor object's material edit into the live native scene
+/// (inspector material editing, spec v0.5). A null material clears it.
+#[tauri::command]
+fn native_set_material(
+    state: tauri::State<NativeSceneState>,
+    editor_id: u64,
+    material: Option<serde_json::Value>,
+) -> Result<(), String> {
+    let session = state.inner.lock().map_err(|_| "Native scene state is poisoned")?;
+    let handle = session_handle(&session)?;
+    let native = native_id_for(&session, editor_id)?;
+    let item = serde_json::json!({ "name": "Entity", "material": material });
+    sync_material(handle, native, &item)
 }
 
 /// Locate the native viewport executable: explicit ROE_NATIVE_VIEWPORT
@@ -1318,6 +1555,8 @@ fn main() {
             load_scene,
             save_asset_file,
             read_asset_file,
+            list_project_assets,
+            native_set_material,
             choose_directory,
             choose_project,
             native_scene_open,

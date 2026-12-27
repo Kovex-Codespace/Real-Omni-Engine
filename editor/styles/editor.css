@@ -12,3 +12,12 @@
 .view.dragover{outline:2px dashed var(--blue);outline-offset:-8px}#toasts{position:fixed;right:16px;bottom:36px;z-index:20;display:grid;gap:6px}.toast{max-width:320px;padding:9px 12px;border:1px solid #566a85;border-radius:6px;background:#303a49;box-shadow:0 6px 20px #0008}.toast.error{border-color:#a65d5d}.hidden{display:none!important}
 @media(max-width:1120px){.layout{grid-template-columns:205px minmax(320px,1fr) 275px}.main-menu{gap:0}.main-menu button{padding:6px}.toolbar{gap:6px}.create-tools{display:none}.bottom-hint{display:none}}
 @media(max-width:930px){body{min-width:760px}.layout{grid-template-columns:180px minmax(300px,1fr) 245px}.right-tab{padding:0 6px}.right-tab .soon{display:none}.project-label{display:none}.top{gap:12px}.main-menu{margin-left:auto}.preview-chip{display:none}}
+/* Asset browser groups + material editor (spec v0.5) */
+.asset-group{margin:10px 0 6px;color:#8ea9cb;font:9px var(--mono);letter-spacing:1px;text-transform:uppercase}
+.asset-group:first-child{margin-top:0}
+.asset-card{cursor:grab}
+.asset-card:active{cursor:grabbing}
+.field input[type=color]{width:44px;height:24px;padding:0;border:1px solid #3c4858;border-radius:4px;background:#171c23;cursor:pointer}
+.field input[type=range]{width:100%;accent-color:var(--blue)}
+.field select{width:100%;min-width:0;border:1px solid #3c4858;border-radius:4px;background:#171c23;color:#e1e8f1;padding:5px 6px;font-size:10px}
+.material-clear{margin-top:4px}

@@ -1,4 +1,5 @@
 #pragma once
+#include "roe_material.h"
 #include "roe_scene.h"
 #include <cstdint>
 #include <string>
@@ -20,6 +21,8 @@ struct SceneDocumentObject {
     Vec3 scale{1, 1, 1};
     std::uint64_t parent = 0;
     bool has_parent = false;
+    Material material{};
+    bool has_material = false;
 };
 struct SceneDocument {
     int version = 0;
@@ -35,8 +38,13 @@ struct SceneDocumentResult {
 };
 SceneDocumentResult ParseSceneDocument(const std::string& text);
 SceneDocumentResult LoadSceneDocumentFile(const std::string& path);
-// Builds native entities (hierarchy included) for every document object.
-// Returns entities parallel to document.objects; invalid on failure.
+bool SerializeSceneDocument(const SceneDocument& document, std::string& out,
+                            std::string& error);
+bool SaveSceneDocumentFile(const std::string& path, const SceneDocument& document,
+                           std::string& error);
+// Builds native entities (hierarchy and Material components included) for
+// every document object. Returns entities parallel to document.objects;
+// invalid on failure.
 std::vector<Entity> InstantiateSceneDocument(Scene& scene, const SceneDocument& document,
                                              std::string& error);
 } // namespace roe

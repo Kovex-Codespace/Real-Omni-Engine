@@ -1,8 +1,13 @@
+#include "roe_image.h"
 #include "roe_renderer.h"
 
 #include <cstdlib>
 #include <iostream>
+#include <cstdint>
 #include <stdexcept>
+#include <string>
+#include <algorithm>
+#include <vector>
 
 void require(bool condition, const char* message) {
     if (!condition) { std::cerr << "FAILED: " << message << '\n'; std::abort(); }
@@ -59,7 +64,83 @@ void command_recording() {
     require(commands.End(), "finish next command list");
 }
 
+void ppm_crlf_header() {
+    // Windows-written PPM: CRLF line endings must not shift pixel data.
+    const std::string header = "P6\r\n2 1\r\n255\r\n";
+    std::vector<std::uint8_t> bytes(header.begin(), header.end());
+    const std::uint8_t pixels[] = {255, 0, 0, 0, 255, 0};
+    bytes.insert(bytes.end(), pixels, pixels + sizeof(pixels));
+    roe::ImageData image;
+    std::string error;
+    require(roe::DecodeImageBytes(bytes.data(), bytes.size(), image, error),
+            "CRLF PPM decodes");
+    require(image.width == 2 && image.height == 1, "CRLF PPM dimensions");
+    require(image.pixels.size() == 8 && image.pixels[0] == 255 && image.pixels[1] == 0 &&
+                image.pixels[2] == 0 && image.pixels[4] == 0 && image.pixels[5] == 255,
+            "CRLF PPM pixels are not shifted");
+}
+
+void png_decoding() {
+    // Real 2x2 RGBA PNG (generated with PIL): red, green(50%), blue, yellow.
+    const std::uint8_t rgba_png[] = {
+        137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,2,0,0,0,2,8,6,0,0,0,
+        114,182,13,36,0,0,0,23,73,68,65,84,120,156,5,193,1,1,0,0,0,130,32,166,247,
+        220,64,36,67,149,14,66,212,8,121,130,89,202,98,0,0,0,0,73,69,78,68,174,66,96,130};
+    roe::ImageData image;
+    std::string error;
+    require(roe::DecodeImageBytes(rgba_png, sizeof(rgba_png), image, error),
+            "RGBA PNG decodes");
+    require(image.width == 2 && image.height == 2, "RGBA PNG dimensions");
+    const std::uint8_t expected[] = {255,0,0,255, 0,255,0,128, 0,0,255,255, 255,255,0,255};
+    require(image.pixels.size() == sizeof(expected) &&
+                std::equal(image.pixels.begin(), image.pixels.end(), expected),
+            "RGBA PNG pixels match");
+    // Palette PNG with tRNS alpha: red opaque, blue alpha 64.
+    const std::uint8_t palette_png[] = {
+        137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,2,0,0,0,1,8,3,0,0,0,
+        195,252,143,184,0,0,0,6,80,76,84,69,255,0,0,0,0,255,108,161,253,142,0,0,0,2,
+        116,82,78,83,255,64,147,107,113,218,0,0,0,11,73,68,65,84,120,156,99,96,96,4,
+        0,0,4,0,2,191,122,63,74,0,0,0,0,73,69,78,68,174,66,96,130};
+    require(roe::DecodeImageBytes(palette_png, sizeof(palette_png), image, error),
+            "palette PNG decodes");
+    const std::uint8_t palette_expected[] = {255,0,0,255, 0,0,255,64};
+    require(image.pixels.size() == sizeof(palette_expected) &&
+                std::equal(image.pixels.begin(), image.pixels.end(), palette_expected),
+            "palette PNG pixels and tRNS alpha match");
+    // Interlaced (Adam7) 8x8 RGBA PNG: pixel(x,y) = (x*30, y*30, 128, 255).
+    const std::uint8_t interlaced_png[] = {
+        137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,8,0,0,0,8,8,6,0,0,0,
+        196,15,190,139,0,0,0,27,73,68,65,84,120,156,99,100,96,104,248,47,199,192,192,
+        128,11,179,48,200,49,224,5,195,67,1,0,203,92,3,65,101,224,101,177,0,0,0,0,
+        73,69,78,68,174,66,96,130};
+    require(roe::DecodeImageBytes(interlaced_png, sizeof(interlaced_png), image, error),
+            "interlaced PNG decodes");
+    require(image.width == 8 && image.height == 8, "interlaced PNG dimensions");
+    require(image.pixels[0] == 0 && image.pixels[1] == 0 && image.pixels[2] == 128,
+            "interlaced PNG first pixel");
+    const std::size_t last = (7 * 8 + 7) * 4;
+    require(image.pixels[last] == 210 && image.pixels[last + 1] == 210 &&
+                image.pixels[last + 2] == 128 && image.pixels[last + 3] == 255,
+            "interlaced PNG last pixel");
+    // Truncated and corrupted PNGs are rejected, never partially decoded.
+    require(!roe::DecodeImageBytes(rgba_png, sizeof(rgba_png) - 20, image, error),
+            "truncated PNG rejected");
+    std::vector<std::uint8_t> corrupt(rgba_png, rgba_png + sizeof(rgba_png));
+    corrupt[45] ^= 0xFF; // inside IDAT: CRC or Adler must catch it
+    require(!roe::DecodeImageBytes(corrupt.data(), corrupt.size(), image, error),
+            "corrupt PNG rejected");
+    // Absurd dimensions are rejected by the caps before any allocation.
+    const std::uint8_t huge_png[] = {
+        137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,1,134,160,0,1,134,160,8,6,
+        0,0,0,168,82,11,200,0,0,0,8,73,68,65,84,120,156,3,0,0,0,0,1,72,6,137,210,0,
+        0,0,0,73,69,78,68,174,66,96,130};
+    require(!roe::DecodeImageBytes(huge_png, sizeof(huge_png), image, error),
+            "huge-dimension PNG rejected");
+}
+
 int main() {
+    png_decoding();
+    ppm_crlf_header();
     resource_lifecycle();
     invalid_descriptors();
     command_recording();

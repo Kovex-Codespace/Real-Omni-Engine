@@ -32,9 +32,14 @@ Exit codes: `0` success, `1` runtime/validation failure, `2` usage error.
   overwrite a non-empty directory.
 - `roe check <scene-file> [--project <dir>]` validates the scene with
   the engine parser, instantiates it into a native scene, and prints
-  the object count and hierarchy. With `--project`, portable model
-  references (`Assets/<name>`) must exist under the project; missing
-  or escaping references fail the check.
+  the object count, hierarchy, and any material summary. Escaping
+  references (`..` or absolute paths) always fail. With `--project`,
+  portable model references (`Assets/<name>`) and material texture
+  references (`material.baseColorTexture`, `.png`/`.bmp`/`.ppm`)
+  must resolve inside `<project>/Assets/` (symlinks escaping the
+  project are rejected), exist as regular files, and decode as images.
+  Models are imported and their embedded/bundled material textures are
+  validated the same way.
 - `roe import <model-file> --project <dir>` copies a `.glb`, `.gltf`
   or `.fbx` model into `<project>/Assets/` (identical bytes are
   reused, name collisions get a `-2`, `-3`, ... suffix) and prints

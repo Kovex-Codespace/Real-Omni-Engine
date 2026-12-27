@@ -68,6 +68,115 @@ int main() {
     require(run({"check", with_model.string(), "--project", project.string()}).code == 1,
             "missing model source rejected");
 
+    // check: material texture references (valid, missing, outside project, unsupported)
+    const fs::path valid_tex = project / "Assets" / "albedo.ppm";
+    { std::ofstream out(valid_tex, std::ios::binary);
+      const char ppm[] = "P6\n1 1\n255\n\xff\x00\x00";
+      out.write(ppm, sizeof(ppm) - 1); }
+    const fs::path outside_tex = base / "outside.ppm";
+    { std::ofstream(outside_tex, std::ios::binary) << "P6\n1 1\n255\n\x00\xff\x00"; }
+
+    const fs::path mat_ok = base / "mat-ok.json";
+    { std::ofstream(mat_ok)
+        << "{\"format\":\"roe-scene-preview\",\"version\":2,\"objects\":["
+           "{\"name\":\"Box\",\"type\":\"Mesh\",\"primitiveType\":\"cube\","
+           "\"position\":[0,0,0],\"rotation\":[0,0,0],\"scale\":[1,1,1],"
+           "\"source\":null,\"parent\":null,\"id\":1,"
+           "\"material\":{\"baseColor\":[1,1,1,1],\"baseColorTexture\":\"Assets/albedo.ppm\"}}]}"; }
+    const auto mat_ok_res = run({"check", mat_ok.string(), "--project", project.string()});
+    require(mat_ok_res.code == 0, "valid material texture passes roe check");
+    require(mat_ok_res.out.find("tex=Assets/albedo.ppm") != std::string::npos,
+            "material summary printed by roe check");
+
+    const fs::path mat_missing = base / "mat-missing.json";
+    { std::ofstream(mat_missing)
+        << "{\"format\":\"roe-scene-preview\",\"version\":2,\"objects\":["
+           "{\"name\":\"Box\",\"type\":\"Mesh\",\"primitiveType\":\"cube\","
+           "\"id\":1,\"material\":{\"baseColor\":[1,1,1,1],\"baseColorTexture\":\"Assets/nope.ppm\"}}]}"; }
+    const auto mat_missing_res = run({"check", mat_missing.string(), "--project", project.string()});
+    require(mat_missing_res.code == 1 &&
+                mat_missing_res.err.find("missing texture") != std::string::npos,
+            "missing texture fails with clear error");
+
+    const fs::path mat_escape = base / "mat-escape.json";
+    { std::ofstream(mat_escape)
+        << "{\"format\":\"roe-scene-preview\",\"version\":2,\"objects\":["
+           "{\"name\":\"Box\",\"type\":\"Mesh\",\"primitiveType\":\"cube\","
+           "\"id\":1,\"material\":{\"baseColor\":[1,1,1,1],\"baseColorTexture\":\"../outside.ppm\"}}]}"; }
+    const auto mat_escape_res = run({"check", mat_escape.string(), "--project", project.string()});
+    require(mat_escape_res.code == 1 &&
+                mat_escape_res.err.find("outside the project") != std::string::npos,
+            "escaping texture fails with clear error");
+    require(run({"check", mat_escape.string()}).code == 1,
+            "escaping texture fails even without --project");
+
+    const fs::path mat_abs = base / "mat-abs.json";
+    { std::ofstream(mat_abs)
+        << "{\"format\":\"roe-scene-preview\",\"version\":2,\"objects\":["
+           "{\"name\":\"Box\",\"type\":\"Mesh\",\"primitiveType\":\"cube\","
+           "\"id\":1,\"material\":{\"baseColor\":[1,1,1,1],\"baseColorTexture\":\""
+        << outside_tex.string() << "\"}}]}"; }
+    const auto mat_abs_res = run({"check", mat_abs.string(), "--project", project.string()});
+    require(mat_abs_res.code == 1 &&
+                mat_abs_res.err.find("outside the project") != std::string::npos,
+            "absolute texture path fails with clear error");
+
+    const fs::path mat_tga = base / "mat-tga.json";
+    { std::ofstream(mat_tga)
+        << "{\"format\":\"roe-scene-preview\",\"version\":2,\"objects\":["
+           "{\"name\":\"Box\",\"type\":\"Mesh\",\"primitiveType\":\"cube\","
+           "\"id\":1,\"material\":{\"baseColor\":[1,1,1,1],\"baseColorTexture\":\"Assets/pic.tga\"}}]}"; }
+    const auto mat_tga_res = run({"check", mat_tga.string(), "--project", project.string()});
+    require(mat_tga_res.code == 1 &&
+                mat_tga_res.err.find("unsupported texture") != std::string::npos,
+            "unsupported texture extension fails clearly");
+
+    // check: a real PNG texture decodes and passes (v0.5).
+    const std::uint8_t checker_png[] = {
+        137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,2,0,0,0,2,8,6,0,0,0,
+        114,182,13,36,0,0,0,23,73,68,65,84,120,156,5,193,1,1,0,0,0,130,32,166,247,
+        220,64,36,67,149,14,66,212,8,121,130,89,202,98,0,0,0,0,73,69,78,68,174,66,96,130};
+    { std::ofstream png_file(project / "Assets" / "pic.png", std::ios::binary);
+      png_file.write(reinterpret_cast<const char*>(checker_png), sizeof(checker_png)); }
+    const fs::path mat_png = base / "mat-png.json";
+    { std::ofstream(mat_png)
+        << "{\"format\":\"roe-scene-preview\",\"version\":2,\"objects\":["
+           "{\"name\":\"Box\",\"type\":\"Mesh\",\"primitiveType\":\"cube\","
+           "\"id\":1,\"material\":{\"baseColor\":[1,1,1,1],\"baseColorTexture\":\"Assets/pic.png\"}}]}"; }
+    const auto mat_png_res = run({"check", mat_png.string(), "--project", project.string()});
+    require(mat_png_res.code == 0, "PNG texture passes roe check");
+
+#ifndef _WIN32
+    std::error_code sym_ec;
+    fs::create_symlink(outside_tex, project / "Assets" / "escape-link.ppm", sym_ec);
+    if (!sym_ec) {
+        const fs::path mat_link = base / "mat-link.json";
+        { std::ofstream(mat_link)
+            << "{\"format\":\"roe-scene-preview\",\"version\":2,\"objects\":["
+               "{\"name\":\"Box\",\"type\":\"Mesh\",\"primitiveType\":\"cube\","
+               "\"id\":1,\"material\":{\"baseColor\":[1,1,1,1],\"baseColorTexture\":\"Assets/escape-link.ppm\"}}]}"; }
+        const auto mat_link_res = run({"check", mat_link.string(), "--project", project.string()});
+        require(mat_link_res.code == 1 &&
+                    mat_link_res.err.find("outside project Assets/") != std::string::npos,
+                "symlink escaping project fails with clear error");
+    }
+#endif
+
+    // check: a broken image file fails even though it exists with a
+    // supported extension (contents are decoded, not just stat'ed).
+    { std::ofstream(project / "Assets" / "broken.bmp", std::ios::binary)
+        << "BMnot-a-real-bmp"; }
+    const fs::path mat_broken = base / "mat-broken.json";
+    { std::ofstream(mat_broken)
+        << "{\"format\":\"roe-scene-preview\",\"version\":2,\"objects\":["
+           "{\"name\":\"Box\",\"type\":\"Mesh\",\"primitiveType\":\"cube\","
+           "\"id\":1,\"material\":{\"baseColor\":[1,1,1,1],\"baseColorTexture\":\"Assets/broken.bmp\"}}]}"; }
+    const auto mat_broken_res =
+        run({"check", mat_broken.string(), "--project", project.string()});
+    require(mat_broken_res.code == 1 &&
+                mat_broken_res.err.find("invalid texture image") != std::string::npos,
+            "broken texture image fails roe check with clear error");
+
     // import: error cases
     require(run({"import", (base / "nope.glb").string(), "--project",
                  project.string()}).code == 1,

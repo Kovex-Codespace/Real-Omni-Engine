@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
+#include <locale>
 #include <map>
 #include <sstream>
 #include <utility>
@@ -168,6 +170,76 @@ std::string ReadString(const Json* value) {
     return value && value->kind == Json::Kind::String ? value->text : std::string{};
 }
 
+bool ReadMaterial(const Json* value, Material& out, bool& has_material, std::string& error) {
+    has_material = false;
+    out = Material{};
+    if (!value || value->kind == Json::Kind::Null) return true;
+    if (value->kind != Json::Kind::Object) {
+        error = "scene object material must be an object or null";
+        return false;
+    }
+    if (const Json* color = value->Find("baseColor"); color && color->kind != Json::Kind::Null) {
+        if (color->kind != Json::Kind::Array ||
+            (color->items.size() != 3 && color->items.size() != 4)) {
+            error = "material baseColor must be an array of 3 or 4 numbers";
+            return false;
+        }
+        std::array<float, 4> rgba{1.0f, 1.0f, 1.0f, 1.0f};
+        for (std::size_t i = 0; i < color->items.size(); ++i) {
+            if (color->items[i].kind != Json::Kind::Number) {
+                error = "material baseColor entries must be numbers";
+                return false;
+            }
+            rgba[i] = static_cast<float>(color->items[i].number);
+        }
+        if (!IsValidMaterialColor(rgba)) {
+            error = "material baseColor values must be finite and in [0, 1]";
+            return false;
+        }
+        out.base_color = rgba;
+    }
+    if (const Json* texture = value->Find("baseColorTexture");
+        texture && texture->kind != Json::Kind::Null) {
+        if (texture->kind != Json::Kind::String) {
+            error = "material baseColorTexture must be a string or null";
+            return false;
+        }
+        out.base_color_texture = texture->text;
+    }
+    has_material = true;
+    return true;
+}
+
+std::string EscapeJson(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (unsigned char c : text) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[7];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
+                    out += buf;
+                } else {
+                    out += static_cast<char>(c);
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+void WriteVec3(std::ostream& out, const Vec3& v) {
+    out << '[' << v.x << ", " << v.y << ", " << v.z << ']';
+}
+
 } // namespace
 
 SceneDocumentResult ParseSceneDocument(const std::string& text) {
@@ -238,6 +310,10 @@ SceneDocumentResult ParseSceneDocument(const std::string& text) {
             result.error = "scene object transform is malformed";
             return result;
         }
+        if (!ReadMaterial(item.Find("material"), object.material, object.has_material,
+                          result.error)) {
+            return result;
+        }
         document.objects.push_back(std::move(object));
     }
     result.success = true;
@@ -256,6 +332,96 @@ SceneDocumentResult LoadSceneDocumentFile(const std::string& path) {
     return ParseSceneDocument(buffer.str());
 }
 
+bool SerializeSceneDocument(const SceneDocument& document, std::string& out,
+                            std::string& error) {
+    std::ostringstream stream;
+    stream.imbue(std::locale::classic());
+    stream << std::setprecision(9);
+    // Material is a version 2 field: never write it into a version 1
+    // document, where older readers would silently drop it.
+    bool has_material = false;
+    for (const auto& obj : document.objects) has_material = has_material || obj.has_material;
+    const int version = document.version == 1 && !has_material ? 1 : 2;
+    stream << "{\n"
+           << "  \"format\": \"roe-scene-preview\",\n"
+           << "  \"version\": " << version << ",\n";
+    if (document.has_camera) {
+        stream << "  \"viewport\": {\n"
+               << "    \"cameraPosition\": ";
+        WriteVec3(stream, document.camera_position);
+        stream << ",\n    \"orbitTarget\": ";
+        WriteVec3(stream, document.camera_target);
+        stream << "\n  },\n";
+    }
+    stream << "  \"objects\": [";
+    if (!document.objects.empty()) stream << '\n';
+    for (std::size_t i = 0; i < document.objects.size(); ++i) {
+        const SceneDocumentObject& obj = document.objects[i];
+        if (obj.has_material && !IsValidMaterialColor(obj.material.base_color)) {
+            error = "material baseColor values must be finite and in [0, 1] on object " + obj.name;
+            return false;
+        }
+        stream << "    {\n"
+               << "      \"name\": \"" << EscapeJson(obj.name.empty() ? "Entity" : obj.name)
+               << "\",\n"
+               << "      \"type\": \"" << EscapeJson(obj.type) << "\",\n"
+               << "      \"primitiveType\": ";
+        if (obj.primitive_type.empty()) stream << "null";
+        else stream << '"' << EscapeJson(obj.primitive_type) << '"';
+        stream << ",\n      \"position\": ";
+        WriteVec3(stream, obj.position);
+        stream << ",\n      \"rotation\": ";
+        WriteVec3(stream, obj.rotation_radians);
+        stream << ",\n      \"scale\": ";
+        WriteVec3(stream, obj.scale);
+        stream << ",\n      \"source\": ";
+        if (obj.source.empty()) stream << "null";
+        else stream << '"' << EscapeJson(obj.source) << '"';
+        stream << ",\n      \"parent\": ";
+        if (obj.has_parent) stream << obj.parent;
+        else stream << "null";
+        stream << ",\n      \"id\": ";
+        if (obj.has_id) stream << obj.id;
+        else stream << "null";
+        if (obj.has_material) {
+            const auto& c = obj.material.base_color;
+            stream << ",\n      \"material\": {\n"
+                   << "        \"baseColor\": [" << c[0] << ", " << c[1] << ", " << c[2] << ", "
+                   << c[3] << "],\n"
+                   << "        \"baseColorTexture\": ";
+            if (obj.material.base_color_texture.empty()) stream << "null";
+            else stream << '"' << EscapeJson(obj.material.base_color_texture) << '"';
+            stream << "\n      }";
+        }
+        stream << "\n    }";
+        if (i + 1 < document.objects.size()) stream << ',';
+        stream << '\n';
+    }
+    if (!document.objects.empty()) stream << "  ";
+    stream << "]\n}\n";
+    out = stream.str();
+    error.clear();
+    return true;
+}
+
+bool SaveSceneDocumentFile(const std::string& path, const SceneDocument& document,
+                           std::string& error) {
+    std::string text;
+    if (!SerializeSceneDocument(document, text, error)) return false;
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    if (!output) {
+        error = "could not write scene file: " + path;
+        return false;
+    }
+    output << text;
+    if (!output) {
+        error = "failed while writing scene file: " + path;
+        return false;
+    }
+    error.clear();
+    return true;
+}
+
 std::vector<Entity> InstantiateSceneDocument(Scene& scene, const SceneDocument& document,
                                              std::string& error) {
     constexpr float kRadiansToDegrees = 57.29577951308232f;
@@ -271,6 +437,13 @@ std::vector<Entity> InstantiateSceneDocument(Scene& scene, const SceneDocument& 
                                    object.rotation_radians.y * kRadiansToDegrees,
                                    object.rotation_radians.z * kRadiansToDegrees};
             transform->scale = object.scale;
+        }
+        if (object.has_material) {
+            if (!IsValidMaterialColor(object.material.base_color)) {
+                error = "invalid material baseColor on object " + object.name;
+                return {};
+            }
+            entity.AddComponent<Material>(object.material);
         }
         if (object.has_id) by_id[object.id] = i;
         entities.push_back(entity);
