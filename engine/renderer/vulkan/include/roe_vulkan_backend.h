@@ -8,9 +8,16 @@ namespace roe {
 struct MeshVertex {
     float x, y, z;
     float r, g, b;
+    float u = 0.0f, v = 0.0f;
 };
 
 struct MeshHandle {
+    std::uint32_t index = UINT32_MAX;
+    std::uint32_t generation = 0;
+    constexpr bool IsValid() const noexcept { return index != UINT32_MAX && generation != 0; }
+};
+
+struct TextureHandle {
     std::uint32_t index = UINT32_MAX;
     std::uint32_t generation = 0;
     constexpr bool IsValid() const noexcept { return index != UINT32_MAX && generation != 0; }
@@ -21,6 +28,8 @@ struct MeshDraw {
     std::array<float, 16> model{
         1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1
     };
+    std::array<float, 4> base_color{1.0f, 1.0f, 1.0f, 1.0f};
+    TextureHandle texture{}; // invalid handle uses the built-in 1x1 white texture
 };
 
 struct TriangleVertex {
@@ -34,12 +43,12 @@ enum class PresentResult {
     Failed,
 };
 
-// Optional Vulkan 1.2 renderer. Two modes share one device and mesh store:
-// off-screen targets (tests, thumbnails) and real presentation to a window
-// surface. The backend itself has no windowing dependency: the caller (GLFW
-// in the native viewport app) supplies the instance extensions it needs and
-// creates the surface from the instance handle, then hands ownership of the
-// surface to AttachPresentationSurface. Handles cross this boundary as
+// Optional Vulkan 1.2 renderer. Two modes share one device, mesh store, and
+// texture store: off-screen targets (tests, thumbnails) and real presentation
+// to a window surface. The backend itself has no windowing dependency: the
+// caller (GLFW in the native viewport app) supplies the instance extensions it
+// needs and creates the surface from the instance handle, then hands ownership
+// of the surface to AttachPresentationSurface. Handles cross this boundary as
 // uintptr_t so this header does not include Vulkan headers.
 class VulkanBackend {
 public:
@@ -60,6 +69,12 @@ public:
     MeshHandle CreateMesh(const MeshVertex* vertices, std::uint32_t vertex_count,
                           const std::uint32_t* indices, std::uint32_t index_count) noexcept;
     bool DestroyMesh(MeshHandle mesh) noexcept;
+    // Uploads tightly packed RGBA8 pixels (top-to-bottom row order) to a GPU
+    // sampled image. The descriptor set is owned by the backend until
+    // DestroyTexture or Shutdown.
+    TextureHandle CreateTexture(const std::uint8_t* rgba_pixels, std::uint32_t width,
+                                std::uint32_t height) noexcept;
+    bool DestroyTexture(TextureHandle texture) noexcept;
     bool RenderIndexedMesh(MeshHandle mesh) noexcept;
     bool RenderIndexedMesh(MeshHandle mesh, const float* view_projection, const float* model) noexcept;
     // Draws all meshes in one render pass so depth testing is shared across the frame.

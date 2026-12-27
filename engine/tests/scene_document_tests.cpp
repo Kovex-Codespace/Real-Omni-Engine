@@ -2,6 +2,8 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 
@@ -86,6 +88,105 @@ int main() {
     require(empty.success && empty.document.objects.empty(), "empty v1 scene parses");
     require(!roe::LoadSceneDocumentFile("/nonexistent/scene.json").success,
             "missing file rejected");
+
+    // Material: parse, instantiate as ECS component, save/reload round-trip.
+    const std::string mat_json = R"({
+      "format": "roe-scene-preview", "version": 2,
+      "objects": [
+        {"name": "ColorOnly", "type": "Mesh", "primitiveType": "cube",
+         "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1],
+         "id": 10, "material": {"baseColor": [0.25, 0.5, 0.75], "baseColorTexture": null}},
+        {"name": "Textured", "type": "Mesh", "primitiveType": "plane",
+         "position": [2, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1],
+         "id": 11, "material": {"baseColor": [1, 0.9, 0.8, 0.5], "baseColorTexture": "Assets/checker.ppm"}}
+      ]})";
+    const auto mat_parsed = roe::ParseSceneDocument(mat_json);
+    require(mat_parsed.success, "material scene parses");
+    require(mat_parsed.document.objects[0].has_material &&
+                !mat_parsed.document.objects[0].material.HasTexture(),
+            "color-only material parsed");
+    require(near(mat_parsed.document.objects[0].material.base_color[0], 0.25f) &&
+                near(mat_parsed.document.objects[0].material.base_color[3], 1.0f),
+            "3-component baseColor defaults alpha to 1");
+    require(mat_parsed.document.objects[1].has_material &&
+                mat_parsed.document.objects[1].material.base_color_texture == "Assets/checker.ppm",
+            "textured material parsed");
+    require(near(mat_parsed.document.objects[1].material.base_color[3], 0.5f),
+            "4-component baseColor preserves alpha");
+
+    namespace fs = std::filesystem;
+    const fs::path temp_dir = fs::temp_directory_path() / "roe-scene-doc-mat-tests";
+    fs::remove_all(temp_dir);
+    fs::create_directories(temp_dir / "Assets");
+    const fs::path saved_path = temp_dir / "roundtrip.roe.scene.json";
+    require(roe::SaveSceneDocumentFile(saved_path.string(), mat_parsed.document, error),
+            "save scene document with materials");
+    const auto reloaded = roe::LoadSceneDocumentFile(saved_path.string());
+    require(reloaded.success && reloaded.document.objects.size() == 2,
+            "reload saved scene document");
+    roe::Scene mat_scene("MaterialRoundTrip");
+    const auto mat_entities = roe::InstantiateSceneDocument(mat_scene, reloaded.document, error);
+    require(mat_entities.size() == 2 && error.empty(), "instantiate reloaded material scene");
+    const auto* c_mat = mat_entities[0].GetComponent<roe::Material>();
+    const auto* t_mat = mat_entities[1].GetComponent<roe::Material>();
+    require(c_mat != nullptr && !c_mat->HasTexture() &&
+                near(c_mat->base_color[0], 0.25f) && near(c_mat->base_color[1], 0.5f) &&
+                near(c_mat->base_color[2], 0.75f) && near(c_mat->base_color[3], 1.0f),
+            "color-only Material survives save/reload/instantiate");
+    require(t_mat != nullptr && t_mat->base_color_texture == "Assets/checker.ppm" &&
+                near(t_mat->base_color[1], 0.9f) && near(t_mat->base_color[3], 0.5f),
+            "textured Material survives save/reload/instantiate");
+
+    // Malformed material rejections.
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"material":"bad"}]})")
+                 .success,
+            "non-object material rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"material":{"baseColor":[1.5,0,0]}}]})")
+                 .success,
+            "out-of-range baseColor rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"material":{"baseColor":[0.5,0.5]}}]})")
+                 .success,
+            "wrong baseColor length rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"material":{"baseColorTexture":123}}]})")
+                 .success,
+            "non-string baseColorTexture rejected");
+
+    // Texture reference containment checks.
+    const fs::path tex_file = temp_dir / "Assets" / "checker.ppm";
+    { std::ofstream(tex_file, std::ios::binary) << "P6\n1 1\n255\n\xff\x00\x00"; }
+    const fs::path outside_file = temp_dir / "outside.ppm";
+    { std::ofstream(outside_file, std::ios::binary) << "P6\n1 1\n255\n\x00\xff\x00"; }
+    require(roe::ResolveTextureAssetPath(temp_dir.string(), "Assets/checker.ppm").Ok(),
+            "valid Assets/ texture resolves");
+    require(roe::ResolveTextureAssetPath(temp_dir.string(), "checker.ppm").Ok(),
+            "bare texture name resolves under Assets/");
+    require(roe::ResolveTextureAssetPath(temp_dir.string(), "Assets/missing.ppm").status ==
+                roe::TextureRefStatus::MissingFile,
+            "missing texture reported as MissingFile");
+    require(roe::ResolveTextureAssetPath(temp_dir.string(), "../outside.ppm").status ==
+                roe::TextureRefStatus::OutsideProject,
+            "parent traversal rejected as OutsideProject");
+    require(roe::ResolveTextureAssetPath(temp_dir.string(), outside_file.string()).status ==
+                roe::TextureRefStatus::OutsideProject,
+            "absolute path rejected as OutsideProject");
+    require(roe::ResolveTextureAssetPath(temp_dir.string(), "Assets/bad.png").status ==
+                roe::TextureRefStatus::UnsupportedFormat,
+            "unsupported texture format rejected");
+#ifndef _WIN32
+    const fs::path escape_link = temp_dir / "Assets" / "link.ppm";
+    std::error_code ec;
+    fs::create_symlink(outside_file, escape_link, ec);
+    if (!ec) {
+        require(roe::ResolveTextureAssetPath(temp_dir.string(), "Assets/link.ppm").status ==
+                    roe::TextureRefStatus::OutsideProject,
+                "symlink escaping Assets/ rejected as OutsideProject");
+    }
+#endif
+    fs::remove_all(temp_dir);
 
     std::cout << "scene document tests passed\n";
     return 0;

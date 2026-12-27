@@ -24,7 +24,7 @@ MeshHandle UploadImportedMesh(VulkanBackend& backend, const ModelAsset& asset,
         for (const auto& vertex : source.vertices) {
             vertices.push_back({vertex.position.x, vertex.position.y, vertex.position.z,
                                 material.base_color[0], material.base_color[1],
-                                material.base_color[2]});
+                                material.base_color[2], vertex.uv_x, vertex.uv_y});
         }
     } catch (...) {
         return {};

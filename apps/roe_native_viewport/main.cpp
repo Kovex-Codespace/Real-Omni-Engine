@@ -6,6 +6,7 @@
 // models through the asset bridge when linked); without it, a demo cube.
 // Run with --frames N to exit after N presented frames (smoke check).
 #include "roe_camera.h"
+#include "roe_image.h"
 #include "roe_scene_document.h"
 #include "roe_vulkan_backend.h"
 #ifdef ROE_VIEWPORT_HAS_ASSETS
@@ -23,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -34,8 +36,8 @@ void OnFramebufferResize(GLFWwindow* window, int width, int height) {
                                     static_cast<std::uint32_t>(height < 0 ? 0 : height));
 }
 
-// Colored cube, 24 vertices so each face keeps its own color.
-roe::MeshHandle CreateCube(roe::VulkanBackend& backend) {
+// Colored (or white for Material modulation) cube, 24 vertices with per-face UVs.
+roe::MeshHandle CreateCube(roe::VulkanBackend& backend, bool white_vertices = false) {
     struct Face { float n[3]; float r, g, b; };
     const Face faces[6] = {
         {{0, 0, 1}, 0.90f, 0.30f, 0.25f},  {{0, 0, -1}, 0.25f, 0.55f, 0.90f},
@@ -51,12 +53,17 @@ roe::MeshHandle CreateCube(roe::VulkanBackend& backend) {
         float v[3] = {n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2],
                       n[0] * u[1] - n[1] * u[0]};
         const float corners[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+        const float uvs[4][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};
         for (int c = 0; c < 4; ++c) {
             auto& vertex = vertices[f * 4 + c];
             vertex.x = 0.5f * (n[0] + corners[c][0] * u[0] + corners[c][1] * v[0]);
             vertex.y = 0.5f * (n[1] + corners[c][0] * u[1] + corners[c][1] * v[1]);
             vertex.z = 0.5f * (n[2] + corners[c][0] * u[2] + corners[c][1] * v[2]);
-            vertex.r = faces[f].r; vertex.g = faces[f].g; vertex.b = faces[f].b;
+            vertex.r = white_vertices ? 1.0f : faces[f].r;
+            vertex.g = white_vertices ? 1.0f : faces[f].g;
+            vertex.b = white_vertices ? 1.0f : faces[f].b;
+            vertex.u = uvs[c][0];
+            vertex.v = uvs[c][1];
         }
         const std::uint32_t base = static_cast<std::uint32_t>(f * 4);
         const std::uint32_t quad[6] = {base, base + 1, base + 2, base, base + 2, base + 3};
@@ -67,10 +74,10 @@ roe::MeshHandle CreateCube(roe::VulkanBackend& backend) {
 
 roe::MeshHandle CreateGround(roe::VulkanBackend& backend) {
     const roe::MeshVertex vertices[4] = {
-        {-3.0f, -0.75f, -3.0f, 0.16f, 0.18f, 0.22f},
-        { 3.0f, -0.75f, -3.0f, 0.16f, 0.18f, 0.22f},
-        { 3.0f, -0.75f,  3.0f, 0.20f, 0.22f, 0.27f},
-        {-3.0f, -0.75f,  3.0f, 0.20f, 0.22f, 0.27f},
+        {-3.0f, -0.75f, -3.0f, 0.16f, 0.18f, 0.22f, 0.0f, 0.0f},
+        { 3.0f, -0.75f, -3.0f, 0.16f, 0.18f, 0.22f, 1.0f, 0.0f},
+        { 3.0f, -0.75f,  3.0f, 0.20f, 0.22f, 0.27f, 1.0f, 1.0f},
+        {-3.0f, -0.75f,  3.0f, 0.20f, 0.22f, 0.27f, 0.0f, 1.0f},
     };
     const std::uint32_t indices[6] = {0, 1, 2, 0, 2, 3};
     return backend.CreateMesh(vertices, 4, indices, 6);
@@ -82,19 +89,25 @@ std::array<float, 16> RotationY(float angle) {
 }
 
 
-roe::MeshHandle CreateSphere(roe::VulkanBackend& backend) {
+roe::MeshHandle CreateSphere(roe::VulkanBackend& backend, bool white_vertices = false) {
     constexpr int kRings = 12, kSegments = 20;
     std::vector<roe::MeshVertex> vertices;
     std::vector<std::uint32_t> indices;
     for (int ring = 0; ring <= kRings; ++ring) {
-        const float phi = 3.14159265f * static_cast<float>(ring) / kRings;
+        const float v_coord = static_cast<float>(ring) / kRings;
+        const float phi = 3.14159265f * v_coord;
         for (int seg = 0; seg <= kSegments; ++seg) {
-            const float theta = 2.0f * 3.14159265f * static_cast<float>(seg) / kSegments;
+            const float u_coord = static_cast<float>(seg) / kSegments;
+            const float theta = 2.0f * 3.14159265f * u_coord;
             roe::MeshVertex v{};
             v.x = std::sin(phi) * std::cos(theta);
             v.y = std::cos(phi);
             v.z = std::sin(phi) * std::sin(theta);
-            v.r = 0.47f; v.g = 0.66f; v.b = 0.91f;
+            v.r = white_vertices ? 1.0f : 0.47f;
+            v.g = white_vertices ? 1.0f : 0.66f;
+            v.b = white_vertices ? 1.0f : 0.91f;
+            v.u = u_coord;
+            v.v = v_coord;
             vertices.push_back(v);
         }
     }
@@ -108,10 +121,16 @@ roe::MeshHandle CreateSphere(roe::VulkanBackend& backend) {
                               indices.data(), static_cast<std::uint32_t>(indices.size()));
 }
 
-roe::MeshHandle CreatePlane(roe::VulkanBackend& backend) {
+roe::MeshHandle CreatePlane(roe::VulkanBackend& backend, bool white_vertices = false) {
     const roe::MeshVertex vertices[4] = {
-        {-0.5f, -0.5f, 0, 0.40f, 0.48f, 0.58f}, {0.5f, -0.5f, 0, 0.40f, 0.48f, 0.58f},
-        {0.5f, 0.5f, 0, 0.46f, 0.55f, 0.65f}, {-0.5f, 0.5f, 0, 0.46f, 0.55f, 0.65f},
+        {-0.5f, -0.5f, 0, white_vertices ? 1.0f : 0.40f, white_vertices ? 1.0f : 0.48f,
+         white_vertices ? 1.0f : 0.58f, 0.0f, 1.0f},
+        {0.5f, -0.5f, 0, white_vertices ? 1.0f : 0.40f, white_vertices ? 1.0f : 0.48f,
+         white_vertices ? 1.0f : 0.58f, 1.0f, 1.0f},
+        {0.5f, 0.5f, 0, white_vertices ? 1.0f : 0.46f, white_vertices ? 1.0f : 0.55f,
+         white_vertices ? 1.0f : 0.65f, 1.0f, 0.0f},
+        {-0.5f, 0.5f, 0, white_vertices ? 1.0f : 0.46f, white_vertices ? 1.0f : 0.55f,
+         white_vertices ? 1.0f : 0.65f, 0.0f, 0.0f},
     };
     const std::uint32_t indices[6] = {0, 1, 2, 0, 2, 3};
     return backend.CreateMesh(vertices, 4, indices, 6);
@@ -138,6 +157,37 @@ std::string BaseName(const std::string& path) {
     return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
+roe::TextureHandle LoadMaterialTexture(
+    roe::VulkanBackend& backend, const std::string& project_root, const std::string& ref,
+    const std::string& object_name,
+    std::unordered_map<std::string, roe::TextureHandle>& cache) {
+    const auto check = roe::ResolveTextureAssetPath(project_root, ref);
+    if (!check.Ok()) {
+        std::fprintf(stderr, "native viewport: material texture rejected on '%s': %s\n",
+                     object_name.c_str(), check.error.c_str());
+        return {};
+    }
+    const auto existing = cache.find(check.resolved_path);
+    if (existing != cache.end()) return existing->second;
+
+    roe::ImageData image;
+    std::string error;
+    if (!roe::LoadImageFile(check.resolved_path, image, error)) {
+        std::fprintf(stderr, "native viewport: failed to load texture '%s' on '%s': %s\n",
+                     ref.c_str(), object_name.c_str(), error.c_str());
+        return {};
+    }
+    const roe::TextureHandle handle =
+        backend.CreateTexture(image.pixels.data(), image.width, image.height);
+    if (!handle.IsValid()) {
+        std::fprintf(stderr, "native viewport: GPU texture upload failed for '%s'\n",
+                     ref.c_str());
+        return {};
+    }
+    cache.emplace(check.resolved_path, handle);
+    return handle;
+}
+
 #ifdef ROE_VIEWPORT_HAS_ASSETS
 roe::Mat4 NodeWorldMatrix(const roe::ModelAsset& asset, std::int32_t index, int depth) {
     if (index < 0 || depth > 64 ||
@@ -149,29 +199,37 @@ roe::Mat4 NodeWorldMatrix(const roe::ModelAsset& asset, std::int32_t index, int 
 }
 #endif
 
-// Builds the draw list for an editor scene document. Imported models render
-// their real meshes when the asset bridge is linked; otherwise (or when the
-// file cannot be imported) a placeholder cube marks the object and the
-// reason is printed -- never a silent substitution.
-std::vector<roe::MeshDraw> BuildSceneDraws(roe::VulkanBackend& backend,
-                                           const roe::SceneDocument& document,
-                                           const std::vector<roe::Entity>& entities,
-                                           const std::string& project_root,
-                                           roe::MeshHandle cube, roe::MeshHandle sphere,
-                                           roe::MeshHandle plane) {
+// Builds the draw list for an editor scene document. Primitives with a Material
+// component use white-vertex meshes so baseColor and baseColorTexture apply
+// cleanly; imported models render their real meshes when the asset bridge is
+// linked, otherwise a placeholder cube marks the object and the reason is printed.
+std::vector<roe::MeshDraw> BuildSceneDraws(
+    roe::VulkanBackend& backend, const roe::SceneDocument& document,
+    const std::vector<roe::Entity>& entities, const std::string& project_root,
+    roe::MeshHandle cube, roe::MeshHandle sphere, roe::MeshHandle plane,
+    roe::MeshHandle mat_cube, roe::MeshHandle mat_sphere, roe::MeshHandle mat_plane,
+    std::unordered_map<std::string, roe::TextureHandle>& texture_cache) {
     std::vector<roe::MeshDraw> draws;
-#ifndef ROE_VIEWPORT_HAS_ASSETS
-    (void)backend;
-    (void)project_root;
-#endif
     for (std::size_t i = 0; i < document.objects.size(); ++i) {
         const roe::SceneDocumentObject& object = document.objects[i];
         const roe::Mat4 world = entities[i].WorldMatrix();
+        const roe::Material* material = entities[i].GetComponent<roe::Material>();
         if (object.primitive_type == "cube" || object.primitive_type == "sphere" ||
             object.primitive_type == "plane") {
             roe::MeshDraw draw;
-            draw.mesh = object.primitive_type == "cube" ? cube
-                        : object.primitive_type == "sphere" ? sphere : plane;
+            if (material) {
+                draw.mesh = object.primitive_type == "cube" ? mat_cube
+                            : object.primitive_type == "sphere" ? mat_sphere : mat_plane;
+                draw.base_color = material->base_color;
+                if (material->HasTexture()) {
+                    draw.texture = LoadMaterialTexture(
+                        backend, project_root, material->base_color_texture, object.name,
+                        texture_cache);
+                }
+            } else {
+                draw.mesh = object.primitive_type == "cube" ? cube
+                            : object.primitive_type == "sphere" ? sphere : plane;
+            }
             const float size = object.primitive_type == "cube" ? 1.5f
                                : object.primitive_type == "sphere" ? 0.8f : 8.0f;
             draw.model = ToArray(world * ScaleMatrix(size, size, size));
@@ -186,6 +244,12 @@ std::vector<roe::MeshDraw> BuildSceneDraws(roe::VulkanBackend& backend,
             roe::ModelAsset asset;
             const roe::ImportResult imported = roe::ImportModel(resolved, asset);
             if (imported.success && asset.IsValid()) {
+                roe::TextureHandle override_texture{};
+                if (material && material->HasTexture()) {
+                    override_texture = LoadMaterialTexture(
+                        backend, project_root, material->base_color_texture, object.name,
+                        texture_cache);
+                }
                 std::vector<roe::MeshHandle> meshes;
                 for (std::uint32_t m = 0; m < asset.meshes.size(); ++m)
                     meshes.push_back(roe::UploadImportedMesh(backend, asset, m));
@@ -198,6 +262,10 @@ std::vector<roe::MeshDraw> BuildSceneDraws(roe::VulkanBackend& backend,
                         roe::MeshDraw draw;
                         draw.mesh = meshes[mesh_index];
                         draw.model = ToArray(node_world);
+                        if (material) {
+                            draw.base_color = material->base_color;
+                            draw.texture = override_texture;
+                        }
                         draws.push_back(draw);
                         drew_model = true;
                     }
@@ -217,7 +285,8 @@ std::vector<roe::MeshDraw> BuildSceneDraws(roe::VulkanBackend& backend,
 #endif
         if (!drew_model) {
             roe::MeshDraw draw;
-            draw.mesh = cube;
+            draw.mesh = material ? mat_cube : cube;
+            if (material) draw.base_color = material->base_color;
             draw.model = ToArray(world);
             draws.push_back(draw);
         }
@@ -324,7 +393,11 @@ int main(int argc, char** argv) {
     const auto ground = CreateGround(backend);
     const auto sphere = CreateSphere(backend);
     const auto plane = CreatePlane(backend);
-    if (!cube.IsValid() || !ground.IsValid() || !sphere.IsValid() || !plane.IsValid()) {
+    const auto mat_cube = CreateCube(backend, true);
+    const auto mat_sphere = CreateSphere(backend, true);
+    const auto mat_plane = CreatePlane(backend, true);
+    if (!cube.IsValid() || !ground.IsValid() || !sphere.IsValid() || !plane.IsValid() ||
+        !mat_cube.IsValid() || !mat_sphere.IsValid() || !mat_plane.IsValid()) {
         std::fprintf(stderr, "failed to upload viewport meshes\n");
         glfwDestroyWindow(window); glfwTerminate();
         return 1;
@@ -333,10 +406,12 @@ int main(int argc, char** argv) {
     roe::Camera camera;
     camera.position = {0.0f, 1.6f, 4.2f};
     camera.target = {0.0f, 0.0f, 0.0f};
+    std::unordered_map<std::string, roe::TextureHandle> texture_cache;
     std::vector<roe::MeshDraw> scene_draws;
     if (scene_mode) {
         scene_draws = BuildSceneDraws(backend, document, scene_entities, project_root,
-                                      cube, sphere, plane);
+                                      cube, sphere, plane, mat_cube, mat_sphere, mat_plane,
+                                      texture_cache);
         if (document.has_camera) {
             camera.position = document.camera_position;
             camera.target = document.camera_target;
@@ -360,7 +435,8 @@ int main(int argc, char** argv) {
             camera.position = {center.x + radius * 1.4f, center.y + radius,
                                center.z + radius * 1.8f};
         }
-        std::printf("native viewport: %zu draw(s)\n", scene_draws.size());
+        std::printf("native viewport: %zu draw(s), %zu texture(s)\n", scene_draws.size(),
+                    texture_cache.size());
     }
     long presented = 0;
     while (!glfwWindowShouldClose(window)) {
@@ -401,6 +477,8 @@ int main(int argc, char** argv) {
         }
     }
     std::printf("presented %ld frame(s), closing\n", presented);
+    for (const auto& entry : texture_cache) backend.DestroyTexture(entry.second);
+    texture_cache.clear();
     backend.Shutdown(); // destroys swapchain and surface before the window
     glfwDestroyWindow(window);
     glfwTerminate();
