@@ -200,6 +200,51 @@ int main() {
                 mat_broken_jpg_res.err.find("invalid texture image") != std::string::npos,
             "broken JPG texture fails roe check with clear error");
 
+    // check: 2D sprite texture references (valid, missing, outside, broken).
+    const fs::path sprite_ok = base / "sprite-ok.json";
+    { std::ofstream(sprite_ok)
+        << "{\"format\":\"roe-scene-preview\",\"version\":3,\"objects\":["
+           "{\"name\":\"Hero\",\"type\":\"Sprite2D\",\"position\":[0,0,0],"
+           "\"rotation\":[0,0,0],\"scale\":[1,1,1],\"id\":1,"
+           "\"sprite\":{\"texture\":\"Assets/pic.png\",\"size\":[2,1],\"order\":4}}]}"; }
+    const auto sprite_ok_res = run({"check", sprite_ok.string(), "--project", project.string()});
+    require(sprite_ok_res.code == 0, "valid sprite texture passes roe check");
+    require(sprite_ok_res.out.find("sprite=Assets/pic.png, order=4") != std::string::npos,
+            "sprite summary printed by roe check");
+
+    const fs::path sprite_missing = base / "sprite-missing.json";
+    { std::ofstream(sprite_missing)
+        << "{\"format\":\"roe-scene-preview\",\"version\":3,\"objects\":["
+           "{\"name\":\"Hero\",\"id\":1,"
+           "\"sprite\":{\"texture\":\"Assets/nope.png\",\"size\":[1,1],\"order\":0}}]}"; }
+    const auto sprite_missing_res =
+        run({"check", sprite_missing.string(), "--project", project.string()});
+    require(sprite_missing_res.code == 1 &&
+                sprite_missing_res.err.find("missing texture") != std::string::npos,
+            "missing sprite texture fails with clear error");
+
+    const fs::path sprite_escape = base / "sprite-escape.json";
+    { std::ofstream(sprite_escape)
+        << "{\"format\":\"roe-scene-preview\",\"version\":3,\"objects\":["
+           "{\"name\":\"Hero\",\"id\":1,"
+           "\"sprite\":{\"texture\":\"../outside.ppm\",\"size\":[1,1],\"order\":0}}]}"; }
+    const auto sprite_escape_res =
+        run({"check", sprite_escape.string(), "--project", project.string()});
+    require(sprite_escape_res.code == 1 &&
+                sprite_escape_res.err.find("outside the project") != std::string::npos,
+            "escaping sprite texture fails with clear error");
+
+    const fs::path sprite_broken = base / "sprite-broken.json";
+    { std::ofstream(sprite_broken)
+        << "{\"format\":\"roe-scene-preview\",\"version\":3,\"objects\":["
+           "{\"name\":\"Hero\",\"id\":1,"
+           "\"sprite\":{\"texture\":\"Assets/broken.jpg\",\"size\":[1,1],\"order\":0}}]}"; }
+    const auto sprite_broken_res =
+        run({"check", sprite_broken.string(), "--project", project.string()});
+    require(sprite_broken_res.code == 1 &&
+                sprite_broken_res.err.find("invalid sprite texture image") != std::string::npos,
+            "broken sprite image fails roe check with clear error");
+
 #ifndef _WIN32
     std::error_code sym_ec;
     fs::create_symlink(outside_tex, project / "Assets" / "escape-link.ppm", sym_ec);

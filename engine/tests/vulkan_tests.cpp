@@ -2,6 +2,10 @@
 #include "roe_camera.h"
 #include "roe_image.h"
 #include "roe_scene_document.h"
+#include "roe_sprite_renderer.h"
+#include "roe_sprite_vulkan.h"
+
+#include <unordered_map>
 
 #include <array>
 #include <cmath>
@@ -322,6 +326,122 @@ int main() {
             "BMP bottom-left texel is yellow");
     require(near_u8(b_br[0], 0) && near_u8(b_br[1], 0) && near_u8(b_br[2], 0),
             "BMP bottom-right texel is black");
+
+    // 2D sprites through the existing indexed-mesh entry: sorted draw order
+    // decides which overlapping sprite appears on top, and size/position map
+    // the sprite texture onto the right pixels.
+    {
+        auto write_ppm = [&](const fs::path& path, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+            const std::uint8_t bytes[] = {'P', '6', '\n', '1', ' ', '1', '\n', '2', '5', '5', '\n', r, g, b};
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(bytes), sizeof(bytes));
+            return static_cast<bool>(out);
+        };
+        require(write_ppm(temp_dir / "Assets" / "red.ppm", 255, 0, 0) &&
+                    write_ppm(temp_dir / "Assets" / "blue.ppm", 0, 0, 255),
+                "write 2D sprite fixtures");
+        const auto sprite_quad = roe::CreateSpriteQuadMesh(backend);
+        require(sprite_quad.IsValid(), "create sprite quad mesh");
+        std::unordered_map<std::string, roe::TextureHandle> sprite_textures;
+        roe::Camera ortho;
+        ortho.projection = roe::CameraProjection::Orthographic;
+        ortho.orthographic_height = 2.0f;
+        ortho.near_plane = 0.1f;
+        ortho.far_plane = 100.0f;
+        ortho.position = {0.0f, 0.0f, 10.0f};
+        ortho.target = {0.0f, 0.0f, 0.0f};
+        roe::Mat4 ortho_view{}, ortho_projection{};
+        require(ortho.ViewMatrix(ortho_view) && ortho.ProjectionMatrix(1.0f, ortho_projection),
+                "build 2D orthographic camera");
+        const roe::Mat4 ortho_vp = ortho_projection * ortho_view;
+
+        roe::Scene sprite_scene("SpritePixel");
+        auto red = sprite_scene.CreateEntity("Red");
+        auto blue = sprite_scene.CreateEntity("Blue");
+        roe::Sprite2D red_sprite;
+        red_sprite.texture = "Assets/red.ppm";
+        red_sprite.width = 1.0f;
+        red_sprite.height = 1.0f;
+        red_sprite.sort_order = 1;
+        roe::Sprite2D blue_sprite = red_sprite;
+        blue_sprite.texture = "Assets/blue.ppm";
+        blue_sprite.sort_order = 2;
+        red.AddComponent<roe::Sprite2D>(red_sprite);
+        blue.AddComponent<roe::Sprite2D>(blue_sprite);
+        auto render_sprites_from_scene = [&]() {
+            std::vector<roe::MeshDraw> sprite_draws;
+            std::string sprite_error;
+            require(roe::AppendSceneSpriteDraws(backend, sprite_scene.Entities(),
+                                                temp_dir.string(), sprite_quad,
+                                                sprite_textures, sprite_draws, nullptr,
+                                                &sprite_error),
+                    "append 2D sprite draws through the existing draw list");
+            require(!sprite_draws.empty() && sprite_draws.back().overlay2d,
+                    "sprite draws use the 2D overlay pipeline flag");
+            require(backend.ClearOffscreenTarget(0.05f, 0.05f, 0.05f, 1.0f),
+                    "clear before 2D sprite draw");
+            require(backend.RenderIndexedMeshes(sprite_draws.data(),
+                                                static_cast<std::uint32_t>(sprite_draws.size()),
+                                                ortho_vp.values),
+                    "render 2D sprites through RenderIndexedMeshes");
+        };
+        render_sprites_from_scene();
+        std::array<std::uint8_t, 4> center{};
+        require(backend.ReadPixel(32, 32, center), "read overlapping sprite pixel");
+        require(center[2] > 200 && center[0] < 40,
+                "higher sort_order sprite (blue) covers lower sort_order sprite (red)");
+        // Swapping the order flips what is in front without moving anything.
+        red.GetComponent<roe::Sprite2D>()->sort_order = 3;
+        render_sprites_from_scene();
+        require(backend.ReadPixel(32, 32, center), "read pixel after order swap");
+        require(center[0] > 200 && center[2] < 40,
+                "swapped sort_order puts red sprite in front");
+
+        // Size and position: a 0.5x0.5 sprite centered at x=0.5 covers only
+        // the right-middle pixels; the left side remains the clear color.
+        roe::Scene placed_scene("SpritePlacement");
+        auto placed = placed_scene.CreateEntity("Placed");
+        placed.LocalTransform()->position = {0.5f, 0.0f, 0.0f};
+        roe::Sprite2D placed_sprite;
+        placed_sprite.texture = "Assets/red.ppm";
+        placed_sprite.width = 0.5f;
+        placed_sprite.height = 0.5f;
+        placed_sprite.sort_order = 0;
+        placed.AddComponent<roe::Sprite2D>(placed_sprite);
+        std::vector<roe::MeshDraw> placed_draws;
+        std::string placed_error;
+        require(roe::AppendSceneSpriteDraws(backend, placed_scene.Entities(),
+                                            temp_dir.string(), sprite_quad, sprite_textures,
+                                            placed_draws, nullptr, &placed_error),
+                "append placed sprite draw");
+        require(backend.ClearOffscreenTarget(0.05f, 0.05f, 0.05f, 1.0f),
+                "clear before placed sprite draw");
+        require(backend.RenderIndexedMeshes(placed_draws.data(), 1, ortho_vp.values),
+                "render placed 2D sprite");
+        std::array<std::uint8_t, 4> inside{}, outside{};
+        require(backend.ReadPixel(48, 32, inside) && backend.ReadPixel(16, 32, outside),
+                "read placed sprite pixels");
+        require(inside[0] > 200 && inside[2] < 40 &&
+                    outside[0] >= 12 && outside[0] <= 14 && outside[2] >= 12 && outside[2] <= 14,
+                "sprite size and position map onto the expected pixels");
+
+        // A sprite pointing at a missing image fails the draw with an error.
+        roe::Scene missing_scene("MissingSprite");
+        auto missing = missing_scene.CreateEntity("Missing");
+        roe::Sprite2D missing_sprite = red_sprite;
+        missing_sprite.texture = "Assets/missing.png";
+        missing.AddComponent<roe::Sprite2D>(missing_sprite);
+        std::vector<roe::MeshDraw> missing_draws;
+        std::string missing_error;
+        require(!roe::AppendSceneSpriteDraws(backend, missing_scene.Entities(),
+                                             temp_dir.string(), sprite_quad, sprite_textures,
+                                             missing_draws, nullptr, &missing_error) &&
+                    !missing_error.empty(),
+                "missing sprite image is rejected before drawing");
+        for (const auto& entry : sprite_textures) backend.DestroyTexture(entry.second);
+        sprite_textures.clear();
+        require(backend.DestroyMesh(sprite_quad), "destroy sprite quad mesh");
+    }
 
     // Stale/invalid texture handle checks.
     require(!backend.DestroyTexture({ppm_tex.index, ppm_tex.generation + 1}),
