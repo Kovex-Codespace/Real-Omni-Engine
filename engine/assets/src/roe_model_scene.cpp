@@ -242,10 +242,11 @@ ModelInstantiateResult InstantiateModel(Scene& scene,std::shared_ptr<const Model
   result.instance.nodes.reserve(asset->nodes.size());
   for(const auto& source:asset->nodes){
    auto node=scene.CreateEntity(source.name.empty()?"Model Node":source.name.c_str());
+   // Register before anything can fail, so cleanup cannot miss it.
+   result.instance.nodes.push_back(node);
    if (!apply_imported_transform(node, source.local_transform))
        throw std::runtime_error("Imported node has a singular or invalid transform: " + source.name);
    node.AddComponent<ImportedNodeTransform>(ImportedNodeTransform{source.local_transform});
-   result.instance.nodes.push_back(node);
   }
   for(std::size_t i=0;i<asset->nodes.size();++i){
    const auto parent=asset->nodes[i].parent;
@@ -256,6 +257,7 @@ ModelInstantiateResult InstantiateModel(Scene& scene,std::shared_ptr<const Model
   for(std::size_t i=0;i<asset->nodes.size();++i){
    for(const auto mesh_index:asset->nodes[i].mesh_indices){
     auto mesh=scene.CreateEntity(asset->meshes[mesh_index].name.empty()?"Mesh":asset->meshes[mesh_index].name.c_str());
+    result.instance.mesh_entities.push_back(mesh);
     if(!mesh.SetParent(result.instance.nodes[i]))throw std::runtime_error("Failed to attach imported mesh.");
     mesh.AddComponent<ImportedMeshComponent>(ImportedMeshComponent{asset,mesh_index});
     // The model's own material rides on the mesh entity: base color always,
@@ -267,7 +269,6 @@ ModelInstantiateResult InstantiateModel(Scene& scene,std::shared_ptr<const Model
      material.base_color[static_cast<std::size_t>(c)]=
       std::clamp(model_material.base_color[c],0.0f,1.0f);
     mesh.AddComponent<Material>(material);
-    result.instance.mesh_entities.push_back(mesh);
    }
   }
   result.success=result.instance.IsValid();

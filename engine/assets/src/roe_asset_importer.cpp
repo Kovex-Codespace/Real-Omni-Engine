@@ -25,7 +25,6 @@ void read_node(const aiNode* s,std::int32_t parent,const std::vector<std::uint32
  out.push_back(std::move(n));
  for(unsigned i=0;i<s->mNumChildren;++i)read_node(s->mChildren[i],index,remap,out);
 }
-}
 // Assimp's default IO follows external references in a model file
 // (glTF buffers/images) wherever they point, including "../" escapes
 // and absolute paths. Scan glTF "uri" values before handing the file
