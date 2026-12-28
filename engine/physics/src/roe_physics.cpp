@@ -314,13 +314,21 @@ bool PhysicsWorld::SetGravity(Vec3 gravity) noexcept {
 std::optional<std::size_t> PhysicsWorld::AddBody(const PhysicsBody& body) {
     std::string error;
     if (!IsValidPhysicsBody(body, error)) return std::nullopt;
-    bodies_.push_back(body);
+    PhysicsBody stored = body;
+    if (stored.plane2d) {
+        stored.plane_z = stored.position.z;
+        stored.rigid.velocity.z = 0.0f;
+        stored.rotation.x = 0.0f;
+        stored.rotation.y = 0.0f;
+    }
+    bodies_.push_back(stored);
     return bodies_.size() - 1;
 }
 
 bool PhysicsWorld::SetVelocity(std::size_t index, Vec3 velocity) noexcept {
     if (index >= bodies_.size() || bodies_[index].rigid.is_static) return false;
     if (!Finite(velocity) || Length(velocity) > kMaxSpeed) return false;
+    if (bodies_[index].plane2d) velocity.z = 0.0f;
     bodies_[index].rigid.velocity = velocity;
     return true;
 }
@@ -331,6 +339,7 @@ bool PhysicsWorld::ApplyImpulse(std::size_t index, Vec3 impulse) noexcept {
     PhysicsBody& body = bodies_[index];
     body.rigid.velocity =
         Add(body.rigid.velocity, Scale(impulse, 1.0f / body.rigid.mass));
+    if (body.plane2d) body.rigid.velocity.z = 0.0f;
     CapSpeed(body.rigid.velocity);
     return true;
 }
@@ -369,6 +378,13 @@ void PhysicsWorld::Substep(float dt) noexcept {
             body.rigid.velocity = {};
         }
     }
+    for (PhysicsBody& body : bodies_) {
+        if (!body.plane2d) continue;
+        body.position.z = body.plane_z;
+        body.rigid.velocity.z = 0.0f;
+        body.rotation.x = 0.0f;
+        body.rotation.y = 0.0f;
+    }
     std::vector<Basis> bases;
     bases.reserve(bodies_.size());
     for (const PhysicsBody& body : bodies_) bases.push_back(BasisFromRotation(body.rotation));
@@ -384,6 +400,13 @@ void PhysicsWorld::Substep(float dt) noexcept {
         }
     }
     for (PhysicsBody& body : bodies_) {
+        if (body.plane2d) {
+            // Contact push-out must not leave the authored 2D plane.
+            body.position.z = body.plane_z;
+            body.rigid.velocity.z = 0.0f;
+            body.rotation.x = 0.0f;
+            body.rotation.y = 0.0f;
+        }
         if (!body.rigid.is_static) {
             if (!Finite(body.position)) {
                 body.position = {};
@@ -449,6 +472,22 @@ bool BuildPhysicsWorldFromDocument(const SceneDocument& document, PhysicsWorld& 
         body.collider.radius =
             p.radius * std::max(std::fabs(s.x), std::max(std::fabs(s.y), std::fabs(s.z)));
         body.collider.offset = p.offset;
+        // 2D physics: a sprite with physics (or an explicit plane2d flag)
+        // stays on its authored plane; the collider box follows the
+        // sprite size so authors do not size it twice.
+        body.plane2d = p.plane2d || object.has_sprite;
+        if (body.plane2d) {
+            body.plane_z = body.position.z;
+            body.rigid.velocity.z = 0.0f;
+            body.rotation.x = 0.0f;
+            body.rotation.y = 0.0f;
+            if (object.has_sprite && body.collider.shape == ColliderShape::Box) {
+                body.collider.half_extents = {
+                    object.sprite.width * std::fabs(s.x) * 0.5f,
+                    object.sprite.height * std::fabs(s.y) * 0.5f,
+                    std::max(body.collider.half_extents.z, 0.05f)};
+            }
+        }
         std::string body_error;
         if (!IsValidPhysicsBody(body, body_error)) {
             error = "invalid physics on object " + object.name + ": " + body_error;

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace roe {
 namespace {
@@ -141,6 +142,168 @@ bool BuildSpriteModelMatrix(const Vec3& position, float width, float height,
     return true;
 }
 
+
+void SpriteBounds2D::Include(float x, float y, float half_width,
+                             float half_height,
+                             float rotation_z_radians) noexcept {
+    if (!std::isfinite(x) || !std::isfinite(y) ||
+        !std::isfinite(half_width) || !std::isfinite(half_height) ||
+        !std::isfinite(rotation_z_radians)) {
+        return;
+    }
+    const float c = std::fabs(std::cos(rotation_z_radians));
+    const float s = std::fabs(std::sin(rotation_z_radians));
+    const float hx = c * std::fabs(half_width) + s * std::fabs(half_height);
+    const float hy = s * std::fabs(half_width) + c * std::fabs(half_height);
+    if (empty) {
+        min_x = x - hx; max_x = x + hx;
+        min_y = y - hy; max_y = y + hy;
+        empty = false;
+    } else {
+        min_x = std::min(min_x, x - hx); max_x = std::max(max_x, x + hx);
+        min_y = std::min(min_y, y - hy); max_y = std::max(max_y, y + hy);
+    }
+}
+
+float OrthographicHeightForBounds(const SpriteBounds2D& bounds, float aspect,
+                                  float margin) noexcept {
+    float height = bounds.Height();
+    if (std::isfinite(aspect) && aspect > 0.0f) {
+        height = std::max(height, bounds.Width() / aspect);
+    }
+    if (!std::isfinite(height) || height < 1.0f) height = 1.0f;
+    if (!std::isfinite(margin) || margin < 1.0f) margin = 1.0f;
+    return height * margin;
+}
+
+namespace {
+// 3x5 glyphs, rows top to bottom, '1' = filled. Lowercase maps to the
+// uppercase glyph. Unknown printable characters render as '?'.
+const char* GlyphRows(char raw) noexcept {
+    char c = raw;
+    if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    switch (c) {
+        case ' ': return "000000000000000";
+        case 'A': return "010101111101101";
+        case 'B': return "110101110101110";
+        case 'C': return "011100100100011";
+        case 'D': return "110101101101110";
+        case 'E': return "111100110100111";
+        case 'F': return "111100110100100";
+        case 'G': return "011100101101011";
+        case 'H': return "101101111101101";
+        case 'I': return "111010010010111";
+        case 'J': return "001001001101010";
+        case 'K': return "101101110101101";
+        case 'L': return "100100100100111";
+        case 'M': return "101111111101101";
+        case 'N': return "101111111111101";
+        case 'O': return "010101101101010";
+        case 'P': return "110101110100100";
+        case 'Q': return "010101101110011";
+        case 'R': return "110101110101101";
+        case 'S': return "011100010001110";
+        case 'T': return "111010010010010";
+        case 'U': return "101101101101111";
+        case 'V': return "101101101101010";
+        case 'W': return "101101111111101";
+        case 'X': return "101101010101101";
+        case 'Y': return "101101010010010";
+        case 'Z': return "111001010100111";
+        case '0': return "111101101101111";
+        case '1': return "010110010010111";
+        case '2': return "110001010100111";
+        case '3': return "110001010001110";
+        case '4': return "101101111001001";
+        case '5': return "111100110001110";
+        case '6': return "011100110101010";
+        case '7': return "111001010010010";
+        case '8': return "010101010101010";
+        case '9': return "010101011001110";
+        case '.': return "000000000000010";
+        case ',': return "000000000010100";
+        case ':': return "000010000010000";
+        case ';': return "000010000010100";
+        case '!': return "010010010000010";
+        case '?': return "110001010000010";
+        case '-': return "000000111000000";
+        case '+': return "000010111010000";
+        case '*': return "101010101000000";
+        case '/': return "001001010100100";
+        case '\\': return "100100010001001";
+        case '=': return "000111000111000";
+        case '(': return "001010010010001";
+        case ')': return "100010010010100";
+        case '[': return "011010010010011";
+        case ']': return "110010010010110";
+        case '{': return "001010110010001";
+        case '}': return "100010011010100";
+        case '%': return "101001010100101";
+        case '\'': return "010010100000000";
+        case '"': return "101101000000000";
+        case '_': return "000000000000111";
+        case '<': return "001010100010001";
+        case '>': return "100010001010100";
+        case '#': return "101111101111101";
+        case '@': return "010101111100011";
+        case '$': return "011110010011110";
+        case '&': return "010101010101011";
+        case '|': return "010010010010010";
+        case '~': return "000011110000000";
+        case '`': return "100010000000000";
+        case '^': return "010101000000000";
+        default: return "110001010000010";
+    }
+}
+} // namespace
+
+float TextWorldWidth(const std::string& text, float size) noexcept {
+    if (text.empty() || !std::isfinite(size) || size <= 0.0f) return 0.0f;
+    // Cell is 4 wide (3 glyph + 1 gap), glyph height 5: width per char
+    // is size * 4/5, minus the trailing gap.
+    const float cells = static_cast<float>(text.size()) * 4.0f - 1.0f;
+    return size * cells / 5.0f;
+}
+
+bool RenderTextImage(const std::string& text, ImageData& out,
+                     std::string* error) {
+    out.Clear();
+    Text2D probe;
+    probe.text = text;
+    std::string local_error;
+    if (!IsValidText2D(probe, local_error)) {
+        if (error) *error = local_error;
+        return false;
+    }
+    constexpr std::uint32_t kScale = 4; // pixels per glyph cell
+    const std::uint32_t width =
+        static_cast<std::uint32_t>(text.size() * 4 - 1) * kScale;
+    const std::uint32_t height = kTextGlyphPixelHeight * kScale;
+    out.width = width;
+    out.height = height;
+    out.pixels.assign(static_cast<std::size_t>(width) * height * 4, 0);
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char* rows = GlyphRows(text[i]);
+        for (std::uint32_t gy = 0; gy < 5; ++gy) {
+            for (std::uint32_t gx = 0; gx < 3; ++gx) {
+                if (rows[gy * 3 + gx] != '1') continue;
+                for (std::uint32_t py = 0; py < kScale; ++py) {
+                    for (std::uint32_t px = 0; px < kScale; ++px) {
+                        const std::uint32_t x =
+                            (static_cast<std::uint32_t>(i) * 4 + gx) * kScale + px;
+                        const std::uint32_t y = gy * kScale + py;
+                        std::uint8_t* pixel =
+                            &out.pixels[(static_cast<std::size_t>(y) * width + x) * 4];
+                        pixel[0] = pixel[1] = pixel[2] = pixel[3] = 255;
+                    }
+                }
+            }
+        }
+    }
+    if (error) error->clear();
+    return out.IsValid();
+}
+
 bool CollectSpriteDraws(const std::vector<Entity>& entities,
                         std::vector<SpriteDrawItem>& out,
                         std::string* error) {
@@ -149,7 +312,60 @@ bool CollectSpriteDraws(const std::vector<Entity>& entities,
         for (std::uint32_t index = 0; index < entities.size(); ++index) {
             const Entity& entity = entities[index];
             const Sprite2D* sprite = entity.GetComponent<Sprite2D>();
-            if (!sprite) continue;
+            const Text2D* text = entity.GetComponent<Text2D>();
+            if (!sprite && !text) continue;
+            if (text && !sprite) {
+                std::string local_error;
+                if (!IsValidText2D(*text, local_error)) {
+                    if (error) {
+                        *error = local_error + " on object " +
+                                 std::string(entity.IsValid() ? entity.Name()
+                                                              : "(invalid entity)");
+                    }
+                    return false;
+                }
+                if (const Transform* transform = entity.LocalTransform();
+                    !transform || !IsValidSpriteTransform(*transform, local_error)) {
+                    if (error) {
+                        *error = (local_error.empty() ? "text transform is invalid"
+                                                      : local_error) +
+                                 " on object " +
+                                 std::string(entity.IsValid() ? entity.Name()
+                                                              : "(invalid entity)");
+                    }
+                    return false;
+                }
+                Mat4 size = Mat4::Identity();
+                size.values[0] = TextWorldWidth(text->text, text->size);
+                size.values[5] = text->size;
+                const Mat4 model = entity.WorldMatrix() * size;
+                SpriteDrawItem item;
+                item.entity = entity.Id();
+                item.sort_order = text->sort_order;
+                item.source_index = index;
+                item.is_text = true;
+                item.base_color = text->color;
+                item.text_content = text->text;
+                std::string image_error;
+                if (!RenderTextImage(text->text, item.generated_image,
+                                     &image_error)) {
+                    if (error) *error = image_error;
+                    return false;
+                }
+                for (int i = 0; i < 16; ++i) {
+                    if (!std::isfinite(model.values[i])) {
+                        if (error) {
+                            *error = "text transform produced a non-finite "
+                                     "matrix on object " +
+                                     std::string(entity.Name());
+                        }
+                        return false;
+                    }
+                    item.model[static_cast<std::size_t>(i)] = model.values[i];
+                }
+                out.push_back(std::move(item));
+                continue;
+            }
             std::string local_error;
             if (!IsValidSprite2D(*sprite, local_error)) {
                 if (error) {
