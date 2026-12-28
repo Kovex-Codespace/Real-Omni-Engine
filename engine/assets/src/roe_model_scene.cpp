@@ -93,8 +93,43 @@ bool IsPortableModelSource(const std::string& source) noexcept {
 
 bool ResolveModelSourcePath(const std::string& project_root, const std::string& source, std::string& out) {
     if (project_root.empty() || !IsPortableModelSource(source)) return false;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path canonical_root = fs::canonical(fs::path(project_root), ec);
+    if (ec || !fs::is_directory(canonical_root, ec)) return false;
+    const auto within = [](const fs::path& base, const fs::path& target) {
+        auto b = base.begin();
+        auto t = target.begin();
+        for (; b != base.end(); ++b, ++t) {
+            if (t == target.end() || *b != *t) return false;
+        }
+        return true;
+    };
+    // Same containment rule as textures: Assets/ itself and the model
+    // file must resolve inside the project, so a symlink such as
+    // Assets/evil.glb -> /outside/evil.glb cannot smuggle a model in.
+    const fs::path canonical_assets = fs::weakly_canonical(canonical_root / "Assets", ec);
+    if (ec || !within(canonical_root, canonical_assets) ||
+        canonical_assets == canonical_root) {
+        return false;
+    }
     const auto parts = split_path_components(source);
-    std::filesystem::path resolved(project_root);
+    fs::path candidate = canonical_root;
+    if (parts.size() >= 2 && parts[0] == "Assets") {
+        for (const auto& part : parts) candidate /= part;
+    } else {
+        candidate /= "Assets";
+        for (const auto& part : parts) candidate /= part;
+    }
+    const fs::path canonical_candidate = fs::weakly_canonical(candidate, ec);
+    if (ec || !within(canonical_assets, canonical_candidate) ||
+        canonical_candidate == canonical_assets) {
+        return false;
+    }
+    // Keep the caller's spelling for the reported path (tests and error
+    // messages compare against project/Assets/<name>), but only after
+    // containment above has passed.
+    fs::path resolved(project_root);
     if (parts.size() >= 2 && parts[0] == "Assets") {
         for (const auto& part : parts) resolved /= part;
     } else {
@@ -238,6 +273,12 @@ ModelInstantiateResult InstantiateModel(Scene& scene,std::shared_ptr<const Model
   result.success=result.instance.IsValid();
   if(!result.success)throw std::runtime_error("Imported scene contains invalid entity handles.");
  }catch(const std::exception& error){
+  // Nodes/meshes may not be parented under the root yet when a failure
+  // hits, so destroying only the root would leave ghosts behind.
+  for(auto it=result.instance.mesh_entities.rbegin();it!=result.instance.mesh_entities.rend();++it)
+   if(it->IsValid())scene.DestroyEntity(*it);
+  for(auto it=result.instance.nodes.rbegin();it!=result.instance.nodes.rend();++it)
+   if(it->IsValid())scene.DestroyEntity(*it);
   if(result.instance.root.IsValid())scene.DestroyEntity(result.instance.root);
   result.instance={};result.error=error.what();return result;
  }

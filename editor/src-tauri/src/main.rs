@@ -136,11 +136,60 @@ fn manifest_path(path: &Path) -> PathBuf {
     path.join("project.roe.json")
 }
 
+/// Canonical containment: `path` (which may not exist yet) must resolve
+/// inside `base`, following symlinks in the existing prefix. This is the
+/// same rule the C++ texture/model resolvers apply, so a symlinked
+/// Assets/ or scene file cannot point the editor outside the project.
+fn resolves_within(base: &Path, path: &Path) -> bool {
+    let Ok(canonical_base) = base.canonicalize() else {
+        return false;
+    };
+    // Resolve the longest existing prefix, then re-attach the rest.
+    let mut existing = path.to_path_buf();
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if existing.exists() {
+            break;
+        }
+        match (existing.file_name(), existing.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name.to_os_string());
+                existing = parent.to_path_buf();
+            }
+            _ => return false,
+        }
+    }
+    let Ok(mut resolved) = existing.canonicalize() else {
+        return false;
+    };
+    for part in rest.iter().rev() {
+        if part == ".." {
+            return false;
+        }
+        resolved.push(part);
+    }
+    resolved.starts_with(&canonical_base) && resolved != canonical_base
+}
+
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
 /// Write via a temporary file in the same folder, then replace the
 /// target, so a crash or failure mid-write never destroys the previous
 /// file. The temporary file is flushed and synced before the replace.
 fn write_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
+    // Never write through a symlink: the target could be a file outside
+    // the project (for example a linked scene file).
+    if is_symlink(path) {
+        return Err(format!(
+            "Refusing to write through a symbolic link: {}",
+            path.display()
+        ));
+    }
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let next = || COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
@@ -878,7 +927,14 @@ fn scene_file(project_path: &str) -> Result<PathBuf, String> {
     if !scenes.is_dir() {
         return Err("Project Scenes folder is missing".into());
     }
-    Ok(scenes.join("MainScene.roe.scene.json"))
+    if !resolves_within(&root, &scenes) {
+        return Err("Project Scenes folder resolves outside the project".into());
+    }
+    let file = scenes.join("MainScene.roe.scene.json");
+    if is_symlink(&file) || (file.exists() && !resolves_within(&scenes, &file)) {
+        return Err("Scene file resolves outside the project".into());
+    }
+    Ok(file)
 }
 
 #[tauri::command]
@@ -1419,7 +1475,17 @@ fn resolve_asset_path(project_path: &str, relative: &str) -> Result<PathBuf, Str
         normalized.clone()
     };
     let name = safe_asset_name(&name)?;
-    Ok(root.join("Assets").join(name))
+    let assets_dir = root.join("Assets");
+    if !resolves_within(&root, &assets_dir) {
+        return Err("Project Assets folder resolves outside the project".into());
+    }
+    let candidate = assets_dir.join(&name);
+    if is_symlink(&candidate)
+        || (candidate.exists() && !resolves_within(&assets_dir, &candidate))
+    {
+        return Err("Asset reference resolves outside the project Assets folder".into());
+    }
+    Ok(candidate)
 }
 
 /// Copy an imported model into the project Assets/ folder and return its
@@ -1443,8 +1509,25 @@ fn save_asset_file(
     let assets_dir = root.join("Assets");
     fs::create_dir_all(&assets_dir)
         .map_err(|error| format!("Could not create project Assets folder: {error}"))?;
+    if !resolves_within(&root, &assets_dir) {
+        return Err("Project Assets folder resolves outside the project".into());
+    }
     let (stem, ext) = name.rsplit_once('.').unwrap();
     let mut candidate = assets_dir.join(&name);
+    if is_symlink(&candidate) {
+        // A linked name is never written through; fall through to the
+        // numbered-name search below by pretending it clashed.
+        candidate = assets_dir.join(format!("{stem}-2.{ext}"));
+        if is_symlink(&candidate) || candidate.exists() {
+            return Err("Asset file name is taken by a symbolic link".into());
+        }
+        write_file_atomically(&candidate, &bytes)
+            .map_err(|error| format!("Could not save asset file: {error}"))?;
+        return Ok(format!(
+            "Assets/{}",
+            candidate.file_name().unwrap().to_string_lossy()
+        ));
+    }
     if candidate.exists() {
         if fs::read(&candidate)
             .map_err(|error| format!("Could not read existing asset file: {error}"))?
@@ -1455,6 +1538,9 @@ fn save_asset_file(
         let mut found = false;
         for index in 2..=100u32 {
             let numbered = assets_dir.join(format!("{stem}-{index}.{ext}"));
+            if is_symlink(&numbered) {
+                continue;
+            }
             if !numbered.exists() {
                 candidate = numbered;
                 found = true;
@@ -1503,6 +1589,9 @@ fn list_project_assets(project_path: String) -> Result<Vec<AssetInfo>, String> {
         return Err("This folder does not contain project.roe.json".into());
     }
     let assets_dir = root.join("Assets");
+    if assets_dir.exists() && !resolves_within(&root, &assets_dir) {
+        return Err("Project Assets folder resolves outside the project".into());
+    }
     let mut assets = Vec::new();
     let entries = match fs::read_dir(&assets_dir) {
         Ok(entries) => entries,
