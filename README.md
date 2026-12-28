@@ -46,7 +46,7 @@ Current reality, stated plainly: development and verification so far are centere
 - Materials with base color and textures: PNG/JPEG/BMP/PPM decoding built in, embedded/bundled model textures connected to real rendering, missing or outside-project texture references rejected with clear errors.
 - Editor: hierarchy/inspector sync with the native scene, selection and gizmos, asset browser listing the real project `Assets/` folder, drag-to-place, material editing reflected in save/reload and the native window.
 - `roe` CLI sharing the editor's scene format.
-- Physics: in-house rigid bodies, box/sphere colliders, gravity, friction and restitution; editor Play/Stop with WASD + Space input; a small proof game (`examples/pin-push/`) playable in form from the editor.
+- Physics: in-house rigid bodies, box/sphere and rotated-box colliders, gravity, friction and restitution; editor Play/Stop with WASD + Space input; a small proof game (`examples/pin-push/`) playable in form from the editor.
 - **v0.7 first slice — 2D sprite foundation:** `Sprite2D` scene component (size and draw order; position and 2D rotation from the entity transform), portable `Assets/` image references decoded by the existing PNG/JPEG/BMP/PPM loader (outside references rejected with clear errors), scene-document `"sprite"` object that survives save/reload while older files keep loading, bounded values matching the existing caps, 2D overlay draws connected to the existing Vulkan entry point, native viewport sprite drawing with an orthographic camera for pure 2D scenes, C API, and `roe check` validation. Editor 2D authoring tools, animation, and Omni Script are not part of this slice.
 
 **Not yet verified / not yet done:**
@@ -55,7 +55,7 @@ Current reality, stated plainly: development and verification so far are centere
 - Windows and Mac builds and display. DirectX is intentionally not planned (Windows uses Vulkan); Metal is required for Mac but not implemented yet.
 - Minimum-spec hardware measurement (the specs above are targets).
 - JPEG support covers 8-bit baseline/extended sequential DCT (grayscale/YCbCr, 1..4 sampling, restart intervals). Progressive JPEG, arithmetic-coded JPEG, CMYK and non-8-bit JPEG are rejected with a clear error. Real FBX embedded-image files are not yet verified.
-- Rotated colliders are not implemented yet (colliders are axis-aligned), and real-screen Play has not been verified.
+- Rotated-box colliders are implemented and numerically tested, but real-screen Play has not been verified. Rotational motion (toppling/rolling rotation) is not implemented yet.
 - Animation and Omni Script are v0.7 (below) and not current features. The 2D sprite foundation is in (first v0.7 slice); editor 2D authoring tools are not yet done.
 
 ## Roadmap
@@ -67,7 +67,7 @@ Version numbering follows the project spec:
 - **v0.3** — native engine connection. ✅
 - **v0.4** — native Scene Editor. ✅ (real-screen verification still pending)
 - **v0.5** — assets, models, materials, textures. ✅
-- **v0.6** — physics and game execution. ✅ (rotated colliders and real-screen verification remain)
+- **v0.6** — physics and game execution. ✅ (real-screen verification remains)
 - **v0.7** — 2D, animation, and **Omni Script** (grammar decided in [docs/OMNI_SCRIPT.md](docs/OMNI_SCRIPT.md); 2D sprite foundation started; Omni Script implementation not started yet, converter prototype only).
 - **v0.8** — graphics strengthening: lighting, shadows, reflections, Omni-GI; Fast Test vs high-quality modes.
 - **v0.9** — production environment: create / run / debug / export workflow.
