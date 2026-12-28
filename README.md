@@ -29,7 +29,7 @@ ROE targets **Windows, Mac, and Linux**:
 - **Mac** — not abandoned; dropping the creator segment would be foolish.
 - **Linux** — the development base, with the CLI.
 
-Current reality, stated plainly: development and verification so far are centered on **Linux/Ubuntu with Vulkan**. Windows and Mac builds and display are **not yet verified**. There is **no DX12 and no Metal backend yet** (Windows can use Vulkan; Mac will need Metal handling). The core, scene/asset formats, and CLI are kept common across platforms; differences are confined to rendering, windowing, and export.
+Current reality, stated plainly: development and verification so far are centered on **Linux/Ubuntu with Vulkan**. Windows and Mac builds and display are **not yet verified**. DirectX is **not planned**: Windows uses Vulkan, so a second Windows rendering backend would only double the work. A **Metal backend is required** for Mac and is not implemented yet; until then Mac rendering is not verified. The core, scene/asset formats, and CLI are kept common across platforms; differences are confined to rendering, windowing, and export.
 
 ## How you use it
 
@@ -46,15 +46,15 @@ Current reality, stated plainly: development and verification so far are centere
 - Materials with base color and textures: PNG/JPEG/BMP/PPM decoding built in, embedded/bundled model textures connected to real rendering, missing or outside-project texture references rejected with clear errors.
 - Editor: hierarchy/inspector sync with the native scene, selection and gizmos, asset browser listing the real project `Assets/` folder, drag-to-place, material editing reflected in save/reload and the native window.
 - `roe` CLI sharing the editor's scene format.
-- Physics: in-house rigid bodies, box/sphere colliders, gravity, friction and restitution; editor Play/Stop with WASD + Space input; a small proof game (`examples/pin-push/`) playable in form from the editor.
+- Physics: in-house rigid bodies, box/sphere and rotated-box colliders, gravity, friction and restitution; editor Play/Stop with WASD + Space input; a small proof game (`examples/pin-push/`) playable in form from the editor.
 
 **Not yet verified / not yet done:**
 
 - Real on-screen display on actual hardware (development/CI environments have no display; confirmation is deferred, not claimed).
-- Windows and Mac builds and display; no DX12, no Metal yet.
+- Windows and Mac builds and display. DirectX is intentionally not planned (Windows uses Vulkan); Metal is required for Mac but not implemented yet.
 - Minimum-spec hardware measurement (the specs above are targets).
 - JPEG support covers 8-bit baseline/extended sequential DCT (grayscale/YCbCr, 1..4 sampling, restart intervals). Progressive JPEG, arithmetic-coded JPEG, CMYK and non-8-bit JPEG are rejected with a clear error. Real FBX embedded-image files are not yet verified.
-- Rotated colliders are not implemented yet (colliders are axis-aligned), and real-screen Play has not been verified.
+- Rotated-box colliders are implemented and numerically tested, but real-screen Play has not been verified. Rotational motion (toppling/rolling rotation) is not implemented yet.
 - 2D, animation, and Omni Script are v0.7 (below), not current features.
 
 ## Roadmap
@@ -66,7 +66,7 @@ Version numbering follows the project spec:
 - **v0.3** — native engine connection. ✅
 - **v0.4** — native Scene Editor. ✅ (real-screen verification still pending)
 - **v0.5** — assets, models, materials, textures. ✅
-- **v0.6** — physics and game execution. ✅ (rotated colliders and real-screen verification remain)
+- **v0.6** — physics and game execution. ✅ (real-screen verification remains)
 - **v0.7** — 2D, animation, and **Omni Script** (grammar decided in [docs/OMNI_SCRIPT.md](docs/OMNI_SCRIPT.md); implementation not started yet, converter prototype only).
 - **v0.8** — graphics strengthening: lighting, shadows, reflections, Omni-GI; Fast Test vs high-quality modes.
 - **v0.9** — production environment: create / run / debug / export workflow.
@@ -108,6 +108,8 @@ ctest --test-dir build --output-on-failure
 
 This path is verified on Linux/Ubuntu. Windows and Mac builds are not yet verified.
 
-## License
+## License and terms
 
-No license has been chosen yet. Until one is, all rights are reserved by the author; please don't redistribute the code.
+ROE is being prepared for public source availability under a royalty-style model: free to start, with a revenue share only after a game earns above a threshold. The numbers and the final legal text are **not decided yet**; see the draft outline in [docs/TERMS_DRAFT.md](docs/TERMS_DRAFT.md). That draft is not a finished license and grants no rights by itself. Until final terms are published, all rights are reserved by the author; please don't redistribute the code.
+
+Third-party components keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
