@@ -125,6 +125,34 @@ int main() {
     const auto reloaded = roe::LoadSceneDocumentFile(saved_path.string());
     require(reloaded.success && reloaded.document.objects.size() == 2,
             "reload saved scene document");
+
+    // Atomic save: writing over an existing scene replaces it whole and
+    // leaves no temporary file behind; a failed write keeps the original.
+    require(roe::SaveSceneDocumentFile(saved_path.string(), parsed.document, error),
+            "atomic save replaces existing scene");
+    const auto replaced = roe::LoadSceneDocumentFile(saved_path.string());
+    require(replaced.success && replaced.document.objects.size() == 3,
+            "replaced scene loads with new contents");
+    for (const auto& entry : fs::directory_iterator(temp_dir)) {
+        require(entry.path().filename().string().find(".tmp-") == std::string::npos,
+                "no temporary file left after atomic save");
+    }
+    require(!roe::WriteTextFileAtomically(
+                (temp_dir / "missing" / "scene.json").string(), "{}", error),
+            "atomic write into missing folder fails");
+    require(roe::WriteTextFileAtomically(saved_path.string(), "sentinel", error),
+            "atomic write over existing file");
+    {
+        std::ifstream in(saved_path);
+        std::string contents((std::istreambuf_iterator<char>(in)),
+                             std::istreambuf_iterator<char>());
+        require(contents == "sentinel", "atomic write replaced contents exactly");
+    }
+    // The empty scene a new editor project starts with must parse.
+    const auto starter = roe::ParseSceneDocument(
+        R"({"format":"roe-scene-preview","version":2,"viewport":{"cameraPosition":[8,6,10],"orbitTarget":[0,0.7,0],"gridVisible":true},"objects":[]})");
+    require(starter.success && starter.document.objects.empty(),
+            "new-project starter scene parses");
     roe::Scene mat_scene("MaterialRoundTrip");
     const auto mat_entities = roe::InstantiateSceneDocument(mat_scene, reloaded.document, error);
     require(mat_entities.size() == 2 && error.empty(), "instantiate reloaded material scene");
