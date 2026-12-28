@@ -242,6 +242,10 @@ void PrintHierarchy(const SceneDocument& document, std::ostream& out) {
                     out << ", tex=" << object.material.base_color_texture;
                 out << "}";
             }
+            if (object.has_sprite) {
+                out << " {sprite=" << object.sprite.texture << ", order="
+                    << object.sprite.sort_order << "}";
+            }
             out << "\n";
             if (object.has_id) walk(object.id, depth + 1);
         }
@@ -380,6 +384,32 @@ int CommandCheck(const std::vector<std::string>& args, std::ostream& out,
                     if (!LoadImageFile(check.resolved_path, image, image_error)) {
                         err << "roe: invalid texture image: " << tex << " (" << image_error
                             << ") (object '" << object.name << "')\n";
+                        ok = false;
+                    }
+                }
+            }
+        }
+        if (object.has_sprite) {
+            const std::string& tex = object.sprite.texture;
+            std::string ref_error;
+            if (!IsPortableSpriteTextureReference(tex, ref_error)) {
+                err << "roe: " << ref_error << " on '" << object.name << "'\n";
+                ok = false;
+            } else if (options.project.empty()) {
+                out << "note: sprite texture not verified (pass --project): " << tex
+                    << "\n";
+            } else {
+                const auto check = ResolveTextureAssetPath(options.project, tex);
+                if (!check.Ok()) {
+                    err << "roe: " << check.error << " (sprite texture on '"
+                        << object.name << "')\n";
+                    ok = false;
+                } else {
+                    ImageData image;
+                    std::string image_error;
+                    if (!LoadImageFile(check.resolved_path, image, image_error)) {
+                        err << "roe: invalid sprite texture image: " << tex << " ("
+                            << image_error << ") (object '" << object.name << "')\n";
                         ok = false;
                     }
                 }

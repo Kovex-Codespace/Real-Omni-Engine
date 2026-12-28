@@ -1,5 +1,8 @@
 #include "roe_renderer.h"
+#include "roe_sprite_renderer.h"
+#include "roe_material.h"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -85,5 +88,147 @@ bool RenderCommandList::End() noexcept {
 }
 
 void RenderCommandList::Reset() noexcept { commands_.clear(); recording_ = false; }
+
+std::array<SpriteQuadVertex, 4> MakeSpriteQuadVertices() noexcept {
+    return {{
+        {-0.5f, 0.5f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f},   // top-left
+        {-0.5f, -0.5f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, 1.0f},  // bottom-left
+        {0.5f, -0.5f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f},   // bottom-right
+        {0.5f, 0.5f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f},    // top-right
+    }};
+}
+
+std::array<std::uint32_t, 6> MakeSpriteQuadIndices() noexcept {
+    return {{0, 1, 2, 0, 2, 3}};
+}
+
+bool BuildSpriteModelMatrix(const Vec3& position, float width, float height,
+                            float rotation_z_degrees, std::array<float, 16>& out,
+                            std::string* error) {
+    Transform transform;
+    transform.position = position;
+    transform.rotation = {0.0f, 0.0f, rotation_z_degrees};
+    std::string local_error;
+    if (!IsValidSpriteTransform(transform, local_error)) {
+        if (error) *error = local_error;
+        return false;
+    }
+    if (!std::isfinite(width) || !std::isfinite(height) || width <= 0.0f ||
+        height <= 0.0f || width > kMaxSpriteSize || height > kMaxSpriteSize) {
+        if (error) *error = "sprite size must be finite and in (0, 1000]";
+        return false;
+    }
+    constexpr float kDegToRad = 0.017453292519943295f;
+    const float radians = rotation_z_degrees * kDegToRad;
+    const float c = std::cos(radians);
+    const float s = std::sin(radians);
+    out = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    // Column-major: column 0 = rotated X * width, column 1 = rotated Y * height.
+    out[0] = c * width;
+    out[1] = s * width;
+    out[4] = -s * height;
+    out[5] = c * height;
+    out[12] = position.x;
+    out[13] = position.y;
+    out[14] = position.z;
+    for (float value : out) {
+        if (!std::isfinite(value)) {
+            if (error) *error = "sprite transform produced a non-finite matrix";
+            return false;
+        }
+    }
+    if (error) error->clear();
+    return true;
+}
+
+bool CollectSpriteDraws(const std::vector<Entity>& entities,
+                        std::vector<SpriteDrawItem>& out,
+                        std::string* error) {
+    out.clear();
+    try {
+        for (std::uint32_t index = 0; index < entities.size(); ++index) {
+            const Entity& entity = entities[index];
+            const Sprite2D* sprite = entity.GetComponent<Sprite2D>();
+            if (!sprite) continue;
+            std::string local_error;
+            if (!IsValidSprite2D(*sprite, local_error)) {
+                if (error) {
+                    *error = local_error + " on object " +
+                             std::string(entity.IsValid() ? entity.Name() : "(invalid entity)");
+                }
+                return false;
+            }
+            if (const Transform* transform = entity.LocalTransform();
+                !transform || !IsValidSpriteTransform(*transform, local_error)) {
+                if (error) {
+                    *error = (local_error.empty() ? "sprite transform is invalid" : local_error) +
+                             " on object " +
+                             std::string(entity.IsValid() ? entity.Name() : "(invalid entity)");
+                }
+                return false;
+            }
+            // World matrix carries position, hierarchy and rotation (rotation.z
+            // is the 2D rotation); the sprite width/height scale the unit quad.
+            Mat4 size = Mat4::Identity();
+            size.values[0] = sprite->width;
+            size.values[5] = sprite->height;
+            const Mat4 model = entity.WorldMatrix() * size;
+            SpriteDrawItem item;
+            item.entity = entity.Id();
+            item.texture_reference = sprite->texture;
+            item.sort_order = sprite->sort_order;
+            item.source_index = index;
+            for (int i = 0; i < 16; ++i) {
+                if (!std::isfinite(model.values[i])) {
+                    if (error) {
+                        *error = "sprite transform produced a non-finite matrix on object " +
+                                 std::string(entity.Name());
+                    }
+                    return false;
+                }
+                item.model[static_cast<std::size_t>(i)] = model.values[i];
+            }
+            out.push_back(std::move(item));
+        }
+    } catch (...) {
+        if (error) *error = "sprite collection failed unexpectedly";
+        out.clear();
+        return false;
+    }
+    // Back-to-front: ascending sort_order, scene order breaks ties.
+    std::stable_sort(out.begin(), out.end(),
+                     [](const SpriteDrawItem& a, const SpriteDrawItem& b) {
+                         return a.sort_order < b.sort_order;
+                     });
+    if (error) error->clear();
+    return true;
+}
+
+bool CollectSpriteDraws(const Scene& scene, std::vector<SpriteDrawItem>& out,
+                        std::string* error) {
+    return CollectSpriteDraws(scene.Entities(), out, error);
+}
+
+bool LoadSpriteImage(const std::string& project_root, const std::string& reference,
+                     ImageData& out, std::string* error) {
+    out.Clear();
+    const TextureRefCheck check = ResolveTextureAssetPath(project_root, reference);
+    if (!check.Ok()) {
+        if (error) *error = check.error.empty() ? "invalid sprite texture: " + reference
+                                               : check.error;
+        return false;
+    }
+    std::string load_error;
+    if (!LoadImageFile(check.resolved_path, out, load_error)) {
+        if (error) {
+            *error = "could not decode sprite texture " + reference + ": " +
+                     (load_error.empty() ? "image decode failed" : load_error);
+        }
+        out.Clear();
+        return false;
+    }
+    if (error) error->clear();
+    return true;
+}
 
 } // namespace roe

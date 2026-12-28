@@ -1,4 +1,5 @@
 #include "roe_material.h"
+#include "roe_sprite.h"
 
 #include <algorithm>
 #include <cctype>
@@ -186,6 +187,69 @@ TextureRefCheck ResolveTextureAssetPath(const std::string& project_root,
     result.resolved_path = canonical_candidate.string();
     result.error.clear();
     return result;
+}
+
+bool IsPortableSpriteTextureReference(const std::string& reference, std::string& error_out) {
+    if (reference.empty()) {
+        error_out = "sprite texture reference is empty";
+        return false;
+    }
+    std::string ref_error;
+    if (!IsPortableTextureReference(reference, ref_error)) {
+        // IsPortableTextureReference prefixes its message with "texture"; make
+        // it clear the failure belongs to the sprite component.
+        error_out = "sprite " + ref_error;
+        return false;
+    }
+    if (!IsSupportedTextureExtension(reference)) {
+        error_out = "sprite texture has unsupported format (supported: .png, .jpg, "
+                    ".jpeg, .bmp, .ppm): " + reference;
+        return false;
+    }
+    error_out.clear();
+    return true;
+}
+
+bool IsValidSprite2D(const Sprite2D& sprite, std::string& error) {
+    if (!std::isfinite(sprite.width) || !std::isfinite(sprite.height) ||
+        sprite.width <= 0.0f || sprite.height <= 0.0f ||
+        sprite.width > kMaxSpriteSize || sprite.height > kMaxSpriteSize) {
+        error = "sprite size must be finite and in (0, 1000]";
+        return false;
+    }
+    if (sprite.sort_order < -kMaxSpriteOrder || sprite.sort_order > kMaxSpriteOrder) {
+        error = "sprite order must be between -1000000 and 1000000";
+        return false;
+    }
+    if (!IsPortableSpriteTextureReference(sprite.texture, error)) return false;
+    error.clear();
+    return true;
+}
+
+bool IsValidSpriteTransform(const Transform& transform, std::string& error) {
+    auto finite_in_range = [](float value, float limit) {
+        return std::isfinite(value) && std::fabs(value) <= limit;
+    };
+    if (!finite_in_range(transform.position.x, kMaxSpritePosition) ||
+        !finite_in_range(transform.position.y, kMaxSpritePosition) ||
+        !finite_in_range(transform.position.z, kMaxSpritePosition)) {
+        error = "sprite position must be finite and within range";
+        return false;
+    }
+    if (!finite_in_range(transform.rotation.x, kMaxSpriteRotationDegrees) ||
+        !finite_in_range(transform.rotation.y, kMaxSpriteRotationDegrees) ||
+        !finite_in_range(transform.rotation.z, kMaxSpriteRotationDegrees)) {
+        error = "sprite rotation must be finite and within range";
+        return false;
+    }
+    if (!finite_in_range(transform.scale.x, kMaxSpriteScale) ||
+        !finite_in_range(transform.scale.y, kMaxSpriteScale) ||
+        !finite_in_range(transform.scale.z, kMaxSpriteScale)) {
+        error = "sprite scale must be finite and within range";
+        return false;
+    }
+    error.clear();
+    return true;
 }
 
 } // namespace roe

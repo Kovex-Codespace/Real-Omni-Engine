@@ -1,9 +1,16 @@
 #include "roe_image.h"
 #include "roe_renderer.h"
+#include "roe_material.h"
+#include "roe_scene.h"
+#include "roe_sprite.h"
+#include "roe_sprite_renderer.h"
 
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <algorithm>
@@ -231,6 +238,221 @@ void jpg_decoding() {
             "huge JPEG rejected by the existing dimension cap");
 }
 
+void sprites2d() {
+    // Model matrix: translate * rotateZ * scale(width, height, 1).
+    std::array<float, 16> model{};
+    std::string error;
+    require(roe::BuildSpriteModelMatrix({1.0f, 2.0f, 0.0f}, 2.0f, 4.0f, 0.0f, model, &error),
+            "sprite model matrix builds");
+    require(model[0] == 2.0f && model[5] == 4.0f && model[12] == 1.0f &&
+                model[13] == 2.0f && model[14] == 0.0f,
+            "sprite model matrix carries position and size");
+    require(roe::BuildSpriteModelMatrix({0.0f, 0.0f, 0.0f}, 2.0f, 4.0f, 90.0f, model, &error),
+            "rotated sprite model matrix builds");
+    require(std::fabs(model[0]) < 1e-5f && std::fabs(model[1] - 2.0f) < 1e-5f &&
+                std::fabs(model[4] + 4.0f) < 1e-5f && std::fabs(model[5]) < 1e-5f,
+            "sprite rotation rotates the quad around Z");
+    error.clear();
+    require(!roe::BuildSpriteModelMatrix({0.0f, 0.0f, 0.0f}, 0.0f, 1.0f, 0.0f, model, &error) &&
+                error.find("sprite size") != std::string::npos,
+            "sprite model matrix rejects zero size");
+    error.clear();
+    require(!roe::BuildSpriteModelMatrix({NAN, 0.0f, 0.0f}, 1.0f, 1.0f, 0.0f, model, &error),
+            "sprite model matrix rejects NaN position");
+    error.clear();
+    require(!roe::BuildSpriteModelMatrix({0.0f, 0.0f, 0.0f}, 1.0f, 1.0f, 1e9f, model, &error),
+            "sprite model matrix rejects out-of-range rotation");
+
+    const auto quad = roe::MakeSpriteQuadVertices();
+    const auto indices = roe::MakeSpriteQuadIndices();
+    require(quad[0].u == 0.0f && quad[0].v == 0.0f && quad[0].y == 0.5f &&
+                quad[2].u == 1.0f && quad[2].v == 1.0f && quad[2].x == 0.5f &&
+                indices.size() == 6 && indices[0] == 0 && indices[5] == 3,
+            "sprite quad geometry and UVs are defined");
+
+    // Collection and z-order: ascending sort_order draws back to front; tie
+    // keeps scene order so overlapping sprites composite deterministically.
+    roe::Scene scene("SpriteRender");
+    auto front = scene.CreateEntity("Front");
+    auto back = scene.CreateEntity("Back");
+    auto same = scene.CreateEntity("SameOrder");
+    auto plain = scene.CreateEntity("NoSprite");
+    (void)plain;
+    front.LocalTransform()->position = {0.0f, 0.0f, 0.0f};
+    back.LocalTransform()->position = {0.0f, 0.0f, 0.0f};
+    same.LocalTransform()->position = {0.0f, 0.0f, 0.0f};
+    roe::Sprite2D front_sprite;
+    front_sprite.texture = "Assets/front.png";
+    front_sprite.width = 1.0f;
+    front_sprite.height = 1.0f;
+    front_sprite.sort_order = 10;
+    roe::Sprite2D back_sprite = front_sprite;
+    back_sprite.texture = "Assets/back.png";
+    back_sprite.sort_order = 1;
+    roe::Sprite2D tie_sprite = front_sprite;
+    tie_sprite.texture = "Assets/tie.png";
+    tie_sprite.sort_order = 10;
+    front.AddComponent<roe::Sprite2D>(front_sprite);
+    back.AddComponent<roe::Sprite2D>(back_sprite);
+    same.AddComponent<roe::Sprite2D>(tie_sprite);
+    std::vector<roe::SpriteDrawItem> draws;
+    require(roe::CollectSpriteDraws(scene, draws, &error), "sprites collected from scene");
+    require(draws.size() == 3, "only Sprite2D entities are collected");
+    require(draws[0].sort_order == 1 && draws[0].texture_reference == "Assets/back.png",
+            "lowest order sprite draws first (behind)");
+    require(draws[1].sort_order == 10 && draws[1].texture_reference == "Assets/front.png" &&
+                draws[2].sort_order == 10 && draws[2].texture_reference == "Assets/tie.png",
+            "higher order sprite draws last (in front); ties keep scene order");
+    require(draws[1].entity == front.Id() && draws[2].entity == same.Id(),
+            "z-order draw list maps back to entity ids");
+    require(std::fabs(draws[0].model[12]) < 1e-5f && draws[0].model[0] == 1.0f,
+            "collected sprite model matrix matches transform");
+    // A swapped order puts the previously back sprite in front.
+    front.GetComponent<roe::Sprite2D>()->sort_order = -3;
+    require(roe::CollectSpriteDraws(scene.Entities(), draws, &error) &&
+                draws[0].texture_reference == "Assets/front.png" &&
+                draws[1].texture_reference == "Assets/back.png" &&
+                draws[2].texture_reference == "Assets/tie.png",
+            "changing sort_order changes draw order");
+
+    // Invalid sprite data stops collection with a clear error.
+    roe::Scene bad_scene("BadSprites");
+    auto bad = bad_scene.CreateEntity("Bad");
+    roe::Sprite2D bad_sprite = front_sprite;
+    bad_sprite.width = NAN;
+    bad.AddComponent<roe::Sprite2D>(bad_sprite);
+    error.clear();
+    require(!roe::CollectSpriteDraws(bad_scene, draws, &error) &&
+                error.find("sprite size") != std::string::npos,
+            "collection rejects NaN sprite size with a clear error");
+    roe::Sprite2D escape_sprite = front_sprite;
+    escape_sprite.texture = "../outside.png";
+    bad.GetComponent<roe::Sprite2D>()->texture = escape_sprite.texture;
+    bad.GetComponent<roe::Sprite2D>()->width = 1.0f;
+    error.clear();
+    require(!roe::CollectSpriteDraws(bad_scene, draws, &error) &&
+                error.find("outside") != std::string::npos,
+            "collection rejects escaping sprite texture with a clear error");
+    bad.GetComponent<roe::Sprite2D>()->texture = "Assets/a.png";
+    bad.LocalTransform()->rotation = {0.0f, 0.0f, 1e9f};
+    error.clear();
+    require(!roe::CollectSpriteDraws(bad_scene, draws, &error) &&
+                error.find("rotation") != std::string::npos,
+            "collection rejects out-of-range sprite rotation");
+
+    // Sprite texture loading uses the existing PNG/JPEG/BMP/PPM loader and
+    // only accepts files inside <project>/Assets/.
+    namespace fs = std::filesystem;
+    const fs::path temp = fs::temp_directory_path() / "roe-sprite-render-tests";
+    fs::remove_all(temp);
+    fs::create_directories(temp / "Assets");
+    auto write_bytes = [](const fs::path& path, const void* data, std::size_t size) {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
+        return static_cast<bool>(out);
+    };
+    const char ppm[] = "P6\n2 2\n255\n\xff\x00\x00\x00\xff\x00\x00\x00\xff\xff\xff\xff";
+    require(write_bytes(temp / "Assets" / "swatch.ppm", ppm, sizeof(ppm) - 1),
+            "write sprite PPM fixture");
+    const std::uint8_t rgba_png[] = {
+        137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,2,0,0,0,2,8,6,0,0,0,
+        114,182,13,36,0,0,0,23,73,68,65,84,120,156,5,193,1,1,0,0,0,130,32,166,247,
+        220,64,36,67,149,14,66,212,8,121,130,89,202,98,0,0,0,0,73,69,78,68,174,66,96,130};
+    require(write_bytes(temp / "Assets" / "swatch.png", rgba_png, sizeof(rgba_png)),
+            "write sprite PNG fixture");
+    const std::uint8_t quad_jpg[] = {
+        255,216,255,254,0,15,76,97,118,99,54,49,46,51,46,49,
+        48,48,0,255,219,0,67,0,8,4,4,4,4,4,5,5,
+        5,5,5,5,6,6,6,6,6,6,6,6,6,6,6,6,
+        6,7,7,7,8,8,8,7,7,7,6,6,7,7,8,8,
+        8,8,9,9,9,8,8,8,8,9,9,10,10,10,12,12,
+        11,11,14,14,14,17,17,20,255,196,0,77,0,1,1,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,6,7,1,
+        1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        7,8,6,16,1,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,17,1,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,255,192,0,17,8,0,16,0,16,
+        3,1,18,0,2,18,0,3,18,0,255,218,0,12,3,1,
+        0,2,17,3,17,0,63,0,22,32,202,42,163,250,107,94,
+        86,148,88,84,20,154,223,255,217};
+    require(write_bytes(temp / "Assets" / "swatch.jpg", quad_jpg, sizeof(quad_jpg)),
+            "write sprite JPEG fixture");
+    {
+        // 2x2 24-bit bottom-up BMP (reuse the same layout as the Vulkan test).
+        std::vector<std::uint8_t> buf(54 + 8 * 2, 0);
+        buf[0] = 'B'; buf[1] = 'M';
+        buf[2] = static_cast<std::uint8_t>(buf.size());
+        buf[10] = 54; buf[14] = 40;
+        buf[18] = 2; buf[22] = 2; buf[26] = 1; buf[28] = 24;
+        const std::uint8_t bottom_row[6] = {0, 255, 255, 0, 0, 0};
+        const std::uint8_t top_row[6] = {255, 255, 0, 255, 0, 255};
+        std::copy(bottom_row, bottom_row + 6, buf.begin() + 54);
+        std::copy(top_row, top_row + 6, buf.begin() + 62);
+        require(write_bytes(temp / "Assets" / "swatch.bmp", buf.data(), buf.size()),
+                "write sprite BMP fixture");
+    }
+    struct Fixture { const char* ref; std::uint32_t w, h; };
+    const Fixture fixtures[] = {{"Assets/swatch.ppm", 2, 2},
+                                {"Assets/swatch.png", 2, 2},
+                                {"Assets/swatch.jpg", 16, 16},
+                                {"Assets/swatch.bmp", 2, 2}};
+    for (const auto& fixture : fixtures) {
+        roe::ImageData image;
+        error.clear();
+        require(roe::LoadSpriteImage(temp.string(), fixture.ref, image, &error),
+                "sprite image loads through the existing decoder");
+        require(image.IsValid() && image.width == fixture.w && image.height == fixture.h,
+                "sprite image has the expected dimensions");
+    }
+    {
+        roe::ImageData image;
+        error.clear();
+        require(roe::LoadSpriteImage(temp.string(), "swatch.ppm", image, &error),
+                "bare sprite texture name resolves under Assets/");
+        require(roe::LoadSpriteImage(temp.string(), "Assets/sub/../swatch.ppm", image, &error) == false,
+                "traversal inside a sprite reference is rejected");
+    }
+    {
+        const fs::path outside = temp / "outside.ppm";
+        require(write_bytes(outside, ppm, sizeof(ppm) - 1), "write outside fixture");
+        roe::ImageData image;
+        error.clear();
+        require(!roe::LoadSpriteImage(temp.string(), "../outside.ppm", image, &error) &&
+                    error.find("outside") != std::string::npos,
+                "sprite parent traversal rejected with outside error");
+        error.clear();
+        require(!roe::LoadSpriteImage(temp.string(), outside.string(), image, &error) &&
+                    error.find("outside") != std::string::npos,
+                "absolute sprite path rejected with outside error");
+        error.clear();
+        require(!roe::LoadSpriteImage(temp.string(), "Assets/missing.png", image, &error) &&
+                    !error.empty(),
+                "missing sprite image rejected with an error");
+        error.clear();
+        require(!roe::LoadSpriteImage(temp.string(), "Assets/bad.tga", image, &error) &&
+                    error.find("unsupported") != std::string::npos,
+                "unsupported sprite image format rejected");
+        const char broken[] = "not an image";
+        require(write_bytes(temp / "Assets" / "broken.png", broken, sizeof(broken) - 1),
+                "write broken sprite fixture");
+        error.clear();
+        require(!roe::LoadSpriteImage(temp.string(), "Assets/broken.png", image, &error) &&
+                    !error.empty(),
+                "undecodable sprite image rejected with an error");
+#ifndef _WIN32
+        std::error_code ec;
+        fs::create_symlink(outside, temp / "Assets" / "link.ppm", ec);
+        if (!ec) {
+            error.clear();
+            require(!roe::LoadSpriteImage(temp.string(), "Assets/link.ppm", image, &error) &&
+                        error.find("outside") != std::string::npos,
+                    "symlink escaping Assets/ rejected for sprites");
+        }
+#endif
+    }
+    fs::remove_all(temp);
+}
+
 int main() {
     png_decoding();
     jpg_decoding();
@@ -238,5 +460,6 @@ int main() {
     resource_lifecycle();
     invalid_descriptors();
     command_recording();
+    sprites2d();
     std::cout << "All ROE renderer foundation tests passed.\n";
 }

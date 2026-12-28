@@ -28,6 +28,17 @@ int RoeScene_ClearMaterial(RoeSceneHandle scene,RoeSceneEntity entity);
    texture_out receives "" when there is no texture), 0 otherwise. */
 int RoeScene_GetMaterial(RoeSceneHandle scene,RoeSceneEntity entity,
  float* r,float* g,float* b,float* a,char* texture_out,uint32_t texture_capacity);
+/* 2D sprite component (v0.7): texture reference inside Assets/, size in
+   world units, draw order (ascending = back to front). Position and 2D
+   rotation come from the entity transform. Set returns 0 on invalid
+   values or a reference pointing outside the project Assets/. */
+int RoeScene_SetSprite(RoeSceneHandle scene,RoeSceneEntity entity,
+ const char* texture,float width,float height,int32_t sort_order);
+int RoeScene_ClearSprite(RoeSceneHandle scene,RoeSceneEntity entity);
+/* Returns 1 when the entity has a sprite (filling non-NULL outputs), 0
+   otherwise. */
+int RoeScene_GetSprite(RoeSceneHandle scene,RoeSceneEntity entity,
+ char* texture_out,uint32_t texture_capacity,float* width,float* height,int32_t* sort_order);
 #ifdef __cplusplus
 }
 #endif

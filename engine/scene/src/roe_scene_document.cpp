@@ -431,6 +431,101 @@ bool ReadPhysics(const Json* value, SceneDocumentPhysics& out, bool& has_physics
     return true;
 }
 
+// --- 2D sprite data (v0.7) ---
+// Mirrors IsValidSprite2D in roe_sprite.h and the sprite transform caps; the
+// same checks run on load and on save so a bad value is never written back.
+bool ValidateDocumentSpriteObject(const SceneDocumentObject& object, std::string& error) {
+    if (!object.has_sprite) return true;
+    Sprite2D sprite;
+    sprite.texture = object.sprite.texture;
+    sprite.width = object.sprite.width;
+    sprite.height = object.sprite.height;
+    sprite.sort_order = object.sprite.sort_order;
+    if (!IsValidSprite2D(sprite, error)) return false;
+    auto finite_in_range = [](float value, float limit) {
+        return std::isfinite(value) && std::fabs(value) <= limit;
+    };
+    if (!finite_in_range(object.position.x, kMaxSpritePosition) ||
+        !finite_in_range(object.position.y, kMaxSpritePosition) ||
+        !finite_in_range(object.position.z, kMaxSpritePosition)) {
+        error = "sprite position must be finite and within range";
+        return false;
+    }
+    if (!finite_in_range(object.rotation_radians.x, kMaxSpriteRotationRadians) ||
+        !finite_in_range(object.rotation_radians.y, kMaxSpriteRotationRadians) ||
+        !finite_in_range(object.rotation_radians.z, kMaxSpriteRotationRadians)) {
+        error = "sprite rotation must be finite and within range";
+        return false;
+    }
+    if (!finite_in_range(object.scale.x, kMaxSpriteScale) ||
+        !finite_in_range(object.scale.y, kMaxSpriteScale) ||
+        !finite_in_range(object.scale.z, kMaxSpriteScale)) {
+        error = "sprite scale must be finite and within range";
+        return false;
+    }
+    return true;
+}
+
+bool ReadSprite(const Json* value, SceneDocumentSprite& out, bool& has_sprite,
+                std::string& error,
+                std::vector<SceneDocumentExtraField>* extra_fields = nullptr) {
+    has_sprite = false;
+    out = SceneDocumentSprite{};
+    if (!value || value->kind == Json::Kind::Null) return true;
+    if (value->kind != Json::Kind::Object) {
+        error = "scene object sprite must be an object or null";
+        return false;
+    }
+    const Json* texture = value->Find("texture");
+    if (!texture || texture->kind != Json::Kind::String || texture->text.empty()) {
+        error = "sprite texture must be a non-empty string";
+        return false;
+    }
+    out.texture = texture->text;
+    if (!IsPortableSpriteTextureReference(out.texture, error)) return false;
+    if (const Json* size = value->Find("size"); size && size->kind != Json::Kind::Null) {
+        if (size->kind != Json::Kind::Array || size->items.size() != 2) {
+            error = "sprite size must be an array of 2 numbers";
+            return false;
+        }
+        float dims[2] = {out.width, out.height};
+        for (int i = 0; i < 2; ++i) {
+            if (size->items[i].kind != Json::Kind::Number) {
+                error = "sprite size must be an array of 2 numbers";
+                return false;
+            }
+            const float narrowed = static_cast<float>(size->items[i].number);
+            if (!std::isfinite(narrowed) || narrowed <= 0.0f ||
+                narrowed > kMaxSpriteSize) {
+                error = "sprite size must be finite and in (0, 1000]";
+                return false;
+            }
+            dims[i] = narrowed;
+        }
+        out.width = dims[0];
+        out.height = dims[1];
+    }
+    if (const Json* order = value->Find("order"); order && order->kind != Json::Kind::Null) {
+        if (order->kind != Json::Kind::Number) {
+            error = "sprite order must be a whole number between -1000000 and 1000000";
+            return false;
+        }
+        const double n = order->number;
+        if (!std::isfinite(n) || std::floor(n) != n ||
+            n < -static_cast<double>(kMaxSpriteOrder) ||
+            n > static_cast<double>(kMaxSpriteOrder)) {
+            error = "sprite order must be a whole number between -1000000 and 1000000";
+            return false;
+        }
+        out.sort_order = static_cast<std::int32_t>(n);
+    }
+    if (extra_fields) {
+        *extra_fields = CollectExtraFields(*value, {"texture", "size", "order"});
+    }
+    has_sprite = true;
+    return true;
+}
+
 std::string EscapeJson(const std::string& text) {
     std::string out;
     out.reserve(text.size());
@@ -667,7 +762,8 @@ SceneDocumentResult ParseSceneDocument(const std::string& text) {
         }
         object.extra_fields = CollectExtraFields(
             item, {"name", "type", "primitiveType", "position", "rotation",
-                   "scale", "source", "parent", "id", "material", "physics"});
+                   "scale", "source", "parent", "id", "material", "physics",
+                   "sprite"});
         if (!ReadVec3(item.Find("position"), object.position) ||
             !ReadVec3(item.Find("rotation"), object.rotation_radians) ||
             !ReadVec3(item.Find("scale"), object.scale)) {
@@ -680,6 +776,14 @@ SceneDocumentResult ParseSceneDocument(const std::string& text) {
         }
         if (!ReadPhysics(item.Find("physics"), object.physics, object.has_physics,
                          result.error, &object.physics_extra_fields)) {
+            return result;
+        }
+        if (!ReadSprite(item.Find("sprite"), object.sprite, object.has_sprite,
+                        result.error, &object.sprite_extra_fields)) {
+            return result;
+        }
+        if (!ValidateDocumentSpriteObject(object, result.error)) {
+            result.error += " on object " + object.name;
             return result;
         }
         document.objects.push_back(std::move(object));
@@ -757,6 +861,13 @@ bool SerializeSceneDocument(const SceneDocument& document, std::string& out,
                 if (!IsPortableTextureReference(obj.material.base_color_texture,
                                                 ref_error)) {
                     error = "material baseColorTexture " + ref_error;
+                    return false;
+                }
+            }
+            if (obj.has_sprite) {
+                std::string sprite_error;
+                if (!ValidateDocumentSpriteObject(obj, sprite_error)) {
+                    error = sprite_error + " on object " + obj.name;
                     return false;
                 }
             }
@@ -854,6 +965,17 @@ bool SerializeSceneDocument(const SceneDocument& document, std::string& out,
             bool physics_first = false;
             WriteExtraFields(stream, obj.physics_extra_fields, "        ",
                              physics_first);
+            stream << "\n      }";
+        }
+        if (obj.has_sprite) {
+            stream << ",\n      \"sprite\": {\n"
+                   << "        \"texture\": \"" << EscapeJson(obj.sprite.texture)
+                   << "\",\n        \"size\": [" << obj.sprite.width << ", "
+                   << obj.sprite.height << "],\n"
+                   << "        \"order\": " << obj.sprite.sort_order;
+            bool sprite_first = false;
+            WriteExtraFields(stream, obj.sprite_extra_fields, "        ",
+                             sprite_first);
             stream << "\n      }";
         }
         {
@@ -1005,6 +1127,20 @@ std::vector<Entity> InstantiateSceneDocument(Scene& scene, const SceneDocument& 
                 return {};
             }
             entity.AddComponent<Material>(object.material);
+        }
+        if (object.has_sprite) {
+            std::string sprite_error;
+            if (!ValidateDocumentSpriteObject(object, sprite_error)) {
+                error = sprite_error + " on object " + object.name;
+                cleanup();
+                return {};
+            }
+            Sprite2D sprite;
+            sprite.texture = object.sprite.texture;
+            sprite.width = object.sprite.width;
+            sprite.height = object.sprite.height;
+            sprite.sort_order = object.sprite.sort_order;
+            entity.AddComponent<Sprite2D>(sprite);
         }
         if (object.has_id) by_id[object.id] = i;
     }

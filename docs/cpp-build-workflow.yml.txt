@@ -1,0 +1,146 @@
+name: C++20 Engine Build and UI Preview
+
+on:
+  push:
+    branches:
+      - "agent/**"
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Configure, build, and test C++20 engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Validate editor JavaScript module syntax
+        run: |
+          node --input-type=module --check < editor/src/editor.js
+          node --input-type=module --check < editor/src/home.js
+          node --check editor/scripts/capture-ui.mjs
+      - name: Install C++ and renderer/import dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ libvulkan-dev mesa-vulkan-drivers glslc libassimp-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DROE_ENABLE_VULKAN=ON -DROE_ENABLE_ASSIMP=ON
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+      - name: Install Tauri Linux build dependencies
+        run: |
+          sudo apt-get install -y build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev patchelf libwebkit2gtk-4.1-dev
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Format Tauri shell sources
+        run: cargo fmt --manifest-path editor/src-tauri/Cargo.toml
+      - name: Generate Tauri application icon
+        run: node editor/scripts/generate-tauri-icon.mjs
+      - name: Check Tauri desktop shell
+        run: cargo check --manifest-path editor/src-tauri/Cargo.toml
+      - name: Set up Node.js for UI capture
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install editor frontend dependencies
+        run: npm install --prefix editor --no-audit --no-fund
+      - name: Build optimized editor frontend
+        run: npm run build --prefix editor
+      - name: Install Chromium for CI screenshots
+        run: npx --yes playwright@1.56.1 install --with-deps chromium
+      - name: Capture editor UI screenshots
+        run: node editor/scripts/capture-ui.mjs
+      - name: Upload editor UI PNG artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-omni-editor-ui-png
+          path: artifacts/editor-ui/*.png
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Platform build verification (Godot-style proof by building): the same
+  # engine + CLI + native viewport + editor shell must configure, build and
+  # pass tests on Windows, Mac and Linux. Strict ROE_REQUIRE_* options make
+  # a missing Vulkan/Assimp/viewport fail the job instead of silently
+  # dropping the feature, so green means it really built there.
+  # Runs on pull requests and manual dispatch only, to keep private-repo
+  # Actions minutes (especially macOS) under control.
+  platform-build:
+    name: Build on ${{ matrix.os }}
+    if: github.event_name != 'push'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-14]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ libvulkan-dev mesa-vulkan-drivers glslc libassimp-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev
+      - name: Install Windows dependencies
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install ninja vulkan-sdk -y --no-progress
+          $sdk = [Environment]::GetEnvironmentVariable('VULKAN_SDK', 'Machine')
+          if (-not $sdk) { $sdk = (Get-ChildItem 'C:\VulkanSDK' | Sort-Object Name -Descending | Select-Object -First 1).FullName }
+          "VULKAN_SDK=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$sdk\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          vcpkg install assimp:x64-windows --clean-after-build
+          "ROE_ASSIMP_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: |
+          brew install ninja assimp molten-vk vulkan-loader vulkan-headers shaderc glfw
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix)" >> "$GITHUB_ENV"
+          echo "ROE_ASSIMP_DIR=$(brew --prefix assimp)" >> "$GITHUB_ENV"
+      - name: Configure strict platform build
+        shell: bash
+        run: |
+          EXTRA=""
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            EXTRA="-DCMAKE_TOOLCHAIN_FILE=$(cygpath -u "$VCPKG_INSTALLATION_ROOT")/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows"
+          else
+            EXTRA="-G Ninja"
+          fi
+          cmake -S . -B build $EXTRA -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DROE_ENABLE_VULKAN=ON -DROE_ENABLE_ASSIMP=ON -DROE_REQUIRE_VULKAN=ON -DROE_REQUIRE_ASSIMP=ON -DROE_REQUIRE_NATIVE_VIEWPORT=ON
+      - name: Build
+        run: cmake --build build --config Release --parallel 2
+      - name: Run tests
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Generate Tauri application icon
+        run: node editor/scripts/generate-tauri-icon.mjs
+      - name: Check Tauri desktop shell
+        run: cargo check --manifest-path editor/src-tauri/Cargo.toml
+      - name: Upload CLI and viewport binaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: roe-${{ matrix.os }}
+          path: |
+            build/roe
+            build/roe.exe
+            build/Release/roe.exe
+            build/roe_native_viewport
+            build/roe_native_viewport.exe
+            build/Release/roe_native_viewport.exe
+            build/roe_core.dll
+            build/Release/roe_core.dll
+          if-no-files-found: warn
+          retention-days: 14

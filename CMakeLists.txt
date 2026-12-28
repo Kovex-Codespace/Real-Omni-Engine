@@ -8,6 +8,13 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(ROE_ENABLE_VULKAN "Build the optional Vulkan 1.2 renderer when the SDK and glslc are available" ON)
 option(ROE_ENABLE_ASSIMP "Build GLTF/GLB/FBX model importing when Assimp is available" ON)
 option(ROE_ENABLE_NATIVE_VIEWPORT "Build the GLFW native viewport window when GLFW can be obtained" ON)
+# Strict platform verification: when ON, a missing dependency fails the
+# configure step instead of silently dropping the feature, so a green CI
+# run actually proves that part built on that platform. Local builds keep
+# the lenient default.
+option(ROE_REQUIRE_VULKAN "Fail configure when Vulkan SDK or glslc is missing" OFF)
+option(ROE_REQUIRE_ASSIMP "Fail configure when Assimp is missing" OFF)
+option(ROE_REQUIRE_NATIVE_VIEWPORT "Fail configure when the GLFW native viewport cannot be built" OFF)
 
 add_library(roe_core SHARED engine/core/src/roe_core.cpp engine/core/src/roe_c_api.cpp)
 add_library(ROE::Core ALIAS roe_core)
@@ -49,6 +56,9 @@ if(ROE_ASSIMP_TARGET)
  message(STATUS "ROE model importer enabled (Assimp)")
 else()
  message(STATUS "ROE model importer disabled: Assimp was not found")
+ if(ROE_REQUIRE_ASSIMP)
+  message(FATAL_ERROR "ROE_REQUIRE_ASSIMP is ON but Assimp was not found")
+ endif()
 endif()
 
 if(ROE_ENABLE_VULKAN)
@@ -88,6 +98,9 @@ if(Vulkan_FOUND AND ROE_GLSLC_EXECUTABLE)
  message(STATUS "ROE Vulkan renderer enabled: ${Vulkan_VERSION}; shader compiler: ${ROE_GLSLC_EXECUTABLE}")
 else()
  message(STATUS "ROE Vulkan renderer disabled: Vulkan SDK and glslc are both required")
+ if(ROE_REQUIRE_VULKAN)
+  message(FATAL_ERROR "ROE_REQUIRE_VULKAN is ON but Vulkan SDK and/or glslc was not found")
+ endif()
 endif()
 
 if(TARGET roe_vulkan AND TARGET roe_assets)
@@ -143,6 +156,9 @@ if(TARGET roe_vulkan AND ROE_ENABLE_NATIVE_VIEWPORT)
  endif()
 endif()
 
+if(ROE_REQUIRE_NATIVE_VIEWPORT AND NOT TARGET roe_native_viewport)
+ message(FATAL_ERROR "ROE_REQUIRE_NATIVE_VIEWPORT is ON but the GLFW native viewport was not enabled (needs Vulkan renderer and GLFW)")
+endif()
 
 # CLI entry point: GUI editor is main, but the same engine core and scene
 # format are reachable from a terminal (roe new/check/import/run). The CLI
@@ -173,7 +189,7 @@ if(TARGET roe_native_viewport)
 endif()
 if(MSVC)
  foreach(target IN LISTS ROE_WARNING_TARGETS)
-  target_compile_options(${target} PRIVATE /W4 /permissive-)
+  target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
  endforeach()
 else()
  foreach(target IN LISTS ROE_WARNING_TARGETS)

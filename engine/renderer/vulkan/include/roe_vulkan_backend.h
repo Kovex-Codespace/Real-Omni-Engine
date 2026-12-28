@@ -30,6 +30,10 @@ struct MeshDraw {
     };
     std::array<float, 4> base_color{1.0f, 1.0f, 1.0f, 1.0f};
     TextureHandle texture{}; // invalid handle uses the built-in 1x1 white texture
+    // 2D overlay draws (sprites): depth test/write off and alpha blending on,
+    // so later draws in the list paint over earlier ones. Callers submit
+    // sprite draws back-to-front (see roe_sprite_renderer.h).
+    bool overlay2d = false;
 };
 
 struct TriangleVertex {

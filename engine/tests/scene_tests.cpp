@@ -1,4 +1,5 @@
 #include "roe_scene.h"
+#include "roe_sprite.h"
 #include "roe_scene_c_api.h"
 #include "roe_runtime_config.h"
 #include <cmath>
@@ -137,4 +138,44 @@ void c_api_session(){
  require(fresh!=0&&RoeScene_GetEntityCount(scene)==2,"C ABI session reusable after destroy");
  RoeScene_Destroy(scene);
 }
-int main(){hierarchy();components();profiles();c_api_bridge();c_api_hierarchy();c_api_session();std::cout<<"All ROE scene, C ABI bridge, and runtime profile tests passed.\\n";}
+void sprite_component(){
+ roe::Scene s("Sprites");auto e=s.CreateEntity("Hero");
+ roe::Sprite2D sprite;sprite.texture="Assets/hero.png";sprite.width=2.0f;sprite.height=1.0f;sprite.sort_order=7;
+ std::string error;
+ require(roe::IsValidSprite2D(sprite,error),"valid sprite accepted");
+ auto& added=e.AddComponent<roe::Sprite2D>(sprite);
+ require(added.texture=="Assets/hero.png"&&added.width==2.0f&&added.height==1.0f&&added.sort_order==7,"sprite component stored");
+ require(e.GetComponent<roe::Sprite2D>()&&e.GetComponent<roe::Sprite2D>()->sort_order==7,"sprite component queried");
+ e.LocalTransform()->position={1,2,0};e.LocalTransform()->rotation={0,0,45};
+ require(e.LocalTransform()->rotation.z==45,"sprite rotation uses the entity transform");
+ require(s.Entities().size()==1&&s.Entities()[0].Id()==e.Id(),"scene entity iteration lists alive entities");
+ // Invalid sprite values are rejected with a clear error.
+ roe::Sprite2D bad=sprite;
+ bad.width=0;require(!roe::IsValidSprite2D(bad,error)&&error.find("sprite size")!=std::string::npos,"zero sprite size rejected");
+ bad=sprite;bad.width=NAN;require(!roe::IsValidSprite2D(bad,error),"NaN sprite size rejected");
+ bad=sprite;bad.width=INFINITY;require(!roe::IsValidSprite2D(bad,error),"infinite sprite size rejected");
+ bad=sprite;bad.height=1000.5f;require(!roe::IsValidSprite2D(bad,error),"oversized sprite rejected");
+ bad=sprite;bad.sort_order=1000001;require(!roe::IsValidSprite2D(bad,error)&&error.find("order")!=std::string::npos,"out-of-range sprite order rejected");
+ bad=sprite;bad.sort_order=-1000001;require(!roe::IsValidSprite2D(bad,error),"negative out-of-range sprite order rejected");
+ bad=sprite;bad.texture="";require(!roe::IsValidSprite2D(bad,error)&&error.find("empty")!=std::string::npos,"empty sprite texture rejected");
+ bad=sprite;bad.texture="../outside.png";require(!roe::IsValidSprite2D(bad,error)&&error.find("outside")!=std::string::npos,"escaping sprite texture rejected");
+ bad=sprite;bad.texture="/abs/outside.png";require(!roe::IsValidSprite2D(bad,error),"absolute sprite texture rejected");
+ bad=sprite;bad.texture="C:\\outside.png";require(!roe::IsValidSprite2D(bad,error),"drive-letter sprite texture rejected");
+ bad=sprite;bad.texture="Assets/../secret.png";require(!roe::IsValidSprite2D(bad,error),"traversal inside Assets rejected");
+ bad=sprite;bad.texture="Assets/sprite.tga";require(!roe::IsValidSprite2D(bad,error)&&error.find("unsupported")!=std::string::npos,"unsupported sprite image format rejected");
+ 
+ // C API sprite set/get/clear and rejections.
+ auto scene=RoeScene_Create("SpriteCApi");auto id=RoeScene_CreateEntity(scene,"Hero");
+ require(scene!=nullptr&&id!=0,"C ABI sprite scene created");
+ char tex[128]={};float w=0,h=0;int32_t order=0;
+ require(RoeScene_GetSprite(scene,id,tex,sizeof(tex),&w,&h,&order)==0,"C ABI entity starts without sprite");
+ require(RoeScene_SetSprite(scene,id,"Assets/hero.png",2.0f,1.0f,7)==1,"C ABI set sprite");
+ require(RoeScene_GetSprite(scene,id,tex,sizeof(tex),&w,&h,&order)==1&&std::string(tex)=="Assets/hero.png"&&near(w,2.0f)&&near(h,1.0f)&&order==7,"C ABI sprite round-trips");
+ require(RoeScene_SetSprite(scene,id,"../outside.png",1,1,0)==0,"C ABI rejects escaping sprite texture");
+ require(RoeScene_SetSprite(scene,id,"Assets/hero.png",0,1,0)==0,"C ABI rejects zero sprite size");
+ require(RoeScene_SetSprite(scene,id,"Assets/hero.png",1,1,2000000)==0,"C ABI rejects out-of-range sprite order");
+ require(RoeScene_GetSprite(scene,id,tex,sizeof(tex),&w,&h,&order)==1&&order==7,"C ABI keeps sprite after rejected set");
+ require(RoeScene_ClearSprite(scene,id)==1&&RoeScene_GetSprite(scene,id,tex,sizeof(tex),&w,&h,&order)==0,"C ABI clear sprite");
+ RoeScene_Destroy(scene);
+}
+int main(){hierarchy();components();profiles();c_api_bridge();c_api_hierarchy();c_api_session();sprite_component();std::cout<<"All ROE scene, C ABI bridge, and runtime profile tests passed.\\n";}
