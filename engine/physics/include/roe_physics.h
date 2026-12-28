@@ -1,13 +1,15 @@
 #pragma once
 
-// Physics core (spec v0.6, slice 1): rigid bodies with box/sphere
-// colliders, gravity, push-out, restitution and minimal friction.
-// Written in-house with no external dependency; bodies are plain data in
-// one vector and pair checks are O(n^2) for now (a broadphase is a later
-// slice, once body counts justify it). Colliders are axis-aligned:
-// rotation does not turn a collider yet. Editor Play/Stop and input are
-// the next slice; this module only simulates and converts to/from the
-// scene document.
+// Physics core (spec v0.6): rigid bodies with box/sphere colliders,
+// gravity, push-out, restitution and minimal friction. Written in-house
+// with no external dependency; bodies are plain data in one vector and
+// pair checks are O(n^2) for now (a broadphase is a later slice, once
+// body counts justify it). Box colliders are oriented boxes (OBB):
+// rotation orients the collider, but rotation is fixed (angular motion
+// and torque are not simulated yet). Collisions cover rotated box/box,
+// rotated box/sphere and rotated box/axis-aligned box through the same
+// path. This module only simulates and converts to/from the scene
+// document.
 
 #include "roe_scene.h"
 #include "roe_scene_document.h"
@@ -42,6 +44,7 @@ struct PhysicsBody {
     std::uint64_t object_id = 0;   // scene document id, 0 when none
     std::size_t document_index = static_cast<std::size_t>(-1);
     Vec3 position{};               // world-space body origin
+    Vec3 rotation{};               // Euler orientation in radians (fixed)
     RigidBody rigid{};
     Collider collider{};
 };
@@ -54,6 +57,7 @@ inline constexpr float kMaxMass = 1.0e6f;
 inline constexpr float kMaxSpeed = 1000.0f;
 inline constexpr float kMaxColliderSize = 1000.0f;
 inline constexpr float kMaxPosition = 1.0e6f;
+inline constexpr float kMaxRotation = 1.0e4f; // radians; larger angles are rejected
 inline constexpr float kMaxStepSeconds = 0.25f;
 
 bool IsValidPhysicsBody(const PhysicsBody& body, std::string& error);
@@ -86,8 +90,9 @@ private:
 };
 
 // Builds a world from the document objects that carry physics data.
-// World positions follow the parent chain (rotation is ignored for
-// collider placement in this slice); object scale sizes the collider.
+// World positions follow the parent chain (parent rotation is not applied
+// to the position chain in this slice); the object's own rotation orients
+// its collider, and object scale sizes the collider.
 bool BuildPhysicsWorldFromDocument(const SceneDocument& document, PhysicsWorld& world,
                                    std::string& error);
 // Writes simulated origins back into the document as parent-local

@@ -15,11 +15,53 @@ Vec3 Add(Vec3 a, Vec3 b) noexcept { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec3 Sub(Vec3 a, Vec3 b) noexcept { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 Vec3 Scale(Vec3 a, float s) noexcept { return {a.x * s, a.y * s, a.z * s}; }
 float Dot(Vec3 a, Vec3 b) noexcept { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec3 Cross(Vec3 a, Vec3 b) noexcept {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
 float Axis(Vec3 v, int i) noexcept { return i == 0 ? v.x : (i == 1 ? v.y : v.z); }
 void SetAxis(Vec3& v, int i, float value) noexcept {
     if (i == 0) v.x = value; else if (i == 1) v.y = value; else v.z = value;
 }
-Vec3 Center(const PhysicsBody& body) noexcept { return Add(body.position, body.collider.offset); }
+
+// Body orientation: local X/Y/Z axes in world space. Uses the same Euler
+// order as the scene transform (document rotation is radians).
+struct Basis {
+    Vec3 axis[3]{{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
+};
+
+Basis BasisFromRotation(Vec3 rotation) noexcept {
+    Basis basis;
+    if (!Finite(rotation)) return basis;
+    constexpr double kTwoPi = 6.283185307179586476925286766559;
+    // Wrap before sin/cos so even large finite angles lose no precision.
+    const double rx = std::fmod(static_cast<double>(rotation.x), kTwoPi);
+    const double ry = std::fmod(static_cast<double>(rotation.y), kTwoPi);
+    const double rz = std::fmod(static_cast<double>(rotation.z), kTwoPi);
+    const double sx = std::sin(rx), cx = std::cos(rx);
+    const double sy = std::sin(ry), cy = std::cos(ry);
+    const double sz = std::sin(rz), cz = std::cos(rz);
+    basis.axis[0] = {static_cast<float>(cz * cy), static_cast<float>(sz * cy),
+                     static_cast<float>(-sy)};
+    basis.axis[1] = {static_cast<float>(cz * sy * sx - sz * cx),
+                     static_cast<float>(sz * sy * sx + cz * cx),
+                     static_cast<float>(cy * sx)};
+    basis.axis[2] = {static_cast<float>(cz * sy * cx + sz * sx),
+                     static_cast<float>(sz * sy * cx - cz * sx),
+                     static_cast<float>(cy * cx)};
+    return basis;
+}
+
+Vec3 Rotate(const Basis& basis, Vec3 v) noexcept {
+    return Add(Add(Scale(basis.axis[0], v.x), Scale(basis.axis[1], v.y)),
+               Scale(basis.axis[2], v.z));
+}
+Vec3 InverseRotate(const Basis& basis, Vec3 v) noexcept {
+    return {Dot(basis.axis[0], v), Dot(basis.axis[1], v), Dot(basis.axis[2], v)};
+}
+
+Vec3 CenterOf(const PhysicsBody& body, const Basis& basis) noexcept {
+    return Add(body.position, Rotate(basis, body.collider.offset));
+}
 float InverseMass(const PhysicsBody& body) noexcept {
     return body.rigid.is_static ? 0.0f : 1.0f / body.rigid.mass;
 }
@@ -40,24 +82,66 @@ struct Contact {
     float penetration = 0.0f;
 };
 
-bool BoxBox(const PhysicsBody& a, const PhysicsBody& b, Contact& out) noexcept {
-    const Vec3 delta = Sub(Center(b), Center(a));
+// Separating-axis test for two oriented boxes (also covers axis-aligned
+// boxes when rotation is zero). The minimum-overlap axis wins; the
+// normal is oriented from A toward B.
+bool BoxBox(const PhysicsBody& a, const Basis& ba, const PhysicsBody& b,
+            const Basis& bb, Contact& out) noexcept {
+    const Vec3 ca = CenterOf(a, ba);
+    const Vec3 cb = CenterOf(b, bb);
+    if (!Finite(ca) || !Finite(cb)) return false;
+    const Vec3 delta = Sub(cb, ca);
+    const Vec3 ha = a.collider.half_extents;
+    const Vec3 hb = b.collider.half_extents;
+
     float best = 0.0f;
-    int best_axis = -1;
-    for (int i = 0; i < 3; ++i) {
-        const float overlap = Axis(a.collider.half_extents, i) +
-                              Axis(b.collider.half_extents, i) - std::fabs(Axis(delta, i));
+    bool have_best = false;
+    Vec3 best_normal{};
+
+    auto test_axis = [&](Vec3 candidate) -> bool {
+        const float length2 = Dot(candidate, candidate);
+        if (length2 < 1.0e-10f) return true; // parallel edge pair: skip
+        const Vec3 axis = Scale(candidate, 1.0f / std::sqrt(length2));
+        float ra = 0.0f;
+        float rb = 0.0f;
+        for (int i = 0; i < 3; ++i) {
+            ra += Axis(ha, i) * std::fabs(Dot(ba.axis[i], axis));
+            rb += Axis(hb, i) * std::fabs(Dot(bb.axis[i], axis));
+        }
+        const float distance = Dot(delta, axis);
+        const float overlap = ra + rb - std::fabs(distance);
         if (overlap <= 0.0f) return false;
-        if (best_axis < 0 || overlap < best) { best = overlap; best_axis = i; }
+        if (!have_best || overlap < best) {
+            best = overlap;
+            best_normal = distance < 0.0f ? Scale(axis, -1.0f) : axis;
+            have_best = true;
+        }
+        return true;
+    };
+
+    for (int i = 0; i < 3; ++i) {
+        if (!test_axis(ba.axis[i])) return false;
     }
+    for (int i = 0; i < 3; ++i) {
+        if (!test_axis(bb.axis[i])) return false;
+    }
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            if (!test_axis(Cross(ba.axis[i], bb.axis[j]))) return false;
+        }
+    }
+    if (!have_best || !Finite(best_normal) || !std::isfinite(best)) return false;
+    out.normal = best_normal;
     out.penetration = best;
-    out.normal = {};
-    SetAxis(out.normal, best_axis, Axis(delta, best_axis) < 0.0f ? -1.0f : 1.0f);
     return true;
 }
 
-bool SphereSphere(const PhysicsBody& a, const PhysicsBody& b, Contact& out) noexcept {
-    const Vec3 delta = Sub(Center(b), Center(a));
+bool SphereSphere(const PhysicsBody& a, const Basis& ba, const PhysicsBody& b,
+                  const Basis& bb, Contact& out) noexcept {
+    const Vec3 ca = CenterOf(a, ba);
+    const Vec3 cb = CenterOf(b, bb);
+    if (!Finite(ca) || !Finite(cb)) return false;
+    const Vec3 delta = Sub(cb, ca);
     const float radii = a.collider.radius + b.collider.radius;
     const float dist2 = Dot(delta, delta);
     if (dist2 >= radii * radii) return false;
@@ -68,10 +152,14 @@ bool SphereSphere(const PhysicsBody& a, const PhysicsBody& b, Contact& out) noex
 }
 
 // Normal points from the box toward the sphere.
-bool BoxSphere(const PhysicsBody& box, const PhysicsBody& sphere, Contact& out) noexcept {
-    const Vec3 box_center = Center(box);
-    const Vec3 sphere_center = Center(sphere);
-    const Vec3 local = Sub(sphere_center, box_center);
+bool BoxSphere(const PhysicsBody& box, const Basis& box_basis,
+               const PhysicsBody& sphere, const Basis& sphere_basis,
+               Contact& out) noexcept {
+    const Vec3 box_center = CenterOf(box, box_basis);
+    const Vec3 sphere_center = CenterOf(sphere, sphere_basis);
+    if (!Finite(box_center) || !Finite(sphere_center)) return false;
+    // Work in the box's local frame: the box is axis-aligned there.
+    const Vec3 local = InverseRotate(box_basis, Sub(sphere_center, box_center));
     const Vec3 h = box.collider.half_extents;
     const Vec3 closest{std::clamp(local.x, -h.x, h.x), std::clamp(local.y, -h.y, h.y),
                        std::clamp(local.z, -h.z, h.z)};
@@ -79,32 +167,36 @@ bool BoxSphere(const PhysicsBody& box, const PhysicsBody& sphere, Contact& out) 
     const float dist2 = Dot(delta, delta);
     const float radius = sphere.collider.radius;
     if (dist2 > radius * radius) return false;
+    Vec3 local_normal{};
     if (dist2 > 1e-12f) {
         const float dist = std::sqrt(dist2);
-        out.normal = Scale(delta, 1.0f / dist);
+        local_normal = Scale(delta, 1.0f / dist);
         out.penetration = radius - dist;
-        return true;
+    } else {
+        // Sphere center inside the box: leave through the nearest face.
+        float best = 0.0f;
+        int best_axis = 0;
+        for (int i = 0; i < 3; ++i) {
+            const float depth = Axis(h, i) - std::fabs(Axis(local, i));
+            if (i == 0 || depth < best) { best = depth; best_axis = i; }
+        }
+        local_normal = {};
+        SetAxis(local_normal, best_axis, Axis(local, best_axis) < 0.0f ? -1.0f : 1.0f);
+        out.penetration = best + radius;
     }
-    // Sphere center inside the box: leave through the nearest face.
-    float best = 0.0f;
-    int best_axis = 0;
-    for (int i = 0; i < 3; ++i) {
-        const float depth = Axis(h, i) - std::fabs(Axis(local, i));
-        if (i == 0 || depth < best) { best = depth; best_axis = i; }
-    }
-    out.normal = {};
-    SetAxis(out.normal, best_axis, Axis(local, best_axis) < 0.0f ? -1.0f : 1.0f);
-    out.penetration = best + radius;
+    out.normal = Rotate(box_basis, local_normal);
+    if (!Finite(out.normal) || !std::isfinite(out.penetration)) return false;
     return true;
 }
 
-bool FindContact(const PhysicsBody& a, const PhysicsBody& b, Contact& out) noexcept {
+bool FindContact(const PhysicsBody& a, const Basis& ba, const PhysicsBody& b,
+                 const Basis& bb, Contact& out) noexcept {
     const bool a_sphere = a.collider.shape == ColliderShape::Sphere;
     const bool b_sphere = b.collider.shape == ColliderShape::Sphere;
-    if (a_sphere && b_sphere) return SphereSphere(a, b, out);
-    if (!a_sphere && !b_sphere) return BoxBox(a, b, out);
-    if (!a_sphere && b_sphere) return BoxSphere(a, b, out);
-    if (!BoxSphere(b, a, out)) return false;
+    if (a_sphere && b_sphere) return SphereSphere(a, ba, b, bb, out);
+    if (!a_sphere && !b_sphere) return BoxBox(a, ba, b, bb, out);
+    if (!a_sphere && b_sphere) return BoxSphere(a, ba, b, bb, out);
+    if (!BoxSphere(b, bb, a, ba, out)) return false;
     out.normal = Scale(out.normal, -1.0f); // flip to A -> B
     return true;
 }
@@ -114,14 +206,23 @@ void SolveContact(PhysicsBody& a, PhysicsBody& b, const Contact& contact) noexce
     const float inv_b = InverseMass(b);
     const float inv_sum = inv_a + inv_b;
     if (inv_sum <= 0.0f) return; // two static bodies never move
+    const float normal_length = Length(contact.normal);
+    if (!std::isfinite(normal_length) || normal_length < 1e-6f ||
+        !std::isfinite(contact.penetration) || contact.penetration <= 0.0f) {
+        return;
+    }
+    const Vec3 normal = Scale(contact.normal, 1.0f / normal_length);
+    // Never push out by an absurd distance; keep the solver bounded even
+    // if a malformed contact somehow reaches it.
+    const float penetration = std::min(contact.penetration, kMaxColliderSize * 2.0f);
 
     // Positional push-out, split by inverse mass.
-    const Vec3 correction = Scale(contact.normal, contact.penetration / inv_sum);
+    const Vec3 correction = Scale(normal, penetration / inv_sum);
     a.position = Sub(a.position, Scale(correction, inv_a));
     b.position = Add(b.position, Scale(correction, inv_b));
 
     const Vec3 relative = Sub(b.rigid.velocity, a.rigid.velocity);
-    const float normal_speed = Dot(relative, contact.normal);
+    const float normal_speed = Dot(relative, normal);
     if (normal_speed >= 0.0f) return; // already separating
 
     // Restitution: the bouncier surface wins, but slow impacts rest
@@ -129,14 +230,14 @@ void SolveContact(PhysicsBody& a, PhysicsBody& b, const Contact& contact) noexce
     float restitution = std::max(a.rigid.restitution, b.rigid.restitution);
     if (-normal_speed < 1.0f) restitution = 0.0f;
     const float impulse = -(1.0f + restitution) * normal_speed / inv_sum;
-    a.rigid.velocity = Sub(a.rigid.velocity, Scale(contact.normal, impulse * inv_a));
-    b.rigid.velocity = Add(b.rigid.velocity, Scale(contact.normal, impulse * inv_b));
+    a.rigid.velocity = Sub(a.rigid.velocity, Scale(normal, impulse * inv_a));
+    b.rigid.velocity = Add(b.rigid.velocity, Scale(normal, impulse * inv_b));
 
     // Minimal friction: oppose tangential sliding, clamped by the
     // normal impulse (Coulomb).
     const Vec3 after = Sub(b.rigid.velocity, a.rigid.velocity);
     const Vec3 tangent_velocity =
-        Sub(after, Scale(contact.normal, Dot(after, contact.normal)));
+        Sub(after, Scale(normal, Dot(after, normal)));
     const float tangent_speed = Length(tangent_velocity);
     if (tangent_speed <= 1e-6f) return;
     const Vec3 tangent = Scale(tangent_velocity, 1.0f / tangent_speed);
@@ -156,6 +257,12 @@ bool IsValidPhysicsBody(const PhysicsBody& body, std::string& error) {
         std::fabs(body.position.y) > kMaxPosition ||
         std::fabs(body.position.z) > kMaxPosition) {
         error = "physics position must be finite and within range";
+        return false;
+    }
+    if (!Finite(body.rotation) || std::fabs(body.rotation.x) > kMaxRotation ||
+        std::fabs(body.rotation.y) > kMaxRotation ||
+        std::fabs(body.rotation.z) > kMaxRotation) {
+        error = "physics rotation must be finite and within range";
         return false;
     }
     if (!r.is_static &&
@@ -262,27 +369,37 @@ void PhysicsWorld::Substep(float dt) noexcept {
             body.rigid.velocity = {};
         }
     }
+    std::vector<Basis> bases;
+    bases.reserve(bodies_.size());
+    for (const PhysicsBody& body : bodies_) bases.push_back(BasisFromRotation(body.rotation));
     for (int iteration = 0; iteration < 2; ++iteration) {
         for (std::size_t i = 0; i < bodies_.size(); ++i) {
             for (std::size_t j = i + 1; j < bodies_.size(); ++j) {
                 if (bodies_[i].rigid.is_static && bodies_[j].rigid.is_static) continue;
                 Contact contact;
-                if (FindContact(bodies_[i], bodies_[j], contact)) {
+                if (FindContact(bodies_[i], bases[i], bodies_[j], bases[j], contact)) {
                     SolveContact(bodies_[i], bodies_[j], contact);
                 }
             }
         }
     }
     for (PhysicsBody& body : bodies_) {
-        if (!body.rigid.is_static) CapSpeed(body.rigid.velocity);
+        if (!body.rigid.is_static) {
+            if (!Finite(body.position)) {
+                body.position = {};
+                body.rigid.velocity = {};
+            }
+            CapSpeed(body.rigid.velocity);
+        }
     }
 }
 
 namespace {
 
 // World origin of a document object following the parent chain.
-// Rotation is ignored in this slice, so this is a plain sum of local
-// positions; cycles and dangling parents stop at the root found.
+// Parent rotation is not applied to the position chain in this slice, so
+// this is a plain sum of local positions; cycles and dangling parents stop
+// at the root found. The object's own rotation orients its collider.
 Vec3 DocumentWorldPosition(const SceneDocument& document, std::size_t index,
                            const std::unordered_map<std::uint64_t, std::size_t>& by_id) {
     Vec3 world{};
@@ -316,6 +433,7 @@ bool BuildPhysicsWorldFromDocument(const SceneDocument& document, PhysicsWorld& 
         body.object_id = object.has_id ? object.id : 0;
         body.document_index = i;
         body.position = DocumentWorldPosition(document, i, by_id);
+        body.rotation = object.rotation_radians;
         body.rigid.is_static = p.is_static;
         body.rigid.mass = p.mass;
         body.rigid.restitution = p.restitution;
