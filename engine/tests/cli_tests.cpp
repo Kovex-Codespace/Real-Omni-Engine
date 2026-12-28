@@ -146,6 +146,46 @@ int main() {
     const auto mat_png_res = run({"check", mat_png.string(), "--project", project.string()});
     require(mat_png_res.code == 0, "PNG texture passes roe check");
 
+    // check: a real baseline JPG texture is accepted and decoded (v0.5).
+    const std::uint8_t checker_jpg[] = {
+        255,216,255,254,0,15,76,97,118,99,54,49,46,51,46,49,
+        48,48,0,255,219,0,67,0,8,4,4,4,4,4,5,5,
+        5,5,5,5,6,6,6,6,6,6,6,6,6,6,6,6,
+        6,7,7,7,8,8,8,7,7,7,6,6,7,7,8,8,
+        8,8,9,9,9,8,8,8,8,9,9,10,10,10,12,12,
+        11,11,14,14,14,17,17,20,255,196,0,77,0,1,1,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,6,7,1,
+        1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        7,8,6,16,1,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,17,1,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,255,192,0,17,8,0,16,0,16,
+        3,1,18,0,2,18,0,3,18,0,255,218,0,12,3,1,
+        0,2,17,3,17,0,63,0,22,32,202,42,163,250,107,94,
+        86,148,88,84,20,154,223,255,217,
+    };
+    { std::ofstream jpg_file(project / "Assets" / "pic.jpg", std::ios::binary);
+      jpg_file.write(reinterpret_cast<const char*>(checker_jpg), sizeof(checker_jpg)); }
+    const fs::path mat_jpg = base / "mat-jpg.json";
+    { std::ofstream(mat_jpg)
+        << "{\"format\":\"roe-scene-preview\",\"version\":2,\"objects\":["
+           "{\"name\":\"Box\",\"type\":\"Mesh\",\"primitiveType\":\"cube\","
+           "\"id\":1,\"material\":{\"baseColor\":[1,1,1,1],\"baseColorTexture\":\"Assets/pic.jpg\"}}]}"; }
+    const auto mat_jpg_res = run({"check", mat_jpg.string(), "--project", project.string()});
+    require(mat_jpg_res.code == 0, "JPG texture passes roe check");
+    // Broken JPG contents fail even with an allowed extension.
+    { std::ofstream(project / "Assets" / "broken.jpg", std::ios::binary)
+        << "\xff\xd8not-a-real-jpg"; }
+    const fs::path mat_broken_jpg = base / "mat-broken-jpg.json";
+    { std::ofstream(mat_broken_jpg)
+        << "{\"format\":\"roe-scene-preview\",\"version\":2,\"objects\":["
+           "{\"name\":\"Box\",\"type\":\"Mesh\",\"primitiveType\":\"cube\","
+           "\"id\":1,\"material\":{\"baseColor\":[1,1,1,1],\"baseColorTexture\":\"Assets/broken.jpg\"}}]}"; }
+    const auto mat_broken_jpg_res =
+        run({"check", mat_broken_jpg.string(), "--project", project.string()});
+    require(mat_broken_jpg_res.code == 1 &&
+                mat_broken_jpg_res.err.find("invalid texture image") != std::string::npos,
+            "broken JPG texture fails roe check with clear error");
+
 #ifndef _WIN32
     std::error_code sym_ec;
     fs::create_symlink(outside_tex, project / "Assets" / "escape-link.ppm", sym_ec);

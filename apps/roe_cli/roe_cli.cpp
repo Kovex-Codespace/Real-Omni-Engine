@@ -363,7 +363,7 @@ int CommandCheck(const std::vector<std::string>& args, std::ostream& out,
                 ok = false;
             } else if (!IsSupportedTextureExtension(tex)) {
                 err << "roe: unsupported texture format on '" << object.name
-                    << "' (supported: .png, .bmp, .ppm): " << tex << "\n";
+                    << "' (supported: .png, .jpg, .jpeg, .bmp, .ppm): " << tex << "\n";
                 ok = false;
             } else if (options.project.empty()) {
                 out << "note: texture not verified (pass --project): " << tex << "\n";
@@ -374,7 +374,7 @@ int CommandCheck(const std::vector<std::string>& args, std::ostream& out,
                     ok = false;
                 } else {
                     // Existence is not enough: decode the image so a broken
-                    // PNG/BMP/PPM fails here instead of at render time.
+                    // PNG/JPEG/BMP/PPM fails here instead of at render time.
                     ImageData image;
                     std::string image_error;
                     if (!LoadImageFile(check.resolved_path, image, image_error)) {

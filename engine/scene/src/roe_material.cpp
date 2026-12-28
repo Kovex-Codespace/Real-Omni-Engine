@@ -61,7 +61,8 @@ bool IsSupportedTextureExtension(const std::string& path) noexcept {
     const auto dot = path.find_last_of('.');
     if (dot == std::string::npos || dot + 1 >= path.size()) return false;
     const std::string ext = Lower(path.substr(dot + 1));
-    return ext == "png" || ext == "bmp" || ext == "ppm";
+    return ext == "png" || ext == "bmp" || ext == "ppm" || ext == "jpg" ||
+           ext == "jpeg";
 }
 
 bool IsPortableTextureReference(const std::string& reference, std::string& error_out) {
@@ -109,7 +110,8 @@ TextureRefCheck ResolveTextureAssetPath(const std::string& project_root,
     }
     if (!IsSupportedTextureExtension(reference)) {
         result.status = TextureRefStatus::UnsupportedFormat;
-        result.error = "unsupported texture format (supported: .png, .bmp, .ppm): " + reference;
+        result.error =
+            "unsupported texture format (supported: .png, .jpg, .jpeg, .bmp, .ppm): " + reference;
         return result;
     }
     if (project_root.empty()) {

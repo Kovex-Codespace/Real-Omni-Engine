@@ -138,8 +138,102 @@ void png_decoding() {
             "huge-dimension PNG rejected");
 }
 
+void jpg_decoding() {
+    // Real 16x16 baseline JPEG (ffmpeg mjpeg, 4:4:4): TL red, TR green,
+    // BL blue, BR white.
+    const std::uint8_t quad_jpg[] = {
+        255,216,255,254,0,15,76,97,118,99,54,49,46,51,46,49,
+        48,48,0,255,219,0,67,0,8,4,4,4,4,4,5,5,
+        5,5,5,5,6,6,6,6,6,6,6,6,6,6,6,6,
+        6,7,7,7,8,8,8,7,7,7,6,6,7,7,8,8,
+        8,8,9,9,9,8,8,8,8,9,9,10,10,10,12,12,
+        11,11,14,14,14,17,17,20,255,196,0,77,0,1,1,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,6,7,1,
+        1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        7,8,6,16,1,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,17,1,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,255,192,0,17,8,0,16,0,16,
+        3,1,18,0,2,18,0,3,18,0,255,218,0,12,3,1,
+        0,2,17,3,17,0,63,0,22,32,202,42,163,250,107,94,
+        86,148,88,84,20,154,223,255,217,
+    };
+    auto corner_near = [](const roe::ImageData& image, std::uint32_t x, std::uint32_t y,
+                          int r, int g, int b, int tol = 25) {
+        const std::uint8_t* p = image.pixels.data() +
+            (static_cast<std::size_t>(y) * image.width + x) * 4;
+        return std::abs(static_cast<int>(p[0]) - r) <= tol &&
+               std::abs(static_cast<int>(p[1]) - g) <= tol &&
+               std::abs(static_cast<int>(p[2]) - b) <= tol && p[3] == 255;
+    };
+    roe::ImageData image;
+    std::string error;
+    require(roe::DecodeImageBytes(quad_jpg, sizeof(quad_jpg), image, error),
+            "baseline JPEG decodes");
+    require(image.IsValid() && image.width == 16 && image.height == 16,
+            "baseline JPEG dimensions and buffer size");
+    require(corner_near(image, 2, 2, 255, 0, 0), "JPEG top-left quadrant is red");
+    require(corner_near(image, 13, 2, 0, 255, 0), "JPEG top-right quadrant is green");
+    require(corner_near(image, 2, 13, 0, 0, 255), "JPEG bottom-left quadrant is blue");
+    require(corner_near(image, 13, 13, 255, 255, 255), "JPEG bottom-right quadrant is white");
+
+    // Same image with 4:2:0 chroma subsampling (2x2 Y sampling).
+    const std::uint8_t quad420_jpg[] = {
+        255,216,255,254,0,15,76,97,118,99,54,49,46,51,46,49,
+        48,48,0,255,219,0,67,0,8,4,4,4,4,4,5,5,
+        5,5,5,5,6,6,6,6,6,6,6,6,6,6,6,6,
+        6,7,7,7,8,8,8,7,7,7,6,6,7,7,8,8,
+        8,8,9,9,9,8,8,8,8,9,9,10,10,10,12,12,
+        11,11,14,14,14,17,17,20,255,196,0,95,0,1,1,1,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,7,6,8,
+        1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,16,1,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,17,0,1,3,2,2,11,1,0,0,0,0,
+        0,0,0,0,0,20,17,21,18,7,19,98,0,4,66,68,
+        97,65,5,37,23,22,2,100,35,255,192,0,17,8,0,16,
+        0,16,3,1,34,0,2,17,0,3,17,0,255,218,0,12,
+        3,1,0,2,17,3,17,0,63,0,139,37,1,155,136,169,
+        148,55,199,26,186,241,36,25,176,91,133,171,31,95,186,172,
+        247,34,101,88,57,151,122,25,63,38,54,115,245,141,32,225,
+        176,232,240,182,54,41,79,130,103,255,217,
+    };
+    require(roe::DecodeImageBytes(quad420_jpg, sizeof(quad420_jpg), image, error),
+            "subsampled 4:2:0 JPEG decodes");
+    require(image.IsValid() && image.width == 16 && image.height == 16,
+            "subsampled JPEG dimensions");
+    require(corner_near(image, 2, 2, 255, 0, 0), "4:2:0 JPEG top-left quadrant is red");
+    require(corner_near(image, 13, 2, 0, 255, 0), "4:2:0 JPEG top-right quadrant is green");
+    require(corner_near(image, 2, 13, 0, 0, 255), "4:2:0 JPEG bottom-left quadrant is blue");
+    require(corner_near(image, 13, 13, 255, 255, 255), "4:2:0 JPEG bottom-right quadrant is white");
+
+    // Broken JPEGs are rejected and never partially decoded.
+    require(!roe::DecodeImageBytes(quad_jpg, sizeof(quad_jpg) - 25, image, error) &&
+                error.find("truncated") != std::string::npos,
+            "truncated JPEG rejected");
+    std::vector<std::uint8_t> corrupt(quad_jpg, quad_jpg + sizeof(quad_jpg));
+    corrupt[200] ^= 0xFF; // inside entropy-coded scan data
+    require(!roe::DecodeImageBytes(corrupt.data(), corrupt.size(), image, error),
+            "corrupt JPEG scan data rejected");
+    const std::uint8_t bad_marker_jpg[] = {255, 216, 0, 0, 0, 0};
+    require(!roe::DecodeImageBytes(bad_marker_jpg, sizeof(bad_marker_jpg), image, error),
+            "malformed JPEG marker stream rejected");
+    const std::uint8_t empty_jpeg[] = {255, 216, 255, 217};
+    require(!roe::DecodeImageBytes(empty_jpeg, sizeof(empty_jpeg), image, error),
+            "JPEG without frame or scan rejected");
+    // Absurd dimensions are rejected by the shared 8192-pixel cap before any
+    // pixel allocation.
+    const std::uint8_t huge_jpg[] = {
+        255, 216, 255, 192, 0, 17, 8, 0x40, 0x00, 0x40, 0x00, 3,
+        1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 255, 217};
+    error.clear();
+    require(!roe::DecodeImageBytes(huge_jpg, sizeof(huge_jpg), image, error),
+            "huge-dimension JPEG rejected");
+    require(error.find("maximum supported size") != std::string::npos,
+            "huge JPEG rejected by the existing dimension cap");
+}
+
 int main() {
     png_decoding();
+    jpg_decoding();
     ppm_crlf_header();
     resource_lifecycle();
     invalid_descriptors();
