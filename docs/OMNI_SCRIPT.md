@@ -9,10 +9,28 @@ Omni Script is Real Omni Engine's main scripting language.
 - C# is not the main path. It is a bridge candidate for attracting people
   from Unity; Omni Script stays the main language.
 
-**Status: not implemented yet.** The grammar below was decided on
-2026-12-28. The only transpiler in the repository is the rescued
+**Status: grammar decided, implementation not started yet.** The grammar
+below was decided on 2026-12-28 and is part of **v0.7 (2D, animation,
+and Omni Script)**. The 2D work has landed (editor sprite placement,
+minimal 2D physics, minimal ASCII text); animation is parallel work.
+Omni Script itself is still only this specification plus the rescued
 prototype under `engine/scripting/` (simple text substitution), which
-does not implement this grammar and will be rewritten.
+does not implement this grammar and will be rewritten. Nothing here runs
+in a game scene yet.
+
+Files: a project is `project.roe`, a scene is `*.rsc` (for example
+`Scenes/Main.rsc`), and a script is `*.omni`. Older project/scene names
+(`project.roe.json`, `*.roe.scene.json`) still open; scripts have always
+been `.omni`.
+
+Targets are **Mac, Windows, Linux, Android, Web, iPhone, and iPad**, in
+that order of work: Windows/Mac/Linux first, then Android/Web, then
+iPhone/iPad. For iPhone and iPad ROE will only **generate an Xcode
+project**; the person who made the game opens it on a Mac and builds,
+signs, and ships it there. Signing and developer registration are not
+ROE's job. The Swift/Kotlin/HTML/C# files under `platform/` are bridge
+prototypes by design — they stay, they are not the main scripting path,
+and they are not verified on real devices yet.
 
 ## Blocks and variables
 
