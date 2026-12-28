@@ -1,4 +1,5 @@
 #include "roe_physics.h"
+#include "roe_play.h"
 #include "roe_scene_document.h"
 
 #include <cmath>
@@ -217,6 +218,74 @@ int main() {
         const auto old_parsed = roe::ParseSceneDocument(old);
         require(old_parsed.success, "old document without physics loads");
         require(!old_parsed.document.objects[0].has_physics, "old object has no physics");
+    }
+
+    // Play session (slice 2): play falls, input moves/jumps, stop restores.
+    {
+        const std::string text = R"({
+          "format": "roe-scene-preview", "version": 3,
+          "objects": [
+            {"name": "Floor", "type": "Mesh", "primitiveType": "cube",
+             "position": [0, -0.5, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1],
+             "source": null, "parent": null, "id": 1,
+             "physics": {"static": true, "shape": "box",
+                         "halfExtents": [10, 0.5, 10], "friction": 0.5}},
+            {"name": "Player", "type": "Mesh", "primitiveType": "cube",
+             "position": [0, 3, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1],
+             "source": null, "parent": null, "id": 2,
+             "physics": {"static": false, "mass": 1, "friction": 0.5,
+                         "shape": "box", "halfExtents": [0.5, 0.5, 0.5]}}
+          ]})";
+        const auto parsed = roe::ParseSceneDocument(text);
+        require(parsed.success, "play document parses");
+        roe::SceneDocument document = parsed.document;
+        roe::PlaySession session;
+        std::string error;
+        require(session.Start(document, 0, error), "play starts");
+        require(session.IsPlaying() && session.BodyCount() == 2, "play bodies built");
+        require(session.InputTargetId() == 2, "first dynamic body is input target");
+        for (int i = 0; i < 240; ++i)
+            require(session.Step(1.0f / 60.0f, {}), "play step");
+        require(near(session.Document().objects[1].position.y, 0.5f, 0.02f),
+                "played object fell and rests on floor");
+        require(document.objects[1].position.y == 3.0f,
+                "editor document untouched during play");
+        std::array<bool, 10> keys{};
+        keys[3] = true; // D in RoeKey order
+        const float start_x = session.Document().objects[1].position.x;
+        for (int i = 0; i < 60; ++i)
+            require(session.Step(1.0f / 60.0f,
+                                 roe::PlayInput::FromKeyStates(keys)),
+                    "input step");
+        require(session.Document().objects[1].position.x > start_x + 1.0f,
+                "D key moved the target +X");
+        for (int i = 0; i < 180; ++i)
+            require(session.Step(1.0f / 60.0f, {}), "settle step");
+        keys = {};
+        keys[4] = true; // Space
+        float highest = 0.0f;
+        for (int i = 0; i < 180; ++i) {
+            require(session.Step(1.0f / 60.0f,
+                                 roe::PlayInput::FromKeyStates(keys)),
+                    "jump step");
+            highest = std::max(highest, session.Document().objects[1].position.y);
+            keys[4] = false;
+        }
+        require(highest > 1.0f, "space made the target jump");
+        require(near(session.Document().objects[1].position.y, 0.5f, 0.05f),
+                "target landed after jump");
+        const auto positions = session.Positions();
+        require(positions.size() == 2 && positions[1].object_id == 2,
+                "positions reported by object id");
+        session.Stop();
+        require(!session.IsPlaying() && session.BodyCount() == 0, "play stopped");
+        require(document.objects[1].position.y == 3.0f &&
+                    document.objects[1].position.x == 0.0f,
+                "stop restores the original document");
+        require(!session.Step(1.0f / 60.0f, {}), "step after stop rejected");
+        require(session.Start(document, 2, error), "play restarts");
+        require(session.InputTargetId() == 2, "selected target used");
+        session.Stop();
     }
 
     std::cout << "physics tests passed\n";

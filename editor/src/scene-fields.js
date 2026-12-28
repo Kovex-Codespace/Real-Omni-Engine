@@ -4,8 +4,10 @@
 const KNOWN_TOP = ['format', 'version', 'viewport', 'objects'];
 const KNOWN_VIEWPORT = ['cameraPosition', 'orbitTarget', 'gridVisible'];
 const KNOWN_OBJECT = ['name', 'type', 'primitiveType', 'position', 'rotation',
-  'scale', 'source', 'parent', 'id', 'material'];
+  'scale', 'source', 'parent', 'id', 'material', 'physics'];
 const KNOWN_MATERIAL = ['baseColor', 'baseColorTexture'];
+const KNOWN_PHYSICS = ['static', 'mass', 'restitution', 'friction', 'velocity',
+  'useGravity', 'shape', 'halfExtents', 'radius', 'offset'];
 
 function extrasOf(value, known) {
   const extras = {};
@@ -19,16 +21,19 @@ function extrasOf(value, known) {
 export function collectSceneExtras(data) {
   const objectExtras = new Map();
   const materialExtras = new Map();
+  const physicsExtras = new Map();
   for (const item of Array.isArray(data?.objects) ? data.objects : []) {
     if (item?.id == null) continue;
     objectExtras.set(item.id, extrasOf(item, KNOWN_OBJECT));
     materialExtras.set(item.id, extrasOf(item.material, KNOWN_MATERIAL));
+    physicsExtras.set(item.id, extrasOf(item.physics, KNOWN_PHYSICS));
   }
   return {
     top: extrasOf(data, KNOWN_TOP),
     viewport: extrasOf(data?.viewport, KNOWN_VIEWPORT),
     objects: objectExtras,
     materials: materialExtras,
+    physics: physicsExtras,
   };
 }
 
@@ -42,7 +47,11 @@ export function mergeSceneExtras(document, extras) {
       const material = object.material
         ? {...(extras.materials.get(object.id) || {}), ...object.material}
         : object.material;
-      return {...(extras.objects.get(object.id) || {}), ...object, material};
+      const physics = object.physics
+        ? {...(extras.physics?.get(object.id) || {}), ...object.physics}
+        : object.physics;
+      return {...(extras.objects.get(object.id) || {}), ...object, material,
+        physics};
     }),
   };
   return merged;

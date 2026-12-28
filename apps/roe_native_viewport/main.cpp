@@ -7,6 +7,8 @@
 // Run with --frames N to exit after N presented frames (smoke check).
 #include "roe_camera.h"
 #include "roe_image.h"
+#include "roe_api.h"
+#include "roe_play.h"
 #include "roe_scene_document.h"
 #include "roe_vulkan_backend.h"
 #ifdef ROE_VIEWPORT_HAS_ASSETS
@@ -246,7 +248,8 @@ std::vector<roe::MeshDraw> BuildSceneDraws(
     const std::vector<roe::Entity>& entities, const std::string& project_root,
     roe::MeshHandle cube, roe::MeshHandle sphere, roe::MeshHandle plane,
     roe::MeshHandle mat_cube, roe::MeshHandle mat_sphere, roe::MeshHandle mat_plane,
-    std::unordered_map<std::string, roe::TextureHandle>& texture_cache) {
+    std::unordered_map<std::string, roe::TextureHandle>& texture_cache,
+    std::vector<std::size_t>* draw_object_index = nullptr) {
     std::vector<roe::MeshDraw> draws;
     for (std::size_t i = 0; i < document.objects.size(); ++i) {
         const roe::SceneDocumentObject& object = document.objects[i];
@@ -272,6 +275,7 @@ std::vector<roe::MeshDraw> BuildSceneDraws(
                                : object.primitive_type == "sphere" ? 0.8f : 8.0f;
             draw.model = ToArray(world * ScaleMatrix(size, size, size));
             draws.push_back(draw);
+            if (draw_object_index) draw_object_index->push_back(i);
             continue;
         }
         if (object.source.empty()) continue; // empty object: nothing to draw
@@ -340,6 +344,7 @@ std::vector<roe::MeshDraw> BuildSceneDraws(
                             }
                         }
                         draws.push_back(draw);
+            if (draw_object_index) draw_object_index->push_back(i);
                         drew_model = true;
                     }
                 }
@@ -362,6 +367,7 @@ std::vector<roe::MeshDraw> BuildSceneDraws(
             if (material) draw.base_color = material->base_color;
             draw.model = ToArray(world);
             draws.push_back(draw);
+            if (draw_object_index) draw_object_index->push_back(i);
         }
     }
     return draws;
@@ -481,10 +487,24 @@ int main(int argc, char** argv) {
     camera.target = {0.0f, 0.0f, 0.0f};
     std::unordered_map<std::string, roe::TextureHandle> texture_cache;
     std::vector<roe::MeshDraw> scene_draws;
+    std::vector<std::size_t> draw_object_index;
+    std::vector<std::array<float, 16>> base_models;
+    roe::PlaySession play;
+    bool play_active = false;
     if (scene_mode) {
         scene_draws = BuildSceneDraws(backend, document, scene_entities, project_root,
                                       cube, sphere, plane, mat_cube, mat_sphere, mat_plane,
-                                      texture_cache);
+                                      texture_cache, &draw_object_index);
+        for (const roe::MeshDraw& draw : scene_draws)
+            base_models.push_back(draw.model);
+        std::string play_error;
+        play_active = play.Start(document, 0, play_error);
+        if (play_active && play.BodyCount() > 0)
+            std::printf("native viewport: play physics on (%zu bodies, WASD + Space)\n",
+                        play.BodyCount());
+        else if (!play_active)
+            std::fprintf(stderr, "native viewport: play physics off: %s\n",
+                         play_error.c_str());
         if (document.has_camera) {
             camera.position = document.camera_position;
             camera.target = document.camera_target;
@@ -512,8 +532,40 @@ int main(int argc, char** argv) {
                     texture_cache.size());
     }
     long presented = 0;
+    double last_time = glfwGetTime();
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
+        const double now = glfwGetTime();
+        const float dt = static_cast<float>(now - last_time);
+        last_time = now;
+        if (play_active && dt > 0.0f) {
+            roe_set_key_state(ROE_KEY_W, glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS);
+            roe_set_key_state(ROE_KEY_S, glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS);
+            roe_set_key_state(ROE_KEY_A, glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS);
+            roe_set_key_state(ROE_KEY_D, glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS);
+            roe_set_key_state(ROE_KEY_SPACE,
+                              glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS);
+            std::array<bool, 10> keys{};
+            for (int k = 0; k < 10; ++k)
+                keys[static_cast<std::size_t>(k)] =
+                    roe_is_key_down(static_cast<RoeKey>(k));
+            if (play.Step(std::min(dt, 0.05f),
+                          roe::PlayInput::FromKeyStates(keys))) {
+                const roe::SceneDocument& played = play.Document();
+                for (std::size_t d = 0; d < scene_draws.size(); ++d) {
+                    const std::size_t i = draw_object_index[d];
+                    if (i >= played.objects.size()) continue;
+                    const roe::Vec3 delta{
+                        played.objects[i].position.x - document.objects[i].position.x,
+                        played.objects[i].position.y - document.objects[i].position.y,
+                        played.objects[i].position.z - document.objects[i].position.z};
+                    scene_draws[d].model = base_models[d];
+                    scene_draws[d].model[12] += delta.x;
+                    scene_draws[d].model[13] += delta.y;
+                    scene_draws[d].model[14] += delta.z;
+                }
+            }
+        }
         if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
             glfwSetWindowShouldClose(window, GLFW_TRUE);
         int width = 0, height = 0;
