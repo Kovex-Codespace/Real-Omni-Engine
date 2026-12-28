@@ -211,7 +211,8 @@ struct VulkanBackend::Impl {
     bool CreateGraphicsPipeline(VkFormat color_format, VkAttachmentLoadOp load_op,
                                 VkImageLayout initial_layout, VkImageLayout final_layout,
                                 VkRenderPass& out_render_pass,
-                                VkPipeline& out_pipeline, bool overlay = false) noexcept {
+                                VkPipeline& out_pipeline, bool overlay = false,
+                                bool create_render_pass = true) noexcept {
         VkShaderModuleCreateInfo module_info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         module_info.codeSize = sizeof(kRoetriangle_vertSpv);
         module_info.pCode = kRoetriangle_vertSpv;
@@ -267,7 +268,10 @@ struct VulkanBackend::Impl {
         pass_info.pSubpasses = &subpass;
         pass_info.dependencyCount = 1;
         pass_info.pDependencies = &dependency;
-        bool ok = vkCreateRenderPass(device, &pass_info, nullptr, &out_render_pass) == VK_SUCCESS;
+        // The overlay pipeline reuses the render pass made for the main
+        // pipeline; only one call per render pass creates it.
+        bool ok = !create_render_pass ||
+                  vkCreateRenderPass(device, &pass_info, nullptr, &out_render_pass) == VK_SUCCESS;
 
         VkPipelineShaderStageCreateInfo stages[2]{};
         for (auto& stage : stages) stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -410,7 +414,8 @@ struct VulkanBackend::Impl {
                 !CreateGraphicsPipeline(format, VK_ATTACHMENT_LOAD_OP_CLEAR,
                                         VK_IMAGE_LAYOUT_UNDEFINED,
                                         VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                                        present_render_pass, present_overlay_pipeline, true))
+                                        present_render_pass, present_overlay_pipeline, true,
+                                        false))
                 return false;
             swapchain_format = format;
         }
@@ -878,7 +883,7 @@ bool VulkanBackend::Impl::InitializeDevice(VkSurfaceKHR surface) noexcept {
         !s.CreateGraphicsPipeline(VK_FORMAT_R8G8B8A8_UNORM, VK_ATTACHMENT_LOAD_OP_LOAD,
                                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                                  s.render_pass, s.overlay_pipeline, true))
+                                  s.render_pass, s.overlay_pipeline, true, false))
         return false;
     static constexpr std::uint8_t kWhitePixel[4] = {255, 255, 255, 255};
     s.default_white_texture = s.CreateTextureInternal(kWhitePixel, 1, 1);
