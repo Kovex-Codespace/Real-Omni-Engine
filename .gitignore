@@ -26,3 +26,23 @@
 
 # Generated Tauri app icon
 /editor/src-tauri/icons/icon.png
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Extensionless build outputs (cannot blanket-ignore extensionless files:
+# legitimate sources may have no extension, so list known binary names)
+a.out
+*.out
+omnic
+bin_runner
+roe
+roe_launcher
+roe_3d_engine
+roe_interactive_engine
+roe_editor
+roe_studio
+roe_ue5_studio
+roe_native_viewport

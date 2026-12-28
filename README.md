@@ -12,11 +12,10 @@ Real Omni Engine (ROE) is a lightweight, extensible 2D/3D engine developed prima
 - \`engine/renderer/\` — graphics backend (next subsystem)
 - \`engine/physics/\` — physics
 - \`engine/assets/\` — asset pipeline
-- \`engine/scripting/\` — Omniscript
+- \`engine/scripting/\` — Omni Script prototypes (not part of the active build yet)
 - \`engine/tests/\` — native regression tests
 - \`editor/\` — editor
-- \`platform/\` — OS and graphics capability detection
-- \`legacy/\` — preserved prototypes, not part of the active build
+- \`platform/\` — OS bridge prototypes (Apple/Android/Web/C#; not part of the active build yet)
 
 ## Hardware targets
 

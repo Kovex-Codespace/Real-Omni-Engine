@@ -13,10 +13,10 @@
 - \`engine/renderer/\`: graphics abstraction and backends
 - \`engine/physics/\`: collision and simulation
 - \`engine/assets/\`: import and resource management
-- \`engine/scripting/\`: Omniscript runtime and bindings
+- \`engine/scripting/\`: Omni Script prototypes (transpiler/runtime samples; not wired into the build yet)
 - \`engine/tests/\`: native tests
 - \`editor/\`: editor application
-- \`platform/\`: OS/window/input/capability backends
+- \`platform/\`: OS bridge prototypes (Apple/Android/Web/C#; not wired into the build yet). Bridges stay outside the C++ core.
 
 Create module directories when real source is added; avoid empty placeholders.
 
