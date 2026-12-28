@@ -149,9 +149,27 @@ bool CollectSpriteDraws(const std::vector<Entity>& entities,
         for (std::uint32_t index = 0; index < entities.size(); ++index) {
             const Entity& entity = entities[index];
             const Sprite2D* sprite = entity.GetComponent<Sprite2D>();
-            if (!sprite) continue;
+            const SpriteAnimation* animation = entity.GetComponent<SpriteAnimation>();
+            if (!sprite) {
+                if (animation) {
+                    if (error) {
+                        *error = "sprite animation requires a sprite component on object " +
+                                 std::string(entity.IsValid() ? entity.Name()
+                                                              : "(invalid entity)");
+                    }
+                    return false;
+                }
+                continue;
+            }
             std::string local_error;
             if (!IsValidSprite2D(*sprite, local_error)) {
+                if (error) {
+                    *error = local_error + " on object " +
+                             std::string(entity.IsValid() ? entity.Name() : "(invalid entity)");
+                }
+                return false;
+            }
+            if (animation && !IsValidSpriteAnimation(*animation, local_error)) {
                 if (error) {
                     *error = local_error + " on object " +
                              std::string(entity.IsValid() ? entity.Name() : "(invalid entity)");
@@ -175,7 +193,10 @@ bool CollectSpriteDraws(const std::vector<Entity>& entities,
             const Mat4 model = entity.WorldMatrix() * size;
             SpriteDrawItem item;
             item.entity = entity.Id();
-            item.texture_reference = sprite->texture;
+            // A flipbook animation overrides the base texture with its current
+            // frame; without one the sprite keeps its static texture.
+            item.texture_reference =
+                animation ? *CurrentSpriteAnimationFrame(*animation) : sprite->texture;
             item.sort_order = sprite->sort_order;
             item.source_index = index;
             for (int i = 0; i < 16; ++i) {

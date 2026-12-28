@@ -1,4 +1,5 @@
 #include "roe_scene_document.h"
+#include "roe_animation.h"
 
 #include <algorithm>
 #include <atomic>
@@ -435,6 +436,11 @@ bool ReadPhysics(const Json* value, SceneDocumentPhysics& out, bool& has_physics
 // Mirrors IsValidSprite2D in roe_sprite.h and the sprite transform caps; the
 // same checks run on load and on save so a bad value is never written back.
 bool ValidateDocumentSpriteObject(const SceneDocumentObject& object, std::string& error) {
+    if (!object.has_sprite && !object.has_sprite_animation) return true;
+    if (object.has_sprite_animation && !object.has_sprite) {
+        error = "sprite animation requires a sprite component";
+        return false;
+    }
     if (!object.has_sprite) return true;
     Sprite2D sprite;
     sprite.texture = object.sprite.texture;
@@ -462,6 +468,14 @@ bool ValidateDocumentSpriteObject(const SceneDocumentObject& object, std::string
         !finite_in_range(object.scale.z, kMaxSpriteScale)) {
         error = "sprite scale must be finite and within range";
         return false;
+    }
+    if (object.has_sprite_animation) {
+        SpriteAnimation animation;
+        animation.frames = object.sprite_animation.frames;
+        animation.fps = object.sprite_animation.fps;
+        animation.loop = object.sprite_animation.loop;
+        animation.playing = object.sprite_animation.playing;
+        if (!IsValidSpriteAnimation(animation, error)) return false;
     }
     return true;
 }
@@ -523,6 +537,76 @@ bool ReadSprite(const Json* value, SceneDocumentSprite& out, bool& has_sprite,
         *extra_fields = CollectExtraFields(*value, {"texture", "size", "order"});
     }
     has_sprite = true;
+    return true;
+}
+
+// --- 2D sprite flipbook animation data (v0.7) ---
+// Mirrors IsValidSpriteAnimation in roe_animation.h: at least 1 frame, at
+// most kMaxSpriteAnimationFrames, every frame a portable sprite texture
+// reference inside Assets/, finite fps in (0, 1000], booleans for loop and
+// playing. Runs on load and on save so a bad value is never written back.
+bool ReadSpriteAnimation(const Json* value, SceneDocumentSpriteAnimation& out,
+                         bool& has_animation, std::string& error,
+                         std::vector<SceneDocumentExtraField>* extra_fields = nullptr) {
+    has_animation = false;
+    out = SceneDocumentSpriteAnimation{};
+    if (!value || value->kind == Json::Kind::Null) return true;
+    if (value->kind != Json::Kind::Object) {
+        error = "scene object spriteAnimation must be an object or null";
+        return false;
+    }
+    const Json* frames = value->Find("frames");
+    if (!frames || frames->kind != Json::Kind::Array || frames->items.empty()) {
+        error = "sprite animation frames must be a non-empty array of texture references";
+        return false;
+    }
+    if (frames->items.size() > kMaxSpriteAnimationFrames) {
+        error = "sprite animation has too many frames (maximum 1000)";
+        return false;
+    }
+    out.frames.reserve(frames->items.size());
+    for (std::size_t i = 0; i < frames->items.size(); ++i) {
+        const Json& item = frames->items[i];
+        if (item.kind != Json::Kind::String || item.text.empty()) {
+            error = "sprite animation frame " + std::to_string(i) +
+                    " must be a non-empty string";
+            return false;
+        }
+        std::string frame_error;
+        if (!IsPortableSpriteTextureReference(item.text, frame_error)) {
+            error = "sprite animation frame " + std::to_string(i) + ": " + frame_error;
+            return false;
+        }
+        out.frames.push_back(item.text);
+    }
+    if (const Json* fps = value->Find("fps"); fps && fps->kind != Json::Kind::Null) {
+        if (fps->kind != Json::Kind::Number) {
+            error = "sprite animation fps must be a finite number in (0, 1000]";
+            return false;
+        }
+        const float narrowed = static_cast<float>(fps->number);
+        if (!std::isfinite(narrowed) || narrowed <= 0.0f ||
+            narrowed > kMaxSpriteAnimationFps) {
+            error = "sprite animation fps must be finite and in (0, 1000]";
+            return false;
+        }
+        out.fps = narrowed;
+    }
+    auto read_bool = [&](const char* key, bool& target) {
+        const Json* field = value->Find(key);
+        if (!field || field->kind == Json::Kind::Null) return true;
+        if (field->kind != Json::Kind::Bool) {
+            error = std::string("sprite animation ") + key + " must be true or false";
+            return false;
+        }
+        target = field->boolean;
+        return true;
+    };
+    if (!read_bool("loop", out.loop) || !read_bool("playing", out.playing)) return false;
+    if (extra_fields) {
+        *extra_fields = CollectExtraFields(*value, {"frames", "fps", "loop", "playing"});
+    }
+    has_animation = true;
     return true;
 }
 
@@ -763,7 +847,7 @@ SceneDocumentResult ParseSceneDocument(const std::string& text) {
         object.extra_fields = CollectExtraFields(
             item, {"name", "type", "primitiveType", "position", "rotation",
                    "scale", "source", "parent", "id", "material", "physics",
-                   "sprite"});
+                   "sprite", "spriteAnimation"});
         if (!ReadVec3(item.Find("position"), object.position) ||
             !ReadVec3(item.Find("rotation"), object.rotation_radians) ||
             !ReadVec3(item.Find("scale"), object.scale)) {
@@ -780,6 +864,11 @@ SceneDocumentResult ParseSceneDocument(const std::string& text) {
         }
         if (!ReadSprite(item.Find("sprite"), object.sprite, object.has_sprite,
                         result.error, &object.sprite_extra_fields)) {
+            return result;
+        }
+        if (!ReadSpriteAnimation(item.Find("spriteAnimation"), object.sprite_animation,
+                                 object.has_sprite_animation, result.error,
+                                 &object.sprite_animation_extra_fields)) {
             return result;
         }
         if (!ValidateDocumentSpriteObject(object, result.error)) {
@@ -864,7 +953,7 @@ bool SerializeSceneDocument(const SceneDocument& document, std::string& out,
                     return false;
                 }
             }
-            if (obj.has_sprite) {
+            if (obj.has_sprite || obj.has_sprite_animation) {
                 std::string sprite_error;
                 if (!ValidateDocumentSpriteObject(obj, sprite_error)) {
                     error = sprite_error + " on object " + obj.name;
@@ -976,6 +1065,23 @@ bool SerializeSceneDocument(const SceneDocument& document, std::string& out,
             bool sprite_first = false;
             WriteExtraFields(stream, obj.sprite_extra_fields, "        ",
                              sprite_first);
+            stream << "\n      }";
+        }
+        if (obj.has_sprite_animation) {
+            stream << ",\n      \"spriteAnimation\": {\n"
+                   << "        \"frames\": [";
+            for (std::size_t f = 0; f < obj.sprite_animation.frames.size(); ++f) {
+                if (f) stream << ", ";
+                stream << '"' << EscapeJson(obj.sprite_animation.frames[f]) << '"';
+            }
+            stream << "],\n        \"fps\": " << obj.sprite_animation.fps
+                   << ",\n        \"loop\": "
+                   << (obj.sprite_animation.loop ? "true" : "false")
+                   << ",\n        \"playing\": "
+                   << (obj.sprite_animation.playing ? "true" : "false");
+            bool animation_first = false;
+            WriteExtraFields(stream, obj.sprite_animation_extra_fields, "        ",
+                             animation_first);
             stream << "\n      }";
         }
         {
@@ -1128,19 +1234,29 @@ std::vector<Entity> InstantiateSceneDocument(Scene& scene, const SceneDocument& 
             }
             entity.AddComponent<Material>(object.material);
         }
-        if (object.has_sprite) {
+        if (object.has_sprite || object.has_sprite_animation) {
             std::string sprite_error;
             if (!ValidateDocumentSpriteObject(object, sprite_error)) {
                 error = sprite_error + " on object " + object.name;
                 cleanup();
                 return {};
             }
-            Sprite2D sprite;
-            sprite.texture = object.sprite.texture;
-            sprite.width = object.sprite.width;
-            sprite.height = object.sprite.height;
-            sprite.sort_order = object.sprite.sort_order;
-            entity.AddComponent<Sprite2D>(sprite);
+            if (object.has_sprite) {
+                Sprite2D sprite;
+                sprite.texture = object.sprite.texture;
+                sprite.width = object.sprite.width;
+                sprite.height = object.sprite.height;
+                sprite.sort_order = object.sprite.sort_order;
+                entity.AddComponent<Sprite2D>(sprite);
+            }
+            if (object.has_sprite_animation) {
+                SpriteAnimation animation;
+                animation.frames = object.sprite_animation.frames;
+                animation.fps = object.sprite_animation.fps;
+                animation.loop = object.sprite_animation.loop;
+                animation.playing = object.sprite_animation.playing;
+                entity.AddComponent<SpriteAnimation>(animation);
+            }
         }
         if (object.has_id) by_id[object.id] = i;
     }

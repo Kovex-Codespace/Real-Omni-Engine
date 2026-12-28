@@ -49,6 +49,19 @@ struct SceneDocumentSprite {
     float height = 1.0f;
     std::int32_t sort_order = 0;
 };
+// Optional 2D flipbook sprite animation data (v0.7 animation foundation).
+// Stored as a "spriteAnimation" object next to "sprite"; documents without
+// it (every older file) load unchanged, older readers keep it verbatim
+// through extra_fields, and the document version stays 3. frames are
+// portable references inside the project Assets/ folder, cycled in order at
+// fps. loop repeats the sequence; playing=false starts stopped. Playback
+// position is runtime state and restarts at frame 0 on load.
+struct SceneDocumentSpriteAnimation {
+    std::vector<std::string> frames;
+    float fps = 12.0f;
+    bool loop = true;
+    bool playing = true;
+};
 struct SceneDocumentObject {
     std::uint64_t id = 0;
     bool has_id = false;
@@ -67,10 +80,13 @@ struct SceneDocumentObject {
     bool has_physics = false;
     SceneDocumentSprite sprite{};
     bool has_sprite = false;
+    SceneDocumentSpriteAnimation sprite_animation{};
+    bool has_sprite_animation = false;
     std::vector<SceneDocumentExtraField> extra_fields;
     std::vector<SceneDocumentExtraField> material_extra_fields;
     std::vector<SceneDocumentExtraField> physics_extra_fields;
     std::vector<SceneDocumentExtraField> sprite_extra_fields;
+    std::vector<SceneDocumentExtraField> sprite_animation_extra_fields;
 };
 struct SceneDocument {
     int version = 0;

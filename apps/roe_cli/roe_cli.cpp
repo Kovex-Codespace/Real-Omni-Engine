@@ -246,6 +246,12 @@ void PrintHierarchy(const SceneDocument& document, std::ostream& out) {
                 out << " {sprite=" << object.sprite.texture << ", order="
                     << object.sprite.sort_order << "}";
             }
+            if (object.has_sprite_animation) {
+                out << " {animation=" << object.sprite_animation.frames.size() << " frames, fps="
+                    << object.sprite_animation.fps
+                    << (object.sprite_animation.loop ? ", loop" : ", once")
+                    << (object.sprite_animation.playing ? "" : ", stopped") << "}";
+            }
             out << "\n";
             if (object.has_id) walk(object.id, depth + 1);
         }
@@ -411,6 +417,37 @@ int CommandCheck(const std::vector<std::string>& args, std::ostream& out,
                         err << "roe: invalid sprite texture image: " << tex << " ("
                             << image_error << ") (object '" << object.name << "')\n";
                         ok = false;
+                    }
+                }
+            }
+        }
+        if (object.has_sprite_animation) {
+            const auto& animation = object.sprite_animation;
+            for (std::size_t f = 0; f < animation.frames.size(); ++f) {
+                const std::string& tex = animation.frames[f];
+                std::string ref_error;
+                if (!IsPortableSpriteTextureReference(tex, ref_error)) {
+                    err << "roe: " << ref_error << " (sprite animation frame " << f
+                        << " on '" << object.name << "')\n";
+                    ok = false;
+                } else if (options.project.empty()) {
+                    out << "note: sprite animation frame not verified (pass --project): "
+                        << tex << "\n";
+                } else {
+                    const auto check = ResolveTextureAssetPath(options.project, tex);
+                    if (!check.Ok()) {
+                        err << "roe: " << check.error << " (sprite animation frame " << f
+                            << " on '" << object.name << "')\n";
+                        ok = false;
+                    } else {
+                        ImageData image;
+                        std::string image_error;
+                        if (!LoadImageFile(check.resolved_path, image, image_error)) {
+                            err << "roe: invalid sprite animation frame image: " << tex
+                                << " (" << image_error << ") (sprite animation frame " << f
+                                << " on '" << object.name << "')\n";
+                            ok = false;
+                        }
                     }
                 }
             }
