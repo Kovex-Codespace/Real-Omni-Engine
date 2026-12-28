@@ -2,6 +2,7 @@
 #include "roe_material.h"
 #include "roe_scene.h"
 #include "roe_sprite.h"
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -36,6 +37,10 @@ struct SceneDocumentPhysics {
     Vec3 half_extents{0.5f, 0.5f, 0.5f};
     float radius = 0.5f;
     Vec3 offset{};
+    // 2D plane constraint: Z position/velocity fixed, rotation Z only.
+    // Sprite objects with physics are constrained automatically even when
+    // this is false; the flag lets a plain object opt in explicitly.
+    bool plane2d = false;
 };
 // Optional 2D sprite data (v0.7 2D foundation). Stored as a "sprite" object
 // on the scene object; documents without it (every older file) load
@@ -61,6 +66,13 @@ struct SceneDocumentSpriteAnimation {
     float fps = 12.0f;
     bool loop = true;
     bool playing = true;
+// Optional 2D text data (v0.7). Stored as a "text" object; older files
+// without it load unchanged and older readers keep it verbatim.
+struct SceneDocumentText {
+    std::string text;
+    float size = 1.0f;
+    std::int32_t sort_order = 0;
+    std::array<float, 4> color{1.0f, 1.0f, 1.0f, 1.0f};
 };
 struct SceneDocumentObject {
     std::uint64_t id = 0;
@@ -82,11 +94,14 @@ struct SceneDocumentObject {
     bool has_sprite = false;
     SceneDocumentSpriteAnimation sprite_animation{};
     bool has_sprite_animation = false;
+    SceneDocumentText text{};
+    bool has_text = false;
     std::vector<SceneDocumentExtraField> extra_fields;
     std::vector<SceneDocumentExtraField> material_extra_fields;
     std::vector<SceneDocumentExtraField> physics_extra_fields;
     std::vector<SceneDocumentExtraField> sprite_extra_fields;
     std::vector<SceneDocumentExtraField> sprite_animation_extra_fields;
+    std::vector<SceneDocumentExtraField> text_extra_fields;
 };
 struct SceneDocument {
     int version = 0;

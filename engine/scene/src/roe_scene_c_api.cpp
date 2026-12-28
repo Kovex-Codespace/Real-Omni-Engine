@@ -170,4 +170,34 @@ int RoeScene_AdvanceSpriteAnimations(RoeSceneHandle h,float delta_seconds){
  std::string error;
  return roe::AdvanceSceneSpriteAnimations(s->scene,delta_seconds,&error)?1:0;
 }
+
+int RoeScene_SetText(RoeSceneHandle h,RoeSceneEntity id,const char* text,float size,int32_t sort_order,float r,float g,float b,float a){
+ auto e=entity(get(h),id);if(!e)return 0;
+ roe::Text2D value;value.size=size;value.sort_order=sort_order;value.color={r,g,b,a};
+ if(text)value.text=text;
+ std::string error;
+ if(!roe::IsValidText2D(value,error))return 0;
+ try{
+  if(auto* existing=e.GetComponent<roe::Text2D>())*existing=value;
+  else e.AddComponent<roe::Text2D>(value);
+ }catch(...){return 0;}
+ return 1;
+}
+int RoeScene_ClearText(RoeSceneHandle h,RoeSceneEntity id){
+ auto e=entity(get(h),id);if(!e)return 0;
+ e.RemoveComponent<roe::Text2D>();return 1;
+}
+int RoeScene_GetText(RoeSceneHandle h,RoeSceneEntity id,char* text_out,uint32_t text_capacity,float* size,int32_t* sort_order,float* r,float* g,float* b,float* a){
+ auto e=entity(get(h),id);if(!e)return 0;
+ const auto* value=e.GetComponent<roe::Text2D>();if(!value)return 0;
+ if(size)*size=value->size;
+ if(sort_order)*sort_order=value->sort_order;
+ if(r)*r=value->color[0];if(g)*g=value->color[1];
+ if(b)*b=value->color[2];if(a)*a=value->color[3];
+ if(text_out&&text_capacity>0){
+  std::size_t n=value->text.size()<text_capacity-1?value->text.size():text_capacity-1;
+  std::memcpy(text_out,value->text.data(),n);text_out[n]='\0';
+ }
+ return 1;
+}
 }

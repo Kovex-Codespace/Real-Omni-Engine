@@ -19,6 +19,7 @@ export function normalizePhysics(value) {
     friction: Math.min(4, Math.max(0, num(value.friction, 0.5))),
     velocity: vec3(value.velocity, [0, 0, 0]),
     useGravity: value.useGravity !== false,
+    plane2d: value.plane2d === true,
     shape: value.shape === 'sphere' ? 'sphere' : 'box',
     halfExtents: vec3(value.halfExtents, [0.5, 0.5, 0.5]).map(
       (n) => Math.min(1000, Math.max(0.001, Math.abs(n)))),
@@ -31,6 +32,8 @@ export function physicsForDocument(value) {
   return normalizePhysics(value);
 }
 
+// Sprite physics defaults live in sprite-sync.js (box matches the
+// picture, plane2d on); this stays for plain 3D primitives.
 export function defaultPhysics(primitiveType) {
   if (primitiveType === 'plane') {
     return normalizePhysics({static: true, shape: 'box',
@@ -77,11 +80,23 @@ export function createPlaySimulation(objects, selectedId) {
     }
     return p;
   };
-  const bodies = objects.filter((o) => o.physics).map((o) => ({
-    id: o.id, physics: o.physics, position: worldPos(o),
-    velocity: [...o.physics.velocity],
-    scale: o.scale || [1, 1, 1],
-  }));
+  const bodies = objects.filter((o) => o.physics).map((o) => {
+    const plane2d = o.physics.plane2d === true || Boolean(o.sprite);
+    const physics = plane2d && o.sprite && o.physics.shape !== 'sphere'
+      ? {...o.physics, plane2d: true, halfExtents: [
+          o.sprite.size[0] / 2, o.sprite.size[1] / 2,
+          Math.max(o.physics.halfExtents[2], 0.05)]}
+      : {...o.physics, plane2d};
+    const position = worldPos(o);
+    return {
+      id: o.id, physics, position,
+      velocity: plane2d
+        ? [o.physics.velocity[0], o.physics.velocity[1], 0]
+        : [...o.physics.velocity],
+      scale: o.scale || [1, 1, 1],
+      plane2d, planeZ: position[2],
+    };
+  });
   const target = chooseInputTarget(
     bodies.map((b) => ({id: b.id, physics: b.physics})), selectedId);
   let jumpCooldown = 0;
@@ -94,8 +109,9 @@ export function createPlaySimulation(objects, selectedId) {
       const body = bodies.find((b) => b.id === (target && target.id));
       if (body) {
         const wish = [0, 0];
-        if (keys.has('w')) wish[1] -= 1;
-        if (keys.has('s')) wish[1] += 1;
+        // 2D target: A/D + Space only; W/S must not move it in depth.
+        if (!body.plane2d && keys.has('w')) wish[1] -= 1;
+        if (!body.plane2d && keys.has('s')) wish[1] += 1;
         if (keys.has('a')) wish[0] -= 1;
         if (keys.has('d')) wish[0] += 1;
         const len = Math.hypot(wish[0], wish[1]);
@@ -118,7 +134,9 @@ export function createPlaySimulation(objects, selectedId) {
         for (const b of bodies) {
           if (b.physics.static) continue;
           if (b.physics.useGravity) b.velocity[1] -= 9.81 * h;
+          if (b.plane2d) b.velocity[2] = 0;
           b.position = b.position.map((p, i) => p + b.velocity[i] * h);
+          if (b.plane2d) b.position[2] = b.planeZ;
         }
         for (const a of bodies) {
           if (a.physics.static) continue;
@@ -148,6 +166,11 @@ export function createPlaySimulation(objects, selectedId) {
               }
             }
           }
+        }
+        for (const b of bodies) {
+          if (!b.plane2d) continue;
+          b.position[2] = b.planeZ;
+          b.velocity[2] = 0;
         }
       }
       return true;

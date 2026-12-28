@@ -62,7 +62,113 @@ float ZBoxOverlap(roe::Vec3 ca, float angle_a, roe::Vec3 ha, roe::Vec3 cb,
     return min_overlap;
 }
 
+
+void plane2d_physics() {
+    // Sprite + physics document: falls, rests on the floor, never leaves
+    // its Z plane, collider follows the sprite size.
+    const std::string json = R"({
+      "format":"roe-scene-preview","version":3,
+      "objects":[
+        {"name":"Hero","type":"2D Sprite","position":[0,3,2],"rotation":[0,0,0],
+         "scale":[1,1,1],"id":1,"parent":null,
+         "sprite":{"texture":"Assets/hero.png","size":[2,1],"order":1},
+         "physics":{"static":false,"mass":1,"restitution":0,"friction":0.6,
+                    "velocity":[0,0,5],"useGravity":true,"shape":"box",
+                    "halfExtents":[0.1,0.1,0.1],"radius":0.5,"offset":[0,0,0]}},
+        {"name":"Floor","type":"Mesh","position":[0,-0.5,2],"rotation":[0,0,0],
+         "scale":[1,1,1],"id":2,"parent":null,
+         "physics":{"static":true,"mass":1,"restitution":0,"friction":0.6,
+                    "velocity":[0,0,0],"useGravity":false,"plane2d":true,
+                    "shape":"box","halfExtents":[10,0.5,1],"radius":0.5,
+                    "offset":[0,0,0]}}
+      ]})";
+    auto parsed = roe::ParseSceneDocument(json);
+    require(parsed.success, "2D physics document parses");
+    roe::PhysicsWorld world;
+    std::string error;
+    require(roe::BuildPhysicsWorldFromDocument(parsed.document, world, error),
+            "2D physics world builds");
+    require(world.Bodies().size() == 2, "two 2D bodies");
+    const roe::PhysicsBody& hero = world.Bodies()[0];
+    require(hero.plane2d, "sprite physics constrained to 2D plane");
+    require(std::fabs(hero.collider.half_extents.x - 1.0f) < 1e-5f &&
+                std::fabs(hero.collider.half_extents.y - 0.5f) < 1e-5f,
+            "collider box follows sprite size");
+    require(hero.rigid.velocity.z == 0.0f, "authored Z velocity zeroed");
+    for (int i = 0; i < 240; ++i) {
+        require(world.Step(1.0f / 60.0f), "2D physics step");
+    }
+    const roe::PhysicsBody& rested = world.Bodies()[0];
+    require(std::fabs(rested.position.y - 0.5f) < 0.05f,
+            "sprite rests on floor top");
+    require(rested.position.z == 2.0f, "sprite Z stays on its plane");
+    require(std::fabs(rested.rigid.velocity.y) < 0.5f, "sprite settles");
+
+    // Box-box in the plane: a falling crate lands on the hero.
+    const std::string stacked = R"({
+      "format":"roe-scene-preview","version":3,
+      "objects":[
+        {"name":"Hero","type":"2D Sprite","position":[0,0.5,0],
+         "rotation":[0,0,0],"scale":[1,1,1],"id":1,"parent":null,
+         "sprite":{"texture":"Assets/hero.png","size":[2,1],"order":1},
+         "physics":{"static":true,"mass":1,"restitution":0,"friction":0.6,
+                    "velocity":[0,0,0],"useGravity":false,"shape":"box",
+                    "halfExtents":[0.1,0.1,0.1],"radius":0.5,"offset":[0,0,0]}},
+        {"name":"Crate","type":"2D Sprite","position":[0,4,0],
+         "rotation":[0,0,0],"scale":[1,1,1],"id":2,"parent":null,
+         "sprite":{"texture":"Assets/crate.png","size":[1,1],"order":2},
+         "physics":{"static":false,"mass":1,"restitution":0,"friction":0.6,
+                    "velocity":[0,0,0],"useGravity":true,"shape":"box",
+                    "halfExtents":[0.1,0.1,0.1],"radius":0.5,"offset":[0,0,0]}}
+      ]})";
+    auto parsed2 = roe::ParseSceneDocument(stacked);
+    require(parsed2.success, "stacked 2D document parses");
+    roe::PhysicsWorld world2;
+    require(roe::BuildPhysicsWorldFromDocument(parsed2.document, world2, error),
+            "stacked 2D world builds");
+    for (int i = 0; i < 240; ++i) world2.Step(1.0f / 60.0f);
+    require(std::fabs(world2.Bodies()[1].position.y - 1.5f) < 0.05f,
+            "crate rests on hero (box-box in plane)");
+    require(world2.Bodies()[1].position.z == 0.0f, "crate Z fixed");
+}
+
+void plane2d_play_input() {
+    const std::string json = R"({
+      "format":"roe-scene-preview","version":3,
+      "objects":[
+        {"name":"Hero","type":"2D Sprite","position":[0,0.5,3],
+         "rotation":[0,0,0],"scale":[1,1,1],"id":1,"parent":null,
+         "sprite":{"texture":"Assets/hero.png","size":[1,1],"order":1},
+         "physics":{"static":false,"mass":1,"restitution":0,"friction":0.6,
+                    "velocity":[0,0,0],"useGravity":true,"shape":"box",
+                    "halfExtents":[0.5,0.5,0.5],"radius":0.5,"offset":[0,0,0]}},
+        {"name":"Floor","type":"Mesh","position":[0,-0.5,3],
+         "rotation":[0,0,0],"scale":[1,1,1],"id":2,"parent":null,
+         "physics":{"static":true,"mass":1,"restitution":0,"friction":0.6,
+                    "velocity":[0,0,0],"useGravity":false,"plane2d":true,
+                    "shape":"box","halfExtents":[10,0.5,1],"radius":0.5,
+                    "offset":[0,0,0]}}
+      ]})";
+    auto parsed = roe::ParseSceneDocument(json);
+    require(parsed.success, "2D play document parses");
+    roe::PlaySession session;
+    std::string error;
+    require(session.Start(parsed.document, 1, error), "2D play starts");
+    roe::PlayInput input;
+    input.forward = true; // W must not move a 2D target in depth
+    input.right = true;   // D moves it sideways
+    for (int i = 0; i < 120; ++i) session.Step(1.0f / 60.0f, input);
+    const auto positions = session.Positions();
+    require(positions.size() == 2, "2D play positions");
+    require(positions[0].local_position.x > 0.5f, "D moves 2D target in X");
+    require(positions[0].local_position.z == 3.0f,
+            "W does not move 2D target in depth");
+    session.Stop();
+}
+
 int main() {
+    plane2d_physics();
+    plane2d_play_input();
     // A box falls under gravity and rests on the floor.
     {
         roe::PhysicsWorld world;

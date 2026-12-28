@@ -526,6 +526,108 @@ int main() {
                 "out-of-range sprite rotation refused at serialize");
     }
 
+
+    // 2D text (v0.7): parse, instantiate, save/reload, unknown fields,
+    // broken values and Japanese rejection.
+    {
+        const std::string text_json = R"({
+          "format": "roe-scene-preview", "version": 3,
+          "objects": [
+            {"name": "Score", "type": "2D Text", "position": [0, 3, 0],
+             "rotation": [0, 0, 0], "scale": [1, 1, 1], "id": 30,
+             "text": {"text": "SCORE 100", "size": 0.8, "order": 10,
+                      "color": [1, 0.9, 0.2, 1], "futureText": "keep"}},
+            {"name": "Plain", "type": "Mesh", "position": [0, 0, 0],
+             "rotation": [0, 0, 0], "scale": [1, 1, 1], "id": 31}
+          ]})";
+        const auto text_parsed = roe::ParseSceneDocument(text_json);
+        require(text_parsed.success, "text scene parses");
+        require(text_parsed.document.objects[0].has_text &&
+                    text_parsed.document.objects[0].text.text == "SCORE 100" &&
+                    near(text_parsed.document.objects[0].text.size, 0.8f) &&
+                    text_parsed.document.objects[0].text.sort_order == 10 &&
+                    near(text_parsed.document.objects[0].text.color[1], 0.9f),
+                "text fields parsed");
+        require(!text_parsed.document.objects[1].has_text,
+                "plain object has no text");
+        roe::Scene text_scene("TextDoc");
+        const auto text_entities =
+            roe::InstantiateSceneDocument(text_scene, text_parsed.document, error);
+        require(text_entities.size() == 2 && error.empty(),
+                "text scene instantiates");
+        const auto* label = text_entities[0].GetComponent<roe::Text2D>();
+        require(label != nullptr && label->text == "SCORE 100" &&
+                    label->sort_order == 10,
+                "text component instantiates");
+        std::string text_out;
+        require(roe::SerializeSceneDocument(text_parsed.document, text_out, error),
+                "text scene serializes");
+        require(text_out.find("\"text\"") != std::string::npos &&
+                    text_out.find("\"futureText\": \"keep\"") != std::string::npos,
+                "text written and unknown text fields survive");
+        const auto text_reloaded = roe::ParseSceneDocument(text_out);
+        require(text_reloaded.success &&
+                    text_reloaded.document.objects[0].has_text &&
+                    text_reloaded.document.objects[0].text.text == "SCORE 100",
+                "text identical after save/reload");
+        // C API round-trip.
+        RoeSceneHandle handle = RoeScene_Create("TextApi");
+        require(handle != nullptr, "text C API scene");
+        const RoeSceneEntity entity = RoeScene_CreateEntity(handle, "Label");
+        require(RoeScene_SetText(handle, entity, "WIN!", 1.5f, 7,
+                                 1.0f, 1.0f, 0.0f, 1.0f) == 1,
+                "C API set text");
+        char buf[64] = {};
+        float back_size = 0.0f;
+        int32_t back_order = 0;
+        float r = 0, g = 0, b = 0, a = 0;
+        require(RoeScene_GetText(handle, entity, buf, sizeof(buf), &back_size,
+                                 &back_order, &r, &g, &b, &a) == 1 &&
+                    std::string(buf) == "WIN!" && near(back_size, 1.5f) &&
+                    back_order == 7 && near(g, 1.0f) && near(b, 0.0f),
+                "C API get text readback");
+        require(RoeScene_SetText(handle, entity, "\xe3\x81\x82", 1.0f, 0,
+                                 1.0f, 1.0f, 1.0f, 1.0f) == 0,
+                "C API rejects Japanese text for now");
+        require(RoeScene_ClearText(handle, entity) == 1 &&
+                    RoeScene_GetText(handle, entity, buf, sizeof(buf),
+                                     nullptr, nullptr, nullptr, nullptr,
+                                     nullptr, nullptr) == 0,
+                "C API clear text");
+        RoeScene_Destroy(handle);
+        // Broken text values rejected with clear errors.
+        auto reject_text = [](const std::string& text_value, const char* needle) {
+            const auto parsed_doc = roe::ParseSceneDocument(
+                R"({"format":"roe-scene-preview","version":3,"objects":[{"name":"T","text":)" +
+                text_value + R"(}]})");
+            require(!parsed_doc.success, "broken text rejected");
+            if (needle) require(parsed_doc.error.find(needle) != std::string::npos,
+                                "text error names the problem");
+        };
+        reject_text(R"({"text":""})", "text");
+        reject_text(R"({"text":123})", "text");
+        reject_text(R"("not-an-object")", "text");
+        reject_text(R"({"text":"OK","size":0})", "text size");
+        reject_text(R"({"text":"OK","size":1001})", "text size");
+        reject_text(R"({"text":"OK","order":1.5})", "text order");
+        reject_text(R"({"text":"OK","color":[2,0,0]})", "text color");
+        reject_text("{\"text\":\"\xe3\x81\x82\"}", "Japanese");
+        // plane2d physics flag round-trips.
+        const auto plane = roe::ParseSceneDocument(R"({
+          "format":"roe-scene-preview","version":3,"objects":[
+            {"name":"Hero","position":[0,1,0],"rotation":[0,0,0],
+             "scale":[1,1,1],"id":1,
+             "physics":{"static":false,"plane2d":true,"shape":"box",
+                        "halfExtents":[0.5,0.5,0.5]}}]})");
+        require(plane.success &&
+                    plane.document.objects[0].physics.plane2d,
+                "plane2d physics flag parsed");
+        std::string plane_out;
+        require(roe::SerializeSceneDocument(plane.document, plane_out, error) &&
+                    plane_out.find("\"plane2d\": true") != std::string::npos,
+                "plane2d physics flag written");
+    }
+
     // Failed instantiation leaves no ghost entities behind.
     require(orphan_scene.EntityCount() == 0,
             "failed instantiation cleans up created entities");

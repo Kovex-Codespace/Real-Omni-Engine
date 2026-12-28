@@ -38,8 +38,9 @@ bool IsValidSpriteAnimation(const SpriteAnimation& animation, std::string& error
         error = "sprite animation current frame is out of range";
         return false;
     }
-    if (!std::isfinite(animation.elapsed_seconds) || animation.elapsed_seconds < 0.0) {
-        error = "sprite animation elapsed time must be finite and non-negative";
+    if (!std::isfinite(animation.elapsed_seconds) || animation.elapsed_seconds < 0.0 ||
+        animation.elapsed_seconds > kMaxSpriteAnimationElapsedSeconds) {
+        error = "sprite animation elapsed time must be finite and in [0, 1000]";
         return false;
     }
     error.clear();
@@ -78,32 +79,29 @@ bool AdvanceSpriteAnimation(SpriteAnimation& animation, float delta_seconds,
     }
     const double frame_duration = 1.0 / static_cast<double>(animation.fps);
     const double total = animation.elapsed_seconds + static_cast<double>(delta_seconds);
+    // Elapsed and delta are each capped at 1000 s and fps at 1000, so the
+    // step count stays <= 2e6. Compute it by division and take the
+    // remainder with fmod: no subtraction loop, so the cost never depends
+    // on how large the (capped) values are.
     const double steps_value = std::floor(total / frame_duration);
-    // delta <= 1000 s and fps <= 1000, so the step count is bounded (<= 1e6 + 1);
-    // the clamp only protects the cast against floating-point surprises.
-    std::size_t steps = steps_value > 0.0
-                            ? static_cast<std::size_t>(steps_value)
-                            : static_cast<std::size_t>(0);
-    if (steps > 1000001) steps = 1000001;
-    double remaining = total - static_cast<double>(steps) * frame_duration;
-    if (remaining < 0.0) remaining = 0.0;
-    while (remaining >= frame_duration) {
-        remaining -= frame_duration;
-        ++steps;
-    }
+    double remaining = std::fmod(total, frame_duration);
+    if (!(remaining >= 0.0)) remaining = 0.0;
+    if (remaining >= frame_duration) remaining = 0.0;
 
     const std::size_t frame_count = animation.frames.size();
     if (animation.loop) {
-        animation.current_frame = (animation.current_frame + steps) % frame_count;
+        const std::size_t advance = static_cast<std::size_t>(
+            std::fmod(steps_value, static_cast<double>(frame_count)));
+        animation.current_frame = (animation.current_frame + advance) % frame_count;
         animation.elapsed_seconds = remaining;
     } else {
         const std::size_t last = frame_count - 1;
-        if (steps >= last - animation.current_frame) {
+        if (steps_value >= static_cast<double>(last - animation.current_frame)) {
             animation.current_frame = last;
             animation.playing = false;
             animation.elapsed_seconds = 0.0;
         } else {
-            animation.current_frame += steps;
+            animation.current_frame += static_cast<std::size_t>(steps_value);
             animation.elapsed_seconds = remaining;
         }
     }

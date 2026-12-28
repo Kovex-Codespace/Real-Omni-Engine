@@ -60,6 +60,48 @@ unsafe extern "C" {
         texture_out: *mut c_char,
         texture_capacity: u32,
     ) -> i32;
+    fn RoeScene_SetSprite(
+        scene: *mut std::ffi::c_void,
+        entity: u64,
+        texture: *const c_char,
+        width: f32,
+        height: f32,
+        sort_order: i32,
+    ) -> i32;
+    fn RoeScene_ClearSprite(scene: *mut std::ffi::c_void, entity: u64) -> i32;
+    fn RoeScene_GetSprite(
+        scene: *mut std::ffi::c_void,
+        entity: u64,
+        texture_out: *mut c_char,
+        texture_capacity: u32,
+        width: *mut f32,
+        height: *mut f32,
+        sort_order: *mut i32,
+    ) -> i32;
+    fn RoeScene_SetText(
+        scene: *mut std::ffi::c_void,
+        entity: u64,
+        text: *const c_char,
+        size: f32,
+        sort_order: i32,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+    ) -> i32;
+    fn RoeScene_ClearText(scene: *mut std::ffi::c_void, entity: u64) -> i32;
+    fn RoeScene_GetText(
+        scene: *mut std::ffi::c_void,
+        entity: u64,
+        text_out: *mut c_char,
+        text_capacity: u32,
+        size: *mut f32,
+        sort_order: *mut i32,
+        r: *mut f32,
+        g: *mut f32,
+        b: *mut f32,
+        a: *mut f32,
+    ) -> i32;
     fn RoeScene_GetParent(scene: *mut std::ffi::c_void, entity: u64) -> u64;
     fn RoeScene_GetChildCount(scene: *mut std::ffi::c_void, entity: u64) -> u32;
     fn RoeScene_GetChildren(
@@ -689,6 +731,319 @@ fn sync_material(
     }
 }
 
+/// Parse an object's optional 2D sprite: `None` when absent/null,
+/// otherwise (texture, width, height, order). Mirrors the C++ rules
+/// (Assets/ reference, supported extension, size in (0, 1000], whole
+/// order within +/-1000000) so a malformed sprite fails the save instead
+/// of being silently dropped.
+fn parse_sprite(item: &serde_json::Value) -> Result<Option<(String, f32, f32, i32)>, String> {
+    let name = item
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Entity");
+    let Some(value) = item.get("sprite") else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(object) = value.as_object() else {
+        return Err(format!("Entity {name:?} sprite must be an object or null"));
+    };
+    let texture = object
+        .get("texture")
+        .and_then(|v| v.as_str())
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| format!("Entity {name:?} sprite texture must be a non-empty string"))?
+        .to_string();
+    let lower = texture.to_lowercase();
+    let portable = texture.starts_with("Assets/")
+        && !texture.contains('\\')
+        && !texture
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+        && [".png", ".jpg", ".jpeg", ".bmp", ".ppm"]
+            .iter()
+            .any(|ext| lower.ends_with(ext));
+    if !portable {
+        return Err(format!(
+            "Entity {name:?} sprite texture must be a PNG/JPG/BMP/PPM file inside Assets/"
+        ));
+    }
+    let mut size = [2.0f32, 2.0];
+    if let Some(raw) = object.get("size") {
+        let array = raw
+            .as_array()
+            .filter(|a| a.len() == 2)
+            .ok_or_else(|| format!("Entity {name:?} sprite size must be an array of 2 numbers"))?;
+        for (i, entry) in array.iter().enumerate() {
+            let number = entry
+                .as_f64()
+                .ok_or_else(|| format!("Entity {name:?} sprite size entries must be numbers"))?;
+            if !number.is_finite() || number <= 0.0 || number > 1000.0 {
+                return Err(format!(
+                    "Entity {name:?} sprite size must be finite and in (0, 1000]"
+                ));
+            }
+            size[i] = number as f32;
+        }
+    }
+    let mut order = 0i32;
+    if let Some(raw) = object.get("order") {
+        let number = raw
+            .as_f64()
+            .ok_or_else(|| format!("Entity {name:?} sprite order must be a whole number"))?;
+        if !number.is_finite()
+            || number.fract() != 0.0
+            || !(-1_000_000.0..=1_000_000.0).contains(&number)
+        {
+            return Err(format!(
+                "Entity {name:?} sprite order must be a whole number between -1000000 and 1000000"
+            ));
+        }
+        order = number as i32;
+    }
+    Ok(Some((texture, size[0], size[1], order)))
+}
+
+/// Push one object's sprite (or its absence) into the native scene and
+/// read it back, so save/load cannot silently lose it.
+fn sync_sprite(
+    handle: *mut std::ffi::c_void,
+    native: u64,
+    item: &serde_json::Value,
+) -> Result<(), String> {
+    match parse_sprite(item)? {
+        None => {
+            if unsafe { RoeScene_ClearSprite(handle, native) } == 0 {
+                return Err("Native sprite clear failed".into());
+            }
+            let has = unsafe {
+                RoeScene_GetSprite(
+                    handle,
+                    native,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if has != 0 {
+                return Err("Native sprite clear round-trip validation failed".into());
+            }
+            Ok(())
+        }
+        Some((texture, width, height, order)) => {
+            let c_texture = CString::new(texture.as_str())
+                .map_err(|_| "Sprite texture reference contains a NUL byte")?;
+            if unsafe {
+                RoeScene_SetSprite(handle, native, c_texture.as_ptr(), width, height, order)
+            } == 0
+            {
+                return Err(
+                    "Native sprite synchronization failed (invalid texture reference or size)"
+                        .into(),
+                );
+            }
+            let mut back_size = [0.0f32; 2];
+            let mut back_order = 0i32;
+            let mut texture_buf = vec![0u8; 4096];
+            let has = unsafe {
+                RoeScene_GetSprite(
+                    handle,
+                    native,
+                    texture_buf.as_mut_ptr() as *mut c_char,
+                    texture_buf.len() as u32,
+                    &mut back_size[0],
+                    &mut back_size[1],
+                    &mut back_order,
+                )
+            };
+            if has == 0 {
+                return Err("Native sprite round-trip validation failed".into());
+            }
+            let back_texture =
+                unsafe { std::ffi::CStr::from_ptr(texture_buf.as_ptr() as *const c_char) }
+                    .to_string_lossy()
+                    .into_owned();
+            let close = |a: f32, b: f32| (a - b).abs() <= 1.0e-6;
+            if back_texture != texture
+                || !close(width, back_size[0])
+                || !close(height, back_size[1])
+                || order != back_order
+            {
+                return Err("Native sprite round-trip validation failed".into());
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Parse an object's optional 2D text: `None` when absent/null, otherwise
+/// (text, size, order, color). Printable ASCII only for now; Japanese
+/// text is rejected with a clear error, matching the native side.
+fn parse_text(item: &serde_json::Value) -> Result<Option<(String, f32, i32, [f32; 4])>, String> {
+    let name = item
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Entity");
+    let Some(value) = item.get("text") else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(object) = value.as_object() else {
+        return Err(format!("Entity {name:?} text must be an object or null"));
+    };
+    let text = object
+        .get("text")
+        .and_then(|v| v.as_str())
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| format!("Entity {name:?} text text must be a non-empty string"))?
+        .to_string();
+    if text.len() > 256 || !text.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+        return Err(format!(
+            "Entity {name:?} text supports printable ASCII only for now (Japanese text is not supported yet)"
+        ));
+    }
+    let mut size = 1.0f32;
+    if let Some(raw) = object.get("size") {
+        let number = raw
+            .as_f64()
+            .ok_or_else(|| format!("Entity {name:?} text size must be a number"))?;
+        if !number.is_finite() || number <= 0.0 || number > 1000.0 {
+            return Err(format!(
+                "Entity {name:?} text size must be finite and in (0, 1000]"
+            ));
+        }
+        size = number as f32;
+    }
+    let mut order = 0i32;
+    if let Some(raw) = object.get("order") {
+        let number = raw
+            .as_f64()
+            .ok_or_else(|| format!("Entity {name:?} text order must be a whole number"))?;
+        if !number.is_finite()
+            || number.fract() != 0.0
+            || !(-1_000_000.0..=1_000_000.0).contains(&number)
+        {
+            return Err(format!(
+                "Entity {name:?} text order must be a whole number between -1000000 and 1000000"
+            ));
+        }
+        order = number as i32;
+    }
+    let mut color = [1.0f32, 1.0, 1.0, 1.0];
+    if let Some(raw) = object.get("color") {
+        let array = raw
+            .as_array()
+            .filter(|a| a.len() == 3 || a.len() == 4)
+            .ok_or_else(|| {
+                format!("Entity {name:?} text color must be an array of 3 or 4 numbers")
+            })?;
+        for (i, entry) in array.iter().enumerate() {
+            let number = entry
+                .as_f64()
+                .ok_or_else(|| format!("Entity {name:?} text color entries must be numbers"))?;
+            if !number.is_finite() || !(0.0..=1.0).contains(&number) {
+                return Err(format!(
+                    "Entity {name:?} text color values must be finite and in [0, 1]"
+                ));
+            }
+            color[i] = number as f32;
+        }
+    }
+    Ok(Some((text, size, order, color)))
+}
+
+/// Push one object's text (or its absence) into the native scene and
+/// read it back, so save/load cannot silently lose it.
+fn sync_text(
+    handle: *mut std::ffi::c_void,
+    native: u64,
+    item: &serde_json::Value,
+) -> Result<(), String> {
+    match parse_text(item)? {
+        None => {
+            if unsafe { RoeScene_ClearText(handle, native) } == 0 {
+                return Err("Native text clear failed".into());
+            }
+            let has = unsafe {
+                RoeScene_GetText(
+                    handle,
+                    native,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if has != 0 {
+                return Err("Native text clear round-trip validation failed".into());
+            }
+            Ok(())
+        }
+        Some((text, size, order, color)) => {
+            let c_text = CString::new(text.as_str()).map_err(|_| "Text contains a NUL byte")?;
+            if unsafe {
+                RoeScene_SetText(
+                    handle,
+                    native,
+                    c_text.as_ptr(),
+                    size,
+                    order,
+                    color[0],
+                    color[1],
+                    color[2],
+                    color[3],
+                )
+            } == 0
+            {
+                return Err("Native text synchronization failed (invalid text)".into());
+            }
+            let mut back_size = 0.0f32;
+            let mut back_order = 0i32;
+            let mut back_color = [0.0f32; 4];
+            let mut text_buf = vec![0u8; 1024];
+            let has = unsafe {
+                RoeScene_GetText(
+                    handle,
+                    native,
+                    text_buf.as_mut_ptr() as *mut c_char,
+                    text_buf.len() as u32,
+                    &mut back_size,
+                    &mut back_order,
+                    &mut back_color[0],
+                    &mut back_color[1],
+                    &mut back_color[2],
+                    &mut back_color[3],
+                )
+            };
+            if has == 0 {
+                return Err("Native text round-trip validation failed".into());
+            }
+            let back_text = unsafe { std::ffi::CStr::from_ptr(text_buf.as_ptr() as *const c_char) }
+                .to_string_lossy()
+                .into_owned();
+            let close = |a: f32, b: f32| (a - b).abs() <= 1.0e-6;
+            if back_text != text
+                || !close(size, back_size)
+                || order != back_order
+                || !(0..4).all(|i| close(color[i], back_color[i]))
+            {
+                return Err("Native text round-trip validation failed".into());
+            }
+            Ok(())
+        }
+    }
+}
+
 /// Document version 3 stores parent-local transforms, matching the native
 /// scene and the editor hierarchy. Version 1/2 stored world-space
 /// transforms; convert those to local on the way into the native scene
@@ -942,6 +1297,8 @@ fn sync_document_into_session(
             return Err("Native transform round-trip validation failed".into());
         }
         sync_material(handle, native, item)?;
+        sync_sprite(handle, native, item)?;
+        sync_text(handle, native, item)?;
     }
     // Pass 2: parents. Only call into the C ABI when the native parent
     // differs from the document, so parentless entities are never asked to
@@ -1859,6 +2216,42 @@ fn native_set_material(
     sync_material(handle, native, &item)
 }
 
+/// Push one editor object's 2D sprite edit into the live native scene
+/// (inspector sprite editing, v0.7). A null sprite clears it.
+#[tauri::command]
+fn native_set_sprite(
+    state: tauri::State<NativeSceneState>,
+    editor_id: u64,
+    sprite: Option<serde_json::Value>,
+) -> Result<(), String> {
+    let session = state
+        .inner
+        .lock()
+        .map_err(|_| "Native scene state is poisoned")?;
+    let handle = session_handle(&session)?;
+    let native = native_id_for(&session, editor_id)?;
+    let item = serde_json::json!({ "name": "Entity", "sprite": sprite });
+    sync_sprite(handle, native, &item)
+}
+
+/// Push one editor object's text edit into the live native scene
+/// (inspector text editing, v0.7). A null text clears it.
+#[tauri::command]
+fn native_set_text(
+    state: tauri::State<NativeSceneState>,
+    editor_id: u64,
+    text: Option<serde_json::Value>,
+) -> Result<(), String> {
+    let session = state
+        .inner
+        .lock()
+        .map_err(|_| "Native scene state is poisoned")?;
+    let handle = session_handle(&session)?;
+    let native = native_id_for(&session, editor_id)?;
+    let item = serde_json::json!({ "name": "Entity", "text": text });
+    sync_text(handle, native, &item)
+}
+
 /// Locate the native viewport executable: explicit ROE_NATIVE_VIEWPORT
 /// override first, then build outputs near the editor binary / working
 /// directory, then PATH. Returns every candidate tried on failure so the
@@ -2088,6 +2481,8 @@ fn main() {
             read_asset_file,
             list_project_assets,
             native_set_material,
+            native_set_sprite,
+            native_set_text,
             choose_directory,
             choose_project,
             native_scene_open,

@@ -29,11 +29,15 @@ struct SpriteAnimation {
 };
 
 // Limits follow the existing sprite caps: frame count <= 1000 (same scale
-// as the size/order caps), fps in (0, 1000], and a single advance step in
-// [0, 1000] seconds. Values outside these ranges are rejected with an error.
+// as the size/order caps), fps in (0, 1000], a single advance step in
+// [0, 1000] seconds, and the in-progress elapsed time in [0, 1000] seconds
+// (it is normally a sub-frame remainder; the cap keeps a hand-set huge
+// value from making an advance step unbounded). Values outside these
+// ranges are rejected with an error.
 inline constexpr std::size_t kMaxSpriteAnimationFrames = 1000;
 inline constexpr float kMaxSpriteAnimationFps = 1000.0f;
 inline constexpr float kMaxSpriteAnimationDeltaSeconds = 1000.0f;
+inline constexpr double kMaxSpriteAnimationElapsedSeconds = 1000.0;
 
 // Validates the frame list (at least 1 frame, at most the cap, each frame a
 // portable sprite texture reference), fps, current frame index and elapsed

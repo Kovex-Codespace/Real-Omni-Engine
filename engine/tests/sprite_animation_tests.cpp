@@ -128,6 +128,16 @@ void validation_tests() {
         candidate.elapsed_seconds = 0.1;
         check(roe::IsValidSpriteAnimation(candidate, error),
               "in-progress elapsed time (partial frame) accepted");
+        candidate.elapsed_seconds = 1000.0;
+        check(roe::IsValidSpriteAnimation(candidate, error),
+              "elapsed time at the 1000 s cap accepted");
+        candidate.elapsed_seconds = 1.0e12;
+        error.clear();
+        check(!roe::IsValidSpriteAnimation(candidate, error) &&
+                  error.find("elapsed") != std::string::npos,
+              "huge elapsed time rejected instead of hanging advance");
+        check(!roe::AdvanceSpriteAnimation(candidate, 0.25f, &error),
+              "advance with huge elapsed time rejected, not looped");
     }
 }
 

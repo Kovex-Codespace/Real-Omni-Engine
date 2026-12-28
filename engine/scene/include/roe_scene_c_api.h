@@ -60,6 +60,16 @@ int RoeScene_GetSpriteAnimationFrame(RoeSceneHandle scene,RoeSceneEntity entity,
 int RoeScene_PlaySpriteAnimation(RoeSceneHandle scene,RoeSceneEntity entity);
 int RoeScene_PauseSpriteAnimation(RoeSceneHandle scene,RoeSceneEntity entity);
 int RoeScene_AdvanceSpriteAnimations(RoeSceneHandle scene,float delta_seconds);
+/* 2D text component (v0.7): printable ASCII label, glyph height size,
+   draw order, RGBA color. Set returns 0 on invalid values (including
+   non-ASCII text, which is not supported yet). */
+int RoeScene_SetText(RoeSceneHandle scene,RoeSceneEntity entity,
+ const char* text,float size,int32_t sort_order,
+ float r,float g,float b,float a);
+int RoeScene_ClearText(RoeSceneHandle scene,RoeSceneEntity entity);
+int RoeScene_GetText(RoeSceneHandle scene,RoeSceneEntity entity,
+ char* text_out,uint32_t text_capacity,float* size,int32_t* sort_order,
+ float* r,float* g,float* b,float* a);
 #ifdef __cplusplus
 }
 #endif

@@ -86,12 +86,33 @@ inline bool AppendSpriteDraws(
         MeshDraw draw;
         draw.mesh = sprite_quad;
         draw.model = sprite.model;
-        draw.base_color = {1.0f, 1.0f, 1.0f, 1.0f};
+        draw.base_color = sprite.base_color;
         draw.overlay2d = true;
         std::string texture_error;
-        draw.texture = LoadSpriteTexture(backend, project_root,
-                                         sprite.texture_reference, texture_cache,
-                                         &texture_error);
+        if (sprite.is_text) {
+            // Generated glyph image, cached by content so repeated labels
+            // share one upload.
+            const std::string key = "roe-text:" + sprite.text_content;
+            const auto existing = texture_cache.find(key);
+            if (existing != texture_cache.end()) {
+                draw.texture = existing->second;
+            } else if (sprite.generated_image.IsValid()) {
+                draw.texture = backend.CreateTexture(
+                    sprite.generated_image.pixels.data(),
+                    sprite.generated_image.width,
+                    sprite.generated_image.height);
+                if (draw.texture.IsValid())
+                    texture_cache.emplace(key, draw.texture);
+                else
+                    texture_error = "GPU texture upload failed for text";
+            } else {
+                texture_error = "text image was not generated";
+            }
+        } else {
+            draw.texture = LoadSpriteTexture(backend, project_root,
+                                             sprite.texture_reference,
+                                             texture_cache, &texture_error);
+        }
         if (!draw.texture.IsValid()) {
             if (error) *error = texture_error;
             return false;
