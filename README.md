@@ -4,7 +4,7 @@
 
 Real Omni Engine (ROE) is a lightweight, extensible 2D/3D game engine written in **C++20**. The goal is to squeeze an ordinary PC hard and be the strongest engine on it — no high-end PC required. ROE deliberately avoids the accumulated bloat and legacy weight of engines like Unity: features earn their place, and difficulty is subtracted rather than piled on.
 
-> **Status:** in active development. v0.5 is complete on the working branch; this is not yet a 1.0 release. Real on-screen display, Windows/Mac builds, and minimum-spec hardware have **not** been verified yet — see "Current state and honest limits" below.
+> **Status:** in active development. v0.6 (physics and game execution) is in on the working branch; this is not yet a 1.0 release. Real on-screen display, Windows/Mac builds, and minimum-spec hardware have **not** been verified yet — see "Current state and honest limits" below.
 
 ## Hardware targets
 
@@ -38,22 +38,24 @@ Current reality, stated plainly: development and verification so far are centere
 
 ## Current state and honest limits
 
-**Done through v0.5** (assets / models / materials / textures):
+**Done through v0.6** (assets / models / materials / textures, physics and game execution):
 
 - C++20 core with a stable C API; scene, entities, transforms, hierarchy, components.
 - Native Vulkan rendering, including a real native window/swapchain path (not an image-copy preview).
 - Model import (glTF/GLB and FBX via Assimp; OBJ is intentionally not supported), scene save/reload with portable `Assets/` references.
-- Materials with base color and textures: PNG/BMP/PPM decoding built in, embedded/bundled model textures connected to real rendering, missing or outside-project texture references rejected with clear errors.
+- Materials with base color and textures: PNG/JPEG/BMP/PPM decoding built in, embedded/bundled model textures connected to real rendering, missing or outside-project texture references rejected with clear errors.
 - Editor: hierarchy/inspector sync with the native scene, selection and gizmos, asset browser listing the real project `Assets/` folder, drag-to-place, material editing reflected in save/reload and the native window.
 - `roe` CLI sharing the editor's scene format.
+- Physics: in-house rigid bodies, box/sphere colliders, gravity, friction and restitution; editor Play/Stop with WASD + Space input; a small proof game (`examples/pin-push/`) playable in form from the editor.
 
 **Not yet verified / not yet done:**
 
 - Real on-screen display on actual hardware (development/CI environments have no display; confirmation is deferred, not claimed).
 - Windows and Mac builds and display; no DX12, no Metal yet.
 - Minimum-spec hardware measurement (the specs above are targets).
-- JPG textures are not supported yet. Real FBX embedded-image files are not yet verified.
-- Physics, game execution, 2D, and animation are future versions (below), not current features.
+- JPEG support covers 8-bit baseline/extended sequential DCT (grayscale/YCbCr, 1..4 sampling, restart intervals). Progressive JPEG, arithmetic-coded JPEG, CMYK and non-8-bit JPEG are rejected with a clear error. Real FBX embedded-image files are not yet verified.
+- Rotated colliders are not implemented yet (colliders are axis-aligned), and real-screen Play has not been verified.
+- 2D, animation, and Omni Script are v0.7 (below), not current features.
 
 ## Roadmap
 
@@ -64,8 +66,8 @@ Version numbering follows the project spec:
 - **v0.3** — native engine connection. ✅
 - **v0.4** — native Scene Editor. ✅ (real-screen verification still pending)
 - **v0.5** — assets, models, materials, textures. ✅
-- **v0.6** — physics and game execution.
-- **v0.7** — 2D and animation.
+- **v0.6** — physics and game execution. ✅ (rotated colliders and real-screen verification remain)
+- **v0.7** — 2D, animation, and **Omni Script** (grammar decided in [docs/OMNI_SCRIPT.md](docs/OMNI_SCRIPT.md); implementation not started yet, converter prototype only).
 - **v0.8** — graphics strengthening: lighting, shadows, reflections, Omni-GI; Fast Test vs high-quality modes.
 - **v0.9** — production environment: create / run / debug / export workflow.
 - **v1.0** — formal release, proven by making a real game entirely with ROE and shipping that demo to many platforms, Godot-style.
@@ -78,7 +80,7 @@ See [docs/ROADMAP.md](docs/ROADMAP.md) for the detailed record.
 
 **C#** is kept as a bridge candidate to welcome people coming from Unity, the same reason Godot offers C#. Swift, Kotlin, and Web bridges also exist as prototypes.
 
-All of these — Omni Script, C#, Swift/Kotlin/Web — are currently **prototypes: not wired into the build and not verified**. They live in `engine/scripting/` and `platform/` and stay outside the C++ core.
+Omni Script lands in **v0.7**, written and running in a game scene. Today all of these — Omni Script, C#, Swift/Kotlin/Web — are **prototypes: not wired into the build and not verified**. They live in `engine/scripting/` and `platform/` and stay outside the C++ core.
 
 ## Repository layout
 

@@ -150,8 +150,23 @@ fn safe_project_name(name: &str) -> Result<String, String> {
     Ok(clean.to_string())
 }
 
+/// New projects write `project.roe`; older projects used
+/// `project.roe.json` and must keep opening, so reads accept both.
 fn manifest_path(path: &Path) -> PathBuf {
-    path.join("project.roe.json")
+    path.join("project.roe")
+}
+
+fn existing_manifest_path(path: &Path) -> PathBuf {
+    let current = manifest_path(path);
+    if current.is_file() {
+        current
+    } else {
+        path.join("project.roe.json")
+    }
+}
+
+fn has_manifest(path: &Path) -> bool {
+    existing_manifest_path(path).is_file()
 }
 
 /// Canonical containment: `path` (which may not exist yet) must resolve
@@ -1022,7 +1037,7 @@ fn create_project(
             "startScene": if template == "empty" {
                 serde_json::Value::Null
             } else {
-                serde_json::Value::String("Scenes/MainScene.roe.scene.json".into())
+                serde_json::Value::String("Scenes/Main.rsc".into())
             }
         });
         write_file_atomically(
@@ -1046,7 +1061,7 @@ fn create_project(
                 "objects": []
             });
             write_file_atomically(
-                &root.join("Scenes/MainScene.roe.scene.json"),
+                &root.join("Scenes/Main.rsc"),
                 &serde_json::to_vec_pretty(&scene)?,
             )
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
@@ -1075,7 +1090,7 @@ fn chrono_free_timestamp() -> String {
 #[tauri::command]
 fn register_project(project_path: String) -> Result<ProjectInfo, String> {
     let path = PathBuf::from(&project_path);
-    let manifest_file = manifest_path(&path);
+    let manifest_file = existing_manifest_path(&path);
     let raw = fs::read_to_string(&manifest_file)
         .map_err(|error| format!("Not a Real Omni project folder: {error}"))?;
     let manifest: serde_json::Value =
@@ -1108,16 +1123,16 @@ fn register_project(project_path: String) -> Result<ProjectInfo, String> {
 #[tauri::command]
 fn open_project(project_path: String) -> Result<(), String> {
     let path = PathBuf::from(project_path);
-    if !manifest_path(&path).is_file() {
-        return Err("This folder does not contain project.roe.json".into());
+    if !has_manifest(&path) {
+        return Err("This folder does not contain project.roe".into());
     }
     Ok(())
 }
 
 fn scene_file(project_path: &str) -> Result<PathBuf, String> {
     let root = PathBuf::from(project_path);
-    if !manifest_path(&root).is_file() {
-        return Err("This folder does not contain project.roe.json".into());
+    if !has_manifest(&root) {
+        return Err("This folder does not contain project.roe".into());
     }
     let scenes = root.join("Scenes");
     if !scenes.is_dir() {
@@ -1126,7 +1141,15 @@ fn scene_file(project_path: &str) -> Result<PathBuf, String> {
     if !resolves_within(&root, &scenes) {
         return Err("Project Scenes folder resolves outside the project".into());
     }
-    let file = scenes.join("MainScene.roe.scene.json");
+    // Prefer the new name; an older project keeps its legacy scene file
+    // name on save instead of silently forking into a second scene.
+    let current = scenes.join("Main.rsc");
+    let legacy = scenes.join("MainScene.roe.scene.json");
+    let file = if current.exists() || !legacy.exists() {
+        current
+    } else {
+        legacy
+    };
     if is_symlink(&file) || (file.exists() && !resolves_within(&scenes, &file)) {
         return Err("Scene file resolves outside the project".into());
     }
@@ -1148,7 +1171,7 @@ fn save_scene(
         if let Some(reason) = &session.load_failed {
             return Err(format!(
                 "Save blocked: the saved scene could not be loaded ({reason}). \
-                 Fix or remove Scenes/MainScene.roe.scene.json, then reopen the project."
+                 Fix or remove Scenes/Main.rsc, then reopen the project."
             ));
         }
     }
@@ -1653,8 +1676,8 @@ fn safe_asset_name(file_name: &str) -> Result<String, String> {
 /// Anything that would escape the folder is rejected.
 fn resolve_asset_path(project_path: &str, relative: &str) -> Result<PathBuf, String> {
     let root = PathBuf::from(project_path);
-    if !manifest_path(&root).is_file() {
-        return Err("This folder does not contain project.roe.json".into());
+    if !has_manifest(&root) {
+        return Err("This folder does not contain project.roe".into());
     }
     let normalized = relative.trim().replace('\\', "/");
     let parts: Vec<&str> = normalized.split('/').collect();
@@ -1691,8 +1714,8 @@ fn save_asset_file(
     data_base64: String,
 ) -> Result<String, String> {
     let root = PathBuf::from(&project_path);
-    if !manifest_path(&root).is_file() {
-        return Err("This folder does not contain project.roe.json".into());
+    if !has_manifest(&root) {
+        return Err("This folder does not contain project.roe".into());
     }
     let name = safe_asset_name(&file_name)?;
     let bytes = base64_decode(&data_base64)?;
@@ -1778,8 +1801,8 @@ fn read_asset_file(project_path: String, relative_path: String) -> Result<String
 #[tauri::command]
 fn list_project_assets(project_path: String) -> Result<Vec<AssetInfo>, String> {
     let root = PathBuf::from(&project_path);
-    if !manifest_path(&root).is_file() {
-        return Err("This folder does not contain project.roe.json".into());
+    if !has_manifest(&root) {
+        return Err("This folder does not contain project.roe".into());
     }
     let assets_dir = root.join("Assets");
     if assets_dir.exists() && !resolves_within(&root, &assets_dir) {

@@ -1,0 +1,7 @@
+{
+  "formatVersion": 1,
+  "engine": "Real Omni Engine",
+  "name": "pin-push",
+  "template": "3d",
+  "startScene": "Scenes/MainScene.roe.scene.json"
+}

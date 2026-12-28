@@ -76,44 +76,76 @@ This roadmap defines observable completion gates. A feature is not considered co
 
 **Release gate:** a model displays its imported textures/materials under real-time lighting.
 
-## v0.5 — Game Runtime
+## v0.5 — Assets, Models, Materials, Textures
 
-- Runtime/editor separation, game view and real Play/Pause/Stop lifecycle.
-- Input system, scene loading and project build/package pipeline.
+- Model import (glTF/GLB and FBX), asset browser, drag-to-place.
+- Materials with base color and textures, embedded/bundled model textures,
+  material editing reflected in save/reload and the native window.
 
-**Release gate:** a project can launch and run as a standalone game build.
+**Release gate:** import, place, texture, save and reopen a model. ✅ Complete
+on the working branch (real-display and Windows/Mac verification still pending).
 
-## v0.6 — Omniscript
+## v0.6 — Physics and Game Execution
 
-- Lexer, parser, runtime, entity/component APIs and lifecycle events.
-- Editor script editing, diagnostics and debugging foundations.
+**Implementation status, physics core slice 1 (2026-12-28, spec v0.6):** in-house rigid-body core in `engine/physics/` (`roe::PhysicsWorld`, no external dependency): static/dynamic bodies, gravity, box and sphere colliders, push-out split by inverse mass, restitution with a rest threshold, Coulomb-clamped friction, substepping against tunneling, and input range validation (tiny mass / huge velocity / non-finite values rejected). Scene documents carry an optional per-object `"physics"` object (version stays 3; older files load unchanged and older readers preserve it as an unknown field); `BuildPhysicsWorldFromDocument` / `SyncPhysicsWorldToDocument` convert between document and world. Covered by `roe_physics_tests` in CTest (fall and rest, bounce, no tunneling at 60 m/s into a thin floor, friction stop, momentum push, invalid-input rejection, document round-trip, old-document load). Slice 2 (2026-12-28): editor Play/Stop runs the native `roe::PlaySession` through Tauri (browser preview uses a JS mirror with the same document/input rules), WASD + Space drive the selected dynamic body (else the first dynamic body) via RoeKey states, stopping restores the authored document, the Inspector edits physics fields, and the native viewport plays physics with the same keys. Slice 3 (2026-12-28): rotated box colliders — `PhysicsBody::rotation` (Euler radians, same order as the scene transform) orients boxes, and `BuildPhysicsWorldFromDocument` copies the document object's `rotation` onto the body. In-house collision tests without external libraries: 15-axis SAT OBB vs OBB (also covers OBB vs axis-aligned box), box local-space test for OBB vs sphere, and the existing sphere/sphere path; push-out, restitution and friction use the same solver entrance as before. `kMaxRotation = 10000` radians validates rotation alongside the existing mass/speed/size/position caps; non-finite or out-of-range rotation is rejected, contact normals/penetrations are checked and bounded, and non-finite state still resets. Verified with CMake build + CTest (9/9 tests pass; `roe_physics_tests` exit 0): box dropped on a 0.4 rad ramp settles at normal gap 0.90524 (expected 0.905), 45-degree cube rests at y 0.707107 (expected 0.707107), sphere on a 0.4 rad slab rests at normal gap 0.65 (expected 0.65), two 45-degree cubes colliding head-on have max SAT overlap 0 (never interpenetrate), large bounded rotation + max speed stays finite, and the existing fall/bounce/tunneling/friction/push/document/Play tests still pass. NOT yet: angular motion/torque, broadphase (pair checks are O(n^2)), parent rotation applied to hierarchy position chains, real-screen verification.
 
-**Release gate:** user-authored scripts control a running game scene.
+**Implementation status, proof game and JPEG (2026-12-28):** the sample game
+`examples/pin-push/` (floor, walls, player box, six stacked balls) is playable
+in form by opening it in the editor and pressing Play (WASD + Space); its test
+confirms all 6/6 pins fall and the authored scene is unchanged after Stop. No
+on-screen win display yet — that waits for Omni Script (v0.7).
 
-## v0.7 — Physics and Animation
+**Implementation status, image-loading slice (2026-12-28):** native JPEG texture loading. Added an own zero-dependency baseline JPEG decoder to `engine/renderer/src/roe_image.cpp` (`DecodeImageBytes`/`LoadImageFile`, same entry point as PNG/BMP/PPM): SOF0/SOF1 8-bit sequential DCT, Huffman coding, quantization tables (8/16-bit), grayscale and YCbCr (1/3 components), 1x1..4x4 sampling factors with nearest-neighbor chroma upsampling, restart intervals, and the existing `ValidateDimensions` caps (8192 px per side, 256 MiB decoded memory) applied before pixel allocation. Progressive (SOF2), arithmetic coding, CMYK and non-8-bit precision are rejected with clear errors; malformed markers, truncated streams, bad Huffman/DC/AC data and checks on decode produce explicit errors. Texture extension allow-list now includes `.jpg`/`.jpeg` (`IsSupportedTextureExtension`, `ResolveTextureAssetPath`, `roe check`), matching the editor already accepting JPG. `roe_image.h` doc comment and README updated. Verified via CMake configure/build/CTest: `roe_renderer_tests` decodes real 16x16 baseline JPEG fixtures (4:4:4 and 4:2:0) with quadrant color checks, rejects truncated/corrupt/malformed JPEGs and rejects a 16384x16384 header through the existing dimension cap; `roe_cli_tests` accepts a real `.jpg` material texture and rejects a broken `.jpg`.
 
-**Implementation status, physics core slice 1 (2026-12-28, spec v0.6):** in-house rigid-body core in `engine/physics/` (`roe::PhysicsWorld`, no external dependency): static/dynamic bodies, gravity, box and sphere colliders (axis-aligned; rotation does not turn colliders yet), push-out split by inverse mass, restitution with a rest threshold, Coulomb-clamped friction, substepping against tunneling, and input range validation (tiny mass / huge velocity / non-finite values rejected). Scene documents carry an optional per-object `"physics"` object (version stays 3; older files load unchanged and older readers preserve it as an unknown field); `BuildPhysicsWorldFromDocument` / `SyncPhysicsWorldToDocument` convert between document and world. Covered by `roe_physics_tests` in CTest (fall and rest, bounce, no tunneling at 60 m/s into a thin floor, friction stop, momentum push, invalid-input rejection, document round-trip, old-document load). Slice 2 (2026-12-28): editor Play/Stop runs the native `roe::PlaySession` through Tauri (browser preview uses a JS mirror with the same document/input rules), WASD + Space drive the selected dynamic body (else the first dynamic body) via RoeKey states, stopping restores the authored document, the Inspector edits physics fields, and the native viewport plays physics with the same keys. NOT yet: rotated colliders, broadphase (pair checks are O(n^2)), angular motion, real-screen verification.
+- Rigid bodies, colliders, collision and physics simulation. ✅
+- Editor Play/Stop and keyboard input driving a dynamic body. ✅
+- A small proof game made with ROE alone. ✅
 
-- Rigid bodies, colliders, collision queries and physics simulation.
-- Skeletal animation, animation clips and controller.
+**Remaining in v0.6:** rotated colliders (axis-aligned only today) and
+real-screen verification (editor Play look/feel, Windows, Mac).
 
-**Release gate:** a controllable animated character interacts with physical objects.
+**Release gate:** a small game can be authored, played with physics and input,
+and stopped without destroying the authored scene.
 
-## v0.8 — 2D and Production Tools
+## v0.7 — 2D, Animation, and Omni Script
 
-- 2D renderer, sprites, tilemaps and 2D physics.
-- UI canvas/components, particles and reusable prefabs.
+- 2D renderer, sprites and 2D authoring.
+- Animation clips and controller.
+- **Omni Script:** ROE's own script language, written and running in a game
+  scene. The grammar is decided and specified in
+  [OMNI_SCRIPT.md](OMNI_SCRIPT.md); implementation has **not** started yet —
+  only a converter prototype exists in `engine/scripting/`, not wired into the
+  build. Omni Script will be **transpiled** to an existing language (C++ first)
+  — not interpreted and not compiled straight to machine code. Errors must be
+  reported against the original Omni Script line, and edit-to-play must stay
+  fast. `show` values, signals (`on`/`send`) and object references bind to the
+  editor/scene.
 
-**Release gate:** both a small 2D game and a small 3D game can be authored in the editor.
+**Release gate:** a user-authored Omni Script controls a running game scene
+(start/update events, input, moving objects), and a small 2D scene can be
+authored and played.
 
-## v0.9 — Optimization and Release Candidate
+## v0.8 — Graphics Strengthening
 
-- CPU/GPU/memory profiling, resource streaming and bounded caches.
-- Multithreading where beneficial, stability and recovery improvements.
-- Hardware profile validation, packaging, sample projects and user documentation.
+- Lighting, shadows, reflections and Omni-GI.
+- Fast Test vs high-quality modes; Fast Test always keeps Omni-GI off.
 
-**Release gate:** supported hardware profiles pass documented performance and stability tests.
+**Release gate:** the recommended-spec profile shows the high-quality mode
+while the minimum-spec profile still authors and plays smoothly.
+
+## v0.9 — Production Environment
+
+- Create / run / debug / export workflow.
+- Packaging, sample projects and user documentation.
+
+**Release gate:** a project can be exported as a distributable build for
+Windows, Mac and Linux, verified by building for each platform.
 
 ## v1.0 — First Stable Release
 
-A complete and documented 2D/3D creation workflow: author scenes, import assets, configure materials, write scripts, run and debug games, and package distributable builds. The release must have reproducible CI, installer/build artifacts, sample projects and clear hardware requirements.
+A complete and documented 2D/3D creation workflow: author scenes, import
+assets, configure materials, write scripts, run and debug games, and package
+distributable builds — proven by making a real game entirely with ROE and
+shipping that demo to many platforms, Godot-style. The release must have
+reproducible CI, installer/build artifacts, sample projects and clear hardware
+requirements.

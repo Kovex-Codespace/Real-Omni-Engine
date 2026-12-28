@@ -213,6 +213,13 @@ if(BUILD_TESTING)
  target_compile_features(roe_physics_tests PRIVATE cxx_std_20)
  add_test(NAME roe_physics_tests COMMAND roe_physics_tests)
 
+ add_executable(roe_sample_pin_game_tests engine/tests/sample_pin_game_tests.cpp)
+ target_link_libraries(roe_sample_pin_game_tests PRIVATE ROE::Physics)
+ target_compile_features(roe_sample_pin_game_tests PRIVATE cxx_std_20)
+ target_compile_definitions(roe_sample_pin_game_tests PRIVATE
+   ROE_SAMPLE_PIN_GAME_SCENE="${CMAKE_CURRENT_SOURCE_DIR}/examples/pin-push/Scenes/MainScene.roe.scene.json")
+ add_test(NAME roe_sample_pin_game_tests COMMAND roe_sample_pin_game_tests)
+
  add_executable(roe_cli_tests engine/tests/cli_tests.cpp)
  target_link_libraries(roe_cli_tests PRIVATE ROE::Cli)
  target_compile_features(roe_cli_tests PRIVATE cxx_std_20)

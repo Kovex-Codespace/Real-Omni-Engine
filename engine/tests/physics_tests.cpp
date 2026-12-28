@@ -31,6 +31,37 @@ void Run(roe::PhysicsWorld& world, int frames, float dt = 1.0f / 60.0f) {
     for (int i = 0; i < frames; ++i) require(world.Step(dt), "step accepted");
 }
 
+// Minimum overlap along the SAT axes for two boxes rotated around Z only.
+// Used by the test to verify there is really no interpenetration.
+float ZBoxOverlap(roe::Vec3 ca, float angle_a, roe::Vec3 ha, roe::Vec3 cb,
+                  float angle_b, roe::Vec3 hb) {
+    auto axis = [](float angle, int i) -> roe::Vec3 {
+        if (i == 0) return {std::cos(angle), std::sin(angle), 0.0f};
+        if (i == 1) return {-std::sin(angle), std::cos(angle), 0.0f};
+        return {0.0f, 0.0f, 1.0f};
+    };
+    auto dot = [](roe::Vec3 a, roe::Vec3 b) {
+        return a.x * b.x + a.y * b.y + a.z * b.z;
+    };
+    auto comp = [](roe::Vec3 v, int i) { return i == 0 ? v.x : (i == 1 ? v.y : v.z); };
+    const roe::Vec3 delta{cb.x - ca.x, cb.y - ca.y, cb.z - ca.z};
+    float min_overlap = 1e9f;
+    for (int side = 0; side < 2; ++side) {
+        for (int i = 0; i < 3; ++i) {
+            const roe::Vec3 n = side == 0 ? axis(angle_a, i) : axis(angle_b, i);
+            float ra = 0.0f;
+            float rb = 0.0f;
+            for (int k = 0; k < 3; ++k) {
+                ra += comp(ha, k) * std::fabs(dot(axis(angle_a, k), n));
+                rb += comp(hb, k) * std::fabs(dot(axis(angle_b, k), n));
+            }
+            const float overlap = ra + rb - std::fabs(dot(delta, n));
+            if (overlap < min_overlap) min_overlap = overlap;
+        }
+    }
+    return min_overlap;
+}
+
 int main() {
     // A box falls under gravity and rests on the floor.
     {
@@ -286,6 +317,177 @@ int main() {
         require(session.Start(document, 2, error), "play restarts");
         require(session.InputTargetId() == 2, "selected target used");
         session.Stop();
+    }
+
+    // Rotated colliders: a box rests on a tilted static ramp (OBB vs AABB).
+    {
+        roe::PhysicsWorld world;
+        roe::PhysicsBody ramp = Box({0.0f, 0.0f, 0.0f});
+        ramp.rigid.is_static = true;
+        ramp.rigid.friction = 1.0f;
+        ramp.collider.half_extents = {4.0f, 0.25f, 2.0f};
+        ramp.rotation = {0.0f, 0.0f, 0.4f};
+        require(world.AddBody(ramp).has_value(), "rotated ramp added");
+        roe::PhysicsBody box = Box({0.0f, 2.5f, 0.0f});
+        box.rigid.friction = 1.0f;
+        const auto index = world.AddBody(box);
+        require(index.has_value(), "box on ramp added");
+        Run(world, 300);
+        const auto& body = world.Bodies()[*index];
+        // Plane normal of the ramp top face, rotated +0.4 rad around Z.
+        const float s = std::sin(0.4f);
+        const float c = std::cos(0.4f);
+        const float gap = -s * body.position.x + c * body.position.y;
+        // Expected support distance: ramp half thickness 0.25 plus the box
+        // projection along the tilted normal 0.5*(s + c) = 0.6551.
+        require(std::isfinite(body.position.y), "ramp box position finite");
+        require(std::isfinite(gap) && gap > 0.88f && gap < 1.02f,
+                "box rests on the rotated ramp surface");
+        require(std::fabs(body.rigid.velocity.y) < 0.15f,
+                "box vertical speed settles on ramp");
+        require(world.Bodies()[0].rotation.z == 0.4f, "static ramp rotation unchanged");
+        std::cout << "ramp box gap=" << gap << " y=" << body.position.y
+                  << " vy=" << body.rigid.velocity.y << '\n';
+    }
+    // Rotated box vs axis-aligned floor: a 45-degree cube rests on its edge.
+    {
+        roe::PhysicsWorld world;
+        world.AddBody(Floor());
+        roe::PhysicsBody tilted = Box({0.0f, 2.0f, 0.0f});
+        tilted.rotation = {0.0f, 0.0f, 0.785398f};
+        tilted.rigid.friction = 1.0f;
+        const auto index = world.AddBody(tilted);
+        require(index.has_value(), "tilted box added");
+        Run(world, 300);
+        const auto& body = world.Bodies()[*index];
+        const float expected = 0.5f * std::sqrt(2.0f); // corner support height
+        require(near(body.position.y, expected, 0.02f),
+                "45-degree box rests on its corner, not its flat face");
+        std::cout << "tilted box rest y=" << body.position.y << " expected="
+                  << expected << '\n';
+    }
+    // Rotated box vs sphere: a sphere falls onto the slanted top of a long box.
+    {
+        roe::PhysicsWorld world;
+        roe::PhysicsBody slab = Box({0.0f, 0.0f, 0.0f});
+        slab.rigid.is_static = true;
+        slab.rigid.friction = 1.0f;
+        slab.collider.half_extents = {2.0f, 0.25f, 2.0f};
+        slab.rotation = {0.0f, 0.0f, 0.4f};
+        require(world.AddBody(slab).has_value(), "rotated slab added");
+        roe::PhysicsBody ball;
+        ball.position = {0.0f, 2.0f, 0.0f};
+        ball.rigid.friction = 1.0f;
+        ball.collider.shape = roe::ColliderShape::Sphere;
+        ball.collider.radius = 0.4f;
+        const auto index = world.AddBody(ball);
+        require(index.has_value(), "sphere on slab added");
+        Run(world, 300);
+        const auto& body = world.Bodies()[*index];
+        const float s = std::sin(0.4f);
+        const float c = std::cos(0.4f);
+        const float gap = -s * body.position.x + c * body.position.y;
+        // Contact distance along the tilted normal: 0.25 + 0.4 = 0.65.
+        require(std::isfinite(gap) && gap > 0.62f && gap < 0.72f,
+                "sphere rests on the rotated box face");
+        std::cout << "sphere on rotated box gap=" << gap << " y="
+                  << body.position.y << '\n';
+    }
+    // Rotated box vs rotated box: both 45-degree cubes must not interpenetrate.
+    {
+        roe::PhysicsWorld world;
+        world.SetGravity({0.0f, 0.0f, 0.0f});
+        roe::PhysicsBody a = Box({-2.0f, 0.0f, 0.0f});
+        a.rotation = {0.0f, 0.0f, 0.785398f};
+        a.rigid.velocity = {6.0f, 0.0f, 0.0f};
+        a.rigid.friction = 0.0f;
+        roe::PhysicsBody b = Box({2.0f, 0.0f, 0.0f});
+        b.rotation = {0.0f, 0.0f, -0.785398f};
+        b.rigid.friction = 0.0f;
+        const auto ia = world.AddBody(a);
+        const auto ib = world.AddBody(b);
+        require(ia.has_value() && ib.has_value(), "rotated boxes added");
+        float max_overlap = -1.0e9f;
+        for (int frame = 0; frame < 120; ++frame) {
+            require(world.Step(1.0f / 60.0f), "rotated box step");
+            const auto& cur_a = world.Bodies()[*ia];
+            const auto& cur_b = world.Bodies()[*ib];
+            const float overlap = ZBoxOverlap(
+                cur_a.position, cur_a.rotation.z, cur_a.collider.half_extents,
+                cur_b.position, cur_b.rotation.z, cur_b.collider.half_extents);
+            if (overlap > max_overlap) max_overlap = overlap;
+        }
+        const auto& ba = world.Bodies()[*ia];
+        const auto& bb = world.Bodies()[*ib];
+        const float overlap = ZBoxOverlap(
+            ba.position, ba.rotation.z, ba.collider.half_extents, bb.position,
+            bb.rotation.z, bb.collider.half_extents);
+        require(std::isfinite(max_overlap) && max_overlap <= 0.02f,
+                "rotated boxes never interpenetrate during the collision");
+        require(std::isfinite(overlap) && overlap <= 0.02f,
+                "rotated boxes do not overlap after collision");
+        std::cout << "rotated boxes max overlap=" << max_overlap
+                  << " final overlap=" << overlap << '\n';
+        require(std::fabs(bb.position.x - 2.0f) + std::fabs(bb.position.y) > 0.05f,
+                "collision pushed the second rotated box");
+        require(std::fabs(ba.rotation.z - 0.785398f) < 1e-5f &&
+                    std::fabs(bb.rotation.z + 0.785398f) < 1e-5f,
+                "collision does not alter fixed orientations");
+    }
+    // Broken rotation values are rejected; large valid angles stay finite.
+    {
+        roe::PhysicsWorld world;
+        roe::PhysicsBody bad = Box({0.0f, 1.0f, 0.0f});
+        bad.rotation = {std::numeric_limits<float>::infinity(), 0.0f, 0.0f};
+        require(!world.AddBody(bad).has_value(), "infinite rotation rejected");
+        bad.rotation = {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f};
+        require(!world.AddBody(bad).has_value(), "NaN rotation rejected");
+        bad.rotation = {1.0e30f, 0.0f, 0.0f};
+        require(!world.AddBody(bad).has_value(), "huge rotation rejected");
+        bad.rotation = {roe::kMaxRotation + 1.0f, 0.0f, 0.0f};
+        require(!world.AddBody(bad).has_value(), "rotation over bound rejected");
+
+        roe::PhysicsBody extreme = Box({0.0f, 3.0f, 0.0f});
+        extreme.rotation = {roe::kMaxRotation - 1.0f, -roe::kMaxRotation + 1.0f,
+                            roe::kMaxRotation - 1.0f};
+        const auto ok = world.AddBody(extreme);
+        require(ok.has_value(), "large but bounded rotation accepted");
+        world.AddBody(Floor());
+        require(world.SetVelocity(*ok, {1000.0f, 0.0f, 0.0f}),
+                "max-speed velocity accepted");
+        Run(world, 120);
+        const auto& body = world.Bodies()[*ok];
+        require(std::isfinite(body.position.x) && std::isfinite(body.position.y) &&
+                    std::isfinite(body.position.z) &&
+                    std::isfinite(body.rigid.velocity.x) &&
+                    std::isfinite(body.rigid.velocity.y) &&
+                    std::isfinite(body.rigid.velocity.z),
+                "large rotation plus max speed stays finite");
+    }
+    // Scene document rotation drives collider orientation, and bad rotation fails.
+    {
+        const std::string text = R"({
+          "format": "roe-scene-preview", "version": 3,
+          "objects": [
+            {"name": "Ramp", "type": "Mesh", "primitiveType": "cube",
+             "position": [0, 0, 0], "rotation": [0, 0, 0.4], "scale": [1, 1, 1],
+             "source": null, "parent": null, "id": 1,
+             "physics": {"static": true, "shape": "box",
+                         "halfExtents": [4, 0.25, 2]}}
+          ]})";
+        const auto parsed = roe::ParseSceneDocument(text);
+        require(parsed.success, "rotated physics document parses");
+        roe::PhysicsWorld world;
+        std::string error;
+        require(roe::BuildPhysicsWorldFromDocument(parsed.document, world, error),
+                "world builds with rotated body");
+        require(world.BodyCount() == 1 && near(world.Bodies()[0].rotation.z, 0.4f),
+                "document rotation copied into collider body");
+
+        roe::SceneDocument huge = parsed.document;
+        huge.objects[0].rotation_radians = {0.0f, 0.0f, 1.0e30f};
+        require(!roe::BuildPhysicsWorldFromDocument(huge, world, error),
+                "huge document rotation rejected by physics build");
     }
 
     std::cout << "physics tests passed\n";

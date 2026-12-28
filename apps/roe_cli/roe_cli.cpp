@@ -195,27 +195,27 @@ int CommandNew(const std::vector<std::string>& args, std::ostream& out,
     const std::string manifest =
         "{\n  \"formatVersion\": 1,\n  \"engine\": \"Real Omni Engine\",\n"
         "  \"name\": \"" + JsonEscape(name) + "\",\n  \"template\": \"3d\",\n"
-        "  \"startScene\": \"Scenes/MainScene.roe.scene.json\"\n}\n";
-    if (!WriteFile(root / "project.roe.json", manifest, error) ||
-        !WriteFile(root / "Scenes" / "MainScene.roe.scene.json", StarterScene(), error)) {
+        "  \"startScene\": \"Scenes/Main.rsc\"\n}\n";
+    if (!WriteFile(root / "project.roe", manifest, error) ||
+        !WriteFile(root / "Scenes" / "Main.rsc", StarterScene(), error)) {
         err << "roe: " << error << "\n";
         return 1;
     }
     const std::string readme =
         "# " + name + "\n\nA Real Omni Engine project. Open it in the GUI editor,\n"
         "or keep working from the terminal:\n\n"
-        "    roe check Scenes/MainScene.roe.scene.json --project .\n"
+        "    roe check Scenes/Main.rsc --project .\n"
         "    roe import path/to/model.glb --project .\n"
-        "    roe run Scenes/MainScene.roe.scene.json --project .\n";
+        "    roe run Scenes/Main.rsc --project .\n";
     if (!WriteFile(root / "README.md", readme, error)) {
         err << "roe: " << error << "\n";
         return 1;
     }
     out << "Created project " << name << " in " << root.string() << "\n"
         << "Next:\n"
-        << "  roe check " << (root / "Scenes" / "MainScene.roe.scene.json").string()
+        << "  roe check " << (root / "Scenes" / "Main.rsc").string()
         << " --project " << root.string() << "\n"
-        << "  roe run " << (root / "Scenes" / "MainScene.roe.scene.json").string()
+        << "  roe run " << (root / "Scenes" / "Main.rsc").string()
         << " --project " << root.string() << "\n";
     return 0;
 }
@@ -363,7 +363,7 @@ int CommandCheck(const std::vector<std::string>& args, std::ostream& out,
                 ok = false;
             } else if (!IsSupportedTextureExtension(tex)) {
                 err << "roe: unsupported texture format on '" << object.name
-                    << "' (supported: .png, .bmp, .ppm): " << tex << "\n";
+                    << "' (supported: .png, .jpg, .jpeg, .bmp, .ppm): " << tex << "\n";
                 ok = false;
             } else if (options.project.empty()) {
                 out << "note: texture not verified (pass --project): " << tex << "\n";
@@ -374,7 +374,7 @@ int CommandCheck(const std::vector<std::string>& args, std::ostream& out,
                     ok = false;
                 } else {
                     // Existence is not enough: decode the image so a broken
-                    // PNG/BMP/PPM fails here instead of at render time.
+                    // PNG/JPEG/BMP/PPM fails here instead of at render time.
                     ImageData image;
                     std::string image_error;
                     if (!LoadImageFile(check.resolved_path, image, image_error)) {
@@ -517,8 +517,9 @@ int CommandImport(const std::vector<std::string>& args, std::ostream& out,
         return 1;
     }
     const fs::path project = options.project;
-    if (!fs::is_regular_file(project / "project.roe.json", ec)) {
-        err << "roe: not a Real Omni project (no project.roe.json): "
+    if (!fs::is_regular_file(project / "project.roe", ec) &&
+        !fs::is_regular_file(project / "project.roe.json", ec)) {
+        err << "roe: not a Real Omni project (no project.roe): "
             << project.string() << "\n";
         return 1;
     }
