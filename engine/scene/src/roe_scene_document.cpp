@@ -319,6 +319,118 @@ bool ReadMaterial(const Json* value, Material& out, bool& has_material, std::str
     return true;
 }
 
+
+// Physics values are range-checked on load and on save, mirroring
+// IsValidPhysicsBody in the physics module: a tiny mass or a huge
+// velocity must be rejected here instead of producing infinite motion.
+bool IsValidDocumentPhysics(const SceneDocumentPhysics& p, std::string& error) {
+    auto finite = [](float v) { return std::isfinite(v); };
+    if (!p.is_static && (!finite(p.mass) || p.mass < 0.001f || p.mass > 1.0e6f)) {
+        error = "physics mass must be between 0.001 and 1000000";
+        return false;
+    }
+    if (!finite(p.restitution) || p.restitution < 0.0f || p.restitution > 1.0f) {
+        error = "physics restitution must be in [0, 1]";
+        return false;
+    }
+    if (!finite(p.friction) || p.friction < 0.0f || p.friction > 4.0f) {
+        error = "physics friction must be in [0, 4]";
+        return false;
+    }
+    const float speed2 = p.velocity.x * p.velocity.x + p.velocity.y * p.velocity.y +
+                         p.velocity.z * p.velocity.z;
+    if (!finite(p.velocity.x) || !finite(p.velocity.y) || !finite(p.velocity.z) ||
+        speed2 > 1000.0f * 1000.0f) {
+        error = "physics velocity must be finite and within range";
+        return false;
+    }
+    if (p.shape != "box" && p.shape != "sphere") {
+        error = "physics shape must be \"box\" or \"sphere\"";
+        return false;
+    }
+    if (p.shape == "sphere") {
+        if (!finite(p.radius) || p.radius <= 0.0f || p.radius > 1000.0f) {
+            error = "physics radius must be in (0, 1000]";
+            return false;
+        }
+    } else {
+        const Vec3 h = p.half_extents;
+        if (!finite(h.x) || !finite(h.y) || !finite(h.z) || h.x <= 0.0f ||
+            h.y <= 0.0f || h.z <= 0.0f || h.x > 1000.0f || h.y > 1000.0f ||
+            h.z > 1000.0f) {
+            error = "physics halfExtents must be in (0, 1000]";
+            return false;
+        }
+    }
+    if (!finite(p.offset.x) || !finite(p.offset.y) || !finite(p.offset.z) ||
+        std::fabs(p.offset.x) > 1000.0f || std::fabs(p.offset.y) > 1000.0f ||
+        std::fabs(p.offset.z) > 1000.0f) {
+        error = "physics offset must be finite and within range";
+        return false;
+    }
+    return true;
+}
+
+bool ReadPhysics(const Json* value, SceneDocumentPhysics& out, bool& has_physics,
+                 std::string& error,
+                 std::vector<SceneDocumentExtraField>* extra_fields = nullptr) {
+    has_physics = false;
+    out = SceneDocumentPhysics{};
+    if (!value || value->kind == Json::Kind::Null) return true;
+    if (value->kind != Json::Kind::Object) {
+        error = "scene object physics must be an object or null";
+        return false;
+    }
+    auto read_bool = [&](const char* key, bool& target) {
+        const Json* field = value->Find(key);
+        if (!field || field->kind == Json::Kind::Null) return true;
+        if (field->kind != Json::Kind::Bool) {
+            error = std::string("physics ") + key + " must be true or false";
+            return false;
+        }
+        target = field->boolean;
+        return true;
+    };
+    auto read_number = [&](const char* key, float& target) {
+        const Json* field = value->Find(key);
+        if (!field || field->kind == Json::Kind::Null) return true;
+        if (field->kind != Json::Kind::Number ||
+            !std::isfinite(static_cast<float>(field->number))) {
+            error = std::string("physics ") + key + " must be a finite number";
+            return false;
+        }
+        target = static_cast<float>(field->number);
+        return true;
+    };
+    if (!read_bool("static", out.is_static) || !read_bool("useGravity", out.use_gravity) ||
+        !read_number("mass", out.mass) || !read_number("restitution", out.restitution) ||
+        !read_number("friction", out.friction) || !read_number("radius", out.radius)) {
+        return false;
+    }
+    if (const Json* shape = value->Find("shape");
+        shape && shape->kind != Json::Kind::Null) {
+        if (shape->kind != Json::Kind::String) {
+            error = "physics shape must be a string";
+            return false;
+        }
+        out.shape = shape->text;
+    }
+    if (!ReadVec3(value->Find("velocity"), out.velocity) ||
+        !ReadVec3(value->Find("halfExtents"), out.half_extents) ||
+        !ReadVec3(value->Find("offset"), out.offset)) {
+        error = "physics velocity/halfExtents/offset must be arrays of 3 numbers";
+        return false;
+    }
+    if (!IsValidDocumentPhysics(out, error)) return false;
+    if (extra_fields) {
+        *extra_fields = CollectExtraFields(
+            *value, {"static", "useGravity", "mass", "restitution", "friction",
+                     "radius", "shape", "velocity", "halfExtents", "offset"});
+    }
+    has_physics = true;
+    return true;
+}
+
 std::string EscapeJson(const std::string& text) {
     std::string out;
     out.reserve(text.size());
@@ -555,7 +667,7 @@ SceneDocumentResult ParseSceneDocument(const std::string& text) {
         }
         object.extra_fields = CollectExtraFields(
             item, {"name", "type", "primitiveType", "position", "rotation",
-                   "scale", "source", "parent", "id", "material"});
+                   "scale", "source", "parent", "id", "material", "physics"});
         if (!ReadVec3(item.Find("position"), object.position) ||
             !ReadVec3(item.Find("rotation"), object.rotation_radians) ||
             !ReadVec3(item.Find("scale"), object.scale)) {
@@ -564,6 +676,10 @@ SceneDocumentResult ParseSceneDocument(const std::string& text) {
         }
         if (!ReadMaterial(item.Find("material"), object.material, object.has_material,
                           result.error, &object.material_extra_fields)) {
+            return result;
+        }
+        if (!ReadPhysics(item.Find("physics"), object.physics, object.has_physics,
+                         result.error, &object.physics_extra_fields)) {
             return result;
         }
         document.objects.push_back(std::move(object));
@@ -628,6 +744,13 @@ bool SerializeSceneDocument(const SceneDocument& document, std::string& out,
             if (!obj.source.empty() && !IsPortableReference(obj.source)) {
                 error = "scene object source points outside the project: " + obj.source;
                 return false;
+            }
+            if (obj.has_physics) {
+                std::string physics_error;
+                if (!IsValidDocumentPhysics(obj.physics, physics_error)) {
+                    error = physics_error + " on object " + obj.name;
+                    return false;
+                }
             }
             if (obj.has_material && !obj.material.base_color_texture.empty()) {
                 std::string ref_error;
@@ -710,6 +833,27 @@ bool SerializeSceneDocument(const SceneDocument& document, std::string& out,
             bool material_first = false;
             WriteExtraFields(stream, obj.material_extra_fields, "        ",
                              material_first);
+            stream << "\n      }";
+        }
+        if (obj.has_physics) {
+            const SceneDocumentPhysics& p = obj.physics;
+            stream << ",\n      \"physics\": {\n"
+                   << "        \"static\": " << (p.is_static ? "true" : "false")
+                   << ",\n        \"mass\": " << p.mass
+                   << ",\n        \"restitution\": " << p.restitution
+                   << ",\n        \"friction\": " << p.friction
+                   << ",\n        \"velocity\": ";
+            WriteVec3(stream, p.velocity);
+            stream << ",\n        \"useGravity\": " << (p.use_gravity ? "true" : "false")
+                   << ",\n        \"shape\": \"" << EscapeJson(p.shape) << "\""
+                   << ",\n        \"halfExtents\": ";
+            WriteVec3(stream, p.half_extents);
+            stream << ",\n        \"radius\": " << p.radius
+                   << ",\n        \"offset\": ";
+            WriteVec3(stream, p.offset);
+            bool physics_first = false;
+            WriteExtraFields(stream, obj.physics_extra_fields, "        ",
+                             physics_first);
             stream << "\n      }";
         }
         {

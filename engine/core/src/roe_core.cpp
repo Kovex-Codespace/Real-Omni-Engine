@@ -34,6 +34,25 @@ struct Actor {
 std::vector<Actor> g_actors;
 constexpr float kGravity = -9.81f;
 constexpr float kGroundRestSpeed = 0.5f;
+// Same input ranges as the physics module: a tiny mass with a huge
+// force used to produce infinite velocity that never recovered.
+constexpr float kMinMass = 0.001f;
+constexpr float kMaxMass = 1.0e6f;
+constexpr float kMaxSpeed = 1000.0f;
+constexpr float kMaxTickSeconds = 0.25f;
+
+void cap_speed(PhysicsBody& body) {
+    const float speed = std::sqrt(body.vx * body.vx + body.vy * body.vy +
+                                  body.vz * body.vz);
+    if (!std::isfinite(speed)) {
+        body.vx = body.vy = body.vz = 0.0f;
+    } else if (speed > kMaxSpeed) {
+        const float scale = kMaxSpeed / speed;
+        body.vx *= scale;
+        body.vy *= scale;
+        body.vz *= scale;
+    }
+}
 
 bool is_finite(float value) {
     return std::isfinite(value);
@@ -117,7 +136,8 @@ void Roe_EnablePhysics(uint32_t id, float mass, float bounciness) {
     }
 
     actor->physics.enabled = true;
-    actor->physics.mass = is_finite(mass) && mass > 0.0f ? mass : 1.0f;
+    actor->physics.mass =
+        is_finite(mass) ? std::clamp(mass, kMinMass, kMaxMass) : 1.0f;
     actor->physics.bounciness =
         is_finite(bounciness) ? std::clamp(bounciness, 0.0f, 1.0f) : 0.5f;
 }
@@ -133,12 +153,14 @@ void Roe_ApplyForce(uint32_t id, float fx, float fy, float fz) {
     body.vx += fx / body.mass;
     body.vy += fy / body.mass;
     body.vz += fz / body.mass;
+    cap_speed(body);
 }
 
 void Roe_Tick(float deltaTime) {
     if (!is_finite(deltaTime) || deltaTime <= 0.0f) {
         return;
     }
+    deltaTime = std::min(deltaTime, kMaxTickSeconds);
 
     for (Actor& actor : g_actors) {
         PhysicsBody& body = actor.physics;
@@ -147,6 +169,7 @@ void Roe_Tick(float deltaTime) {
         }
 
         body.vy += kGravity * deltaTime;
+        cap_speed(body);
         actor.x += body.vx * deltaTime;
         actor.y += body.vy * deltaTime;
         actor.z += body.vz * deltaTime;
