@@ -1,5 +1,8 @@
 # Omni Script (prototypes)
 
+Grammar decided 2026-12-28: see [docs/OMNI_SCRIPT.md](../../docs/OMNI_SCRIPT.md).
+Not implemented yet; what is here is only the prototype set below.
+
 Omni Script is ROE's own scripting language. Direction: English-like grammar,
 transpiled to an existing language (C++ first) — not interpreted, and not
 compiled straight to machine code. Aim: simpler than GDScript.
