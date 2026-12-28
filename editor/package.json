@@ -11,7 +11,7 @@
     "tauri:build": "tauri build",
     "pretauri:dev": "node scripts/generate-tauri-icon.mjs",
     "pretauri:build": "node scripts/generate-tauri-icon.mjs",
-    "test": "node --test scripts/selection-sync.test.mjs scripts/material-sync.test.mjs scripts/asset-sync.test.mjs scripts/save-guard.test.mjs"
+    "test": "node --test scripts/selection-sync.test.mjs scripts/material-sync.test.mjs scripts/asset-sync.test.mjs scripts/save-guard.test.mjs scripts/scene-fields.test.mjs"
   },
   "dependencies": {
     "three": "0.160.0"

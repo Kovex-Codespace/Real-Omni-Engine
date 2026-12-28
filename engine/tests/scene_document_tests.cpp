@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string>
 
 void require(bool condition, const char* message) {
@@ -267,6 +268,88 @@ int main() {
         require(roe::ResolveTextureAssetPath(link_project.string(), "Assets/tex.ppm").status ==
                     roe::TextureRefStatus::OutsideProject,
                 "Assets symlink escaping project rejected as OutsideProject");
+    }
+#endif
+    // Broken numbers and escaping references are rejected at parse time,
+    // not truncated or written back as invalid JSON.
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":1.9,"objects":[]})").success,
+            "fractional version rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"id":1.5}]})").success,
+            "fractional id rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"id":1e30}]})").success,
+            "huge id rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"id":1,"parent":2.5}]})").success,
+            "fractional parent rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"id":1},{"id":1}]})").success,
+            "duplicate id rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"position":[1e300,0,0]}]})").success,
+            "transform overflowing float rejected instead of becoming inf");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"material":{"baseColorTexture":"../../secret.png"}}]})").success,
+            "texture reference escaping the project rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"source":"../evil.glb"}]})").success,
+            "model source escaping the project rejected");
+
+    // Unknown fields survive load -> save (newer-editor settings are not
+    // silently erased), including viewport gridVisible.
+    const auto with_extras = roe::ParseSceneDocument(
+        R"({"format":"roe-scene-preview","version":2,"futureTop":{"a":1},)"
+        R"("viewport":{"cameraPosition":[1,2,3],"orbitTarget":[0,0,0],"gridVisible":false},)"
+        R"("objects":[{"name":"Cube","id":1,"futureObject":"keep",)"
+        R"("material":{"baseColor":[1,1,1,1],"futureMaterial":true}}]})");
+    require(with_extras.success, "document with unknown fields parses");
+    std::string serialized;
+    std::string serialize_error;
+    require(roe::SerializeSceneDocument(with_extras.document, serialized,
+                                        serialize_error),
+            "document with unknown fields serializes");
+    require(serialized.find("\"futureTop\"") != std::string::npos &&
+                serialized.find("\"gridVisible\": false") != std::string::npos &&
+                serialized.find("\"futureObject\": \"keep\"") != std::string::npos &&
+                serialized.find("\"futureMaterial\": true") != std::string::npos,
+            "unknown fields preserved through save");
+    require(roe::ParseSceneDocument(serialized).success,
+            "serialized document with unknown fields re-parses");
+
+    // Serializing a non-finite transform is refused, never written as inf.
+    roe::SceneDocument broken;
+    broken.version = 2;
+    roe::SceneDocumentObject broken_object;
+    broken_object.position.x = std::numeric_limits<float>::infinity();
+    broken.objects.push_back(broken_object);
+    require(!roe::SerializeSceneDocument(broken, serialized, serialize_error),
+            "non-finite transform refused at serialize");
+
+    // Failed instantiation leaves no ghost entities behind.
+    require(orphan_scene.EntityCount() == 0,
+            "failed instantiation cleans up created entities");
+    require(cycle_scene.EntityCount() == 0,
+            "cycle failure cleans up created entities");
+
+#ifndef _WIN32
+    // Writing through a symlink is refused so a linked scene file cannot
+    // overwrite a file outside the project.
+    const fs::path link_target = temp_dir / "outside-scene.json";
+    { std::ofstream(link_target) << "original"; }
+    const fs::path link_scene = temp_dir / "linked-scene.json";
+    std::error_code link_ec;
+    fs::create_symlink(link_target, link_scene, link_ec);
+    if (!link_ec) {
+        std::string write_error;
+        require(!roe::WriteTextFileAtomically(link_scene.string(), "replaced",
+                                              write_error),
+                "atomic write through symlink refused");
+        std::ifstream kept(link_target);
+        std::string kept_text;
+        kept >> kept_text;
+        require(kept_text == "original", "symlink target untouched");
     }
 #endif
     fs::remove_all(temp_dir);
