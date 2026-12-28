@@ -70,6 +70,47 @@ bool WriteFile(const fs::path& path, const std::string& content, std::string& er
     return true;
 }
 
+bool PathWithin(const fs::path& base, const fs::path& target) {
+    auto b = base.begin();
+    auto t = target.begin();
+    for (; b != base.end(); ++b, ++t) {
+        if (t == target.end() || *b != *t) return false;
+    }
+    return true;
+}
+
+// Resolve a portable "Assets/<name>" (or bare "<name>") reference only
+// when Assets/ and the file itself resolve inside the project, so a
+// symlink cannot point the CLI at files outside it. Same rule as the
+// texture/model resolvers in the engine.
+bool ResolveProjectAsset(const std::string& project, const std::string& reference,
+                         fs::path& out) {
+    std::error_code ec;
+    const fs::path canonical_root = fs::canonical(fs::path(project), ec);
+    if (ec) return false;
+    const fs::path canonical_assets =
+        fs::weakly_canonical(canonical_root / "Assets", ec);
+    if (ec || !PathWithin(canonical_root, canonical_assets) ||
+        canonical_assets == canonical_root) {
+        return false;
+    }
+    const fs::path source(reference);
+    fs::path candidate = canonical_root;
+    if (source.parent_path().filename() == "Assets" || source.has_parent_path()) {
+        candidate /= source;
+    } else {
+        candidate /= "Assets";
+        candidate /= source;
+    }
+    const fs::path canonical_candidate = fs::weakly_canonical(candidate, ec);
+    if (ec || !PathWithin(canonical_assets, canonical_candidate) ||
+        canonical_candidate == canonical_assets) {
+        return false;
+    }
+    out = candidate;
+    return true;
+}
+
 std::string JsonEscape(const std::string& text) {
     std::string out;
     for (char c : text) {
@@ -114,7 +155,7 @@ bool ParseOptions(const std::vector<std::string>& args, std::size_t first,
 std::string StarterScene() {
     return "{\n"
            "  \"format\": \"roe-scene-preview\",\n"
-           "  \"version\": 2,\n"
+           "  \"version\": 3,\n"
            "  \"viewport\": {\"cameraPosition\": [8, 6, 10], "
            "\"orbitTarget\": [0, 0.7, 0], \"gridVisible\": true},\n"
            "  \"objects\": [\n"
@@ -243,12 +284,13 @@ int CommandCheck(const std::vector<std::string>& args, std::ostream& out,
             } else if (options.project.empty()) {
                 out << "note: source not verified (pass --project): " << object.source << "\n";
             } else {
-                const fs::path resolved =
-                    source.parent_path().filename() == "Assets" || source.has_parent_path()
-                        ? fs::path(options.project) / source
-                        : fs::path(options.project) / "Assets" / source;
+                fs::path resolved;
                 std::error_code ec;
-                if (!fs::is_regular_file(resolved, ec)) {
+                if (!ResolveProjectAsset(options.project, object.source, resolved)) {
+                    err << "roe: model source outside project: " << object.source
+                        << "\n";
+                    ok = false;
+                } else if (!fs::is_regular_file(resolved, ec)) {
                     err << "roe: missing model source: " << object.source << " (looked for "
                         << resolved.string() << ")\n";
                     ok = false;
@@ -482,11 +524,25 @@ int CommandImport(const std::vector<std::string>& args, std::ostream& out,
     }
     const fs::path assets = project / "Assets";
     fs::create_directories(assets, ec);
+    {
+        // Assets/ itself must resolve inside the project; copying into
+        // a symlinked Assets/ would write outside it.
+        const fs::path canonical_project = fs::canonical(project, ec);
+        const fs::path canonical_assets = fs::weakly_canonical(assets, ec);
+        if (ec || !PathWithin(canonical_project, canonical_assets) ||
+            canonical_assets == canonical_project) {
+            err << "roe: project Assets folder resolves outside the project: "
+                << assets.string() << "\n";
+            return 1;
+        }
+    }
     fs::path dest = assets / model.filename();
-    for (int suffix = 2; fs::exists(dest, ec) && !SameBytes(model, dest); ++suffix) {
+    for (int suffix = 2;
+         fs::exists(dest, ec) && (fs::is_symlink(dest, ec) || !SameBytes(model, dest));
+         ++suffix) {
         dest = assets / (model.stem().string() + "-" + std::to_string(suffix) + ext);
     }
-    const bool reused = fs::exists(dest, ec);
+    const bool reused = fs::exists(dest, ec) && !fs::is_symlink(dest, ec);
     if (!reused && !fs::copy_file(model, dest, ec)) {
         err << "roe: cannot copy model into " << dest.string() << ": " << ec.message()
             << "\n";

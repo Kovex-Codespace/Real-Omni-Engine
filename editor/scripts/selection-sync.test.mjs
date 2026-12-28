@@ -4,6 +4,7 @@ import {
   resolveSelectionRoot,
   shouldHandleViewportClick,
   collectSubtreeIds,
+  canReparent,
   createCoalescedPusher,
 } from '../src/selection-sync.js';
 
@@ -60,4 +61,12 @@ test('createCoalescedPusher pushes once with the latest value', () => {
   pusher.cancel();
   assert.equal(pusher.pending, false);
   assert.deepEqual(pushed, ['b', 'd']);
+});
+
+test('canReparent rejects cycles and allows detach', () => {
+  const objects = [obj(1), obj(2, 1), obj(3, 2), obj(4)];
+  assert.equal(canReparent(objects, 2, null), true);
+  assert.equal(canReparent(objects, 2, 4), true);
+  assert.equal(canReparent(objects, 2, 2), false);
+  assert.equal(canReparent(objects, 1, 3), false);
 });

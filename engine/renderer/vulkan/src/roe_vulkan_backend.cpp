@@ -1,20 +1,22 @@
 #include "roe_vulkan_backend.h"
 #include "roe_swapchain_selection.h"
+#include "roe_triangle_frag_spv.h"
+#include "roe_triangle_vert_spv.h"
 
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <fstream>
 #include <limits>
 #include <new>
 #include <string>
 #include <vector>
 
-#ifndef ROE_SHADER_DIR
-#define ROE_SHADER_DIR "."
-#endif
+// SPIR-V is embedded at build time (cmake/EmbedSpirv.cmake) so the
+// distributed binary renders without shader files or the build folder.
+static_assert(kRoetriangle_vertSpv[0] == 0x07230203u, "embedded vertex SPIR-V magic");
+static_assert(kRoetriangle_fragSpv[0] == 0x07230203u, "embedded fragment SPIR-V magic");
 
 namespace roe {
 namespace sel = swapchain_selection;
@@ -205,29 +207,13 @@ struct VulkanBackend::Impl {
                                 VkImageLayout initial_layout, VkImageLayout final_layout,
                                 VkRenderPass& out_render_pass,
                                 VkPipeline& out_pipeline) noexcept {
-        const std::string dir = ROE_SHADER_DIR;
-        auto load = [](const std::string& path) {
-            std::ifstream file(path, std::ios::binary | std::ios::ate);
-            if (!file) return std::vector<char>{};
-            const auto size = file.tellg();
-            if (size <= 0 || (static_cast<std::uint64_t>(size) % 4) != 0) return std::vector<char>{};
-            std::vector<char> data(static_cast<std::size_t>(size));
-            file.seekg(0);
-            file.read(data.data(), size);
-            if (!file) return std::vector<char>{};
-            return data;
-        };
-        const auto vertex_code = load(dir + "/triangle.vert.spv");
-        const auto fragment_code = load(dir + "/triangle.frag.spv");
-        if (vertex_code.empty() || fragment_code.empty()) return false;
-
         VkShaderModuleCreateInfo module_info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        module_info.codeSize = vertex_code.size();
-        module_info.pCode = reinterpret_cast<const std::uint32_t*>(vertex_code.data());
+        module_info.codeSize = sizeof(kRoetriangle_vertSpv);
+        module_info.pCode = kRoetriangle_vertSpv;
         VkShaderModule vertex_module = VK_NULL_HANDLE, fragment_module = VK_NULL_HANDLE;
         if (vkCreateShaderModule(device, &module_info, nullptr, &vertex_module) != VK_SUCCESS) return false;
-        module_info.codeSize = fragment_code.size();
-        module_info.pCode = reinterpret_cast<const std::uint32_t*>(fragment_code.data());
+        module_info.codeSize = sizeof(kRoetriangle_fragSpv);
+        module_info.pCode = kRoetriangle_fragSpv;
         if (vkCreateShaderModule(device, &module_info, nullptr, &fragment_module) != VK_SUCCESS) {
             vkDestroyShaderModule(device, vertex_module, nullptr); return false;
         }

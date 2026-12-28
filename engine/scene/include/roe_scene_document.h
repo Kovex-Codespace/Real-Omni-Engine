@@ -5,10 +5,21 @@
 #include <string>
 #include <vector>
 namespace roe {
-// Editor scene document ("roe-scene-preview", version 1/2) as saved by the
-// editor and validated by the Tauri shell. Rotation is radians in the
-// document (Three.js editor space); entities built into a Scene carry
-// degrees, matching the native Transform convention.
+// Editor scene document ("roe-scene-preview") as saved by the editor and
+// validated by the Tauri shell. Version 3 stores each object's transform
+// in its parent's space (local), matching the native Scene and the editor
+// viewport hierarchy; version 1/2 documents stored world-space transforms
+// and are converted to local on load, preserving world placement.
+// Rotation is radians in the document (Three.js editor space); entities
+// built into a Scene carry degrees, matching the native Transform
+// convention. Serializing always writes version 3.
+// A field this version does not understand, kept verbatim (key plus its
+// JSON value text) so load -> save does not silently erase settings
+// written by a newer editor.
+struct SceneDocumentExtraField {
+    std::string key;
+    std::string json_value;
+};
 struct SceneDocumentObject {
     std::uint64_t id = 0;
     bool has_id = false;
@@ -23,6 +34,8 @@ struct SceneDocumentObject {
     bool has_parent = false;
     Material material{};
     bool has_material = false;
+    std::vector<SceneDocumentExtraField> extra_fields;
+    std::vector<SceneDocumentExtraField> material_extra_fields;
 };
 struct SceneDocument {
     int version = 0;
@@ -30,6 +43,8 @@ struct SceneDocument {
     Vec3 camera_position{};
     Vec3 camera_target{};
     std::vector<SceneDocumentObject> objects;
+    std::vector<SceneDocumentExtraField> extra_fields;
+    std::vector<SceneDocumentExtraField> viewport_extra_fields;
 };
 struct SceneDocumentResult {
     bool success = false;
