@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 namespace roe { namespace {
 bool finite(float v) noexcept{return std::isfinite(v);}
 Mat4 convert_matrix(const aiMatrix4x4& s) noexcept {
@@ -22,6 +24,59 @@ void read_node(const aiNode* s,std::int32_t parent,const std::vector<std::uint32
  for(unsigned i=0;i<s->mNumMeshes;++i){const auto old_index=s->mMeshes[i];if(old_index<remap.size()&&remap[old_index]!=UINT32_MAX)n.mesh_indices.push_back(remap[old_index]);}
  out.push_back(std::move(n));
  for(unsigned i=0;i<s->mNumChildren;++i)read_node(s->mChildren[i],index,remap,out);
+}
+// Assimp's default IO follows external references in a model file
+// (glTF buffers/images) wherever they point, including "../" escapes
+// and absolute paths. Scan glTF "uri" values before handing the file
+// to Assimp and refuse anything that is not a plain relative reference
+// staying beside the model. Embedded data: URIs are fine. FBX external
+// references are not scanned (binary format); that remains unverified.
+bool gltf_external_references_stay_local(const std::filesystem::path& source,
+                                         std::string& error) {
+ std::ifstream input(source, std::ios::binary);
+ if (!input) { error = "The model file does not exist or cannot be accessed: " + source.string(); return false; }
+ std::ostringstream buffer;
+ buffer << input.rdbuf();
+ const std::string text = buffer.str();
+ const std::string key = "\"uri\"";
+ std::size_t pos = 0;
+ while ((pos = text.find(key, pos)) != std::string::npos) {
+  std::size_t i = pos + key.size();
+  while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) ++i;
+  if (i >= text.size() || text[i] != ':') { pos += key.size(); continue; }
+  ++i;
+  while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) ++i;
+  if (i >= text.size() || text[i] != '"') { pos += key.size(); continue; }
+  ++i;
+  std::string uri;
+  bool closed = false;
+  for (; i < text.size(); ++i) {
+   if (text[i] == '\\' && i + 1 < text.size()) { uri += text[i + 1]; ++i; continue; }
+   if (text[i] == '"') { closed = true; break; }
+   uri += text[i];
+  }
+  if (!closed) { error = "The glTF file contains a malformed uri value."; return false; }
+  pos = i + 1;
+  if (uri.empty() || uri.rfind("data:", 0) == 0) continue;
+  bool escapes = uri.front() == '/' || uri.front() == '\\' ||
+                 uri.find("://") != std::string::npos ||
+                 (uri.size() >= 2 && uri[1] == ':' &&
+                  std::isalpha(static_cast<unsigned char>(uri[0])));
+  std::size_t begin = 0;
+  while (!escapes && begin <= uri.size()) {
+   const std::size_t slash = uri.find_first_of("/\\", begin);
+   const std::string part = uri.substr(
+       begin, slash == std::string::npos ? std::string::npos : slash - begin);
+   if (part == "..") escapes = true;
+   if (slash == std::string::npos) break;
+   begin = slash + 1;
+  }
+  if (escapes) {
+   error = "The glTF file references a file outside its folder: " + uri;
+   return false;
+  }
+ }
+ return true;
 }
 }
 bool MeshData::IsValid() const noexcept {
@@ -44,6 +99,7 @@ ImportResult ImportModel(const std::string& path,ModelAsset& output,const Import
  auto ext=source.extension().string();std::transform(ext.begin(),ext.end(),ext.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
  if(ext!=".gltf"&&ext!=".glb"&&ext!=".fbx"){r.error="Unsupported model format. Supported formats: .gltf, .glb, .fbx.";return r;}
  if(!std::filesystem::is_regular_file(source,ec)||ec){r.error="The model file does not exist or cannot be accessed: "+path;return r;}
+ if(ext==".gltf"&&!gltf_external_references_stay_local(source,r.error))return r;
  unsigned flags=aiProcess_ValidateDataStructure|aiProcess_SortByPType|aiProcess_ImproveCacheLocality;
  if(options.triangulate)flags|=aiProcess_Triangulate;if(options.generate_normals)flags|=aiProcess_GenSmoothNormals;
  if(options.join_identical_vertices)flags|=aiProcess_JoinIdenticalVertices;if(options.flip_uvs)flags|=aiProcess_FlipUVs;

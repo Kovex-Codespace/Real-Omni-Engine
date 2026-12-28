@@ -114,15 +114,31 @@ fn main() {
         .cpp(true)
         .std("c++20")
         .include("../../engine/scene/include")
+        .include("../../engine/physics/include")
         .file("../../engine/scene/src/roe_scene.cpp")
+        .file("../../engine/scene/src/roe_material.cpp")
+        .file("../../engine/scene/src/roe_scene_document.cpp")
         .file("../../engine/scene/src/roe_scene_c_api.cpp")
+        .file("../../engine/physics/src/roe_physics.cpp")
+        .file("../../engine/physics/src/roe_play.cpp")
+        .file("../../engine/physics/src/roe_play_c_api.cpp")
         .compile("roe_scene_native");
     for path in [
         "../../engine/scene/include/roe_scene.h",
         "../../engine/scene/include/roe_scene_c_api.h",
         "../../engine/scene/src/roe_scene.cpp",
+        "../../engine/scene/include/roe_material.h",
+        "../../engine/scene/src/roe_material.cpp",
         "../../engine/scene/src/roe_scene_c_api.cpp",
         "../../engine/scene/src/roe_scene_bridge_internal.h",
+        "../../engine/scene/include/roe_scene_document.h",
+        "../../engine/scene/src/roe_scene_document.cpp",
+        "../../engine/physics/include/roe_physics.h",
+        "../../engine/physics/src/roe_physics.cpp",
+        "../../engine/physics/include/roe_play.h",
+        "../../engine/physics/src/roe_play.cpp",
+        "../../engine/physics/include/roe_play_c_api.h",
+        "../../engine/physics/src/roe_play_c_api.cpp",
         "../../engine/assets/include/roe_assets_c_api.h",
         "../../engine/assets/include/roe_asset_importer.h",
         "../../engine/assets/include/roe_model_scene.h",

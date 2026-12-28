@@ -70,6 +70,52 @@ int main(){
  require(!missing_ref.success && !missing_ref.error.empty(), "missing asset file rejected with an error");
  auto traversal = roe::InstantiateModelFromSource(source_scene, project.string(), "../triangle.gltf");
  require(!traversal.success, "traversal reference never instantiates");
+#ifndef _WIN32
+ // A symlink inside Assets/ pointing outside the project must not
+ // smuggle a model in, even though the reference text looks portable.
+ const auto outside_model = std::filesystem::temp_directory_path()/"roe-outside-model.gltf";
+ { std::ofstream f(outside_model); f<<kTriangleGltf; }
+ std::error_code link_ec;
+ std::filesystem::create_symlink(outside_model, project/"Assets"/"evil.gltf", link_ec);
+ if (!link_ec) {
+  std::string evil_resolved;
+  require(!roe::ResolveModelSourcePath(project.string(), "Assets/evil.gltf", evil_resolved),
+          "symlink model escaping Assets/ rejected");
+  const std::size_t before = source_scene.EntityCount();
+  auto evil = roe::InstantiateModelFromSource(source_scene, project.string(), "Assets/evil.gltf");
+  require(!evil.success && source_scene.EntityCount() == before,
+          "symlink model never instantiates and leaves no entities");
+ }
+ std::filesystem::remove(outside_model, link_ec);
+ // glTF external references escaping the model folder are refused
+ // before Assimp can follow them.
+ const auto escape_gltf = project/"Assets"/"escape.gltf";
+ { std::ofstream f(escape_gltf); f<<R"({"asset":{"version":"2.0"},"buffers":[{"uri":"../secret.bin","byteLength":4}]})"; }
+ roe::ModelAsset escape_asset;
+ auto escape_import = roe::ImportModel(escape_gltf.string(), escape_asset);
+ require(!escape_import.success &&
+         escape_import.error.find("outside") != std::string::npos,
+         "glTF external reference escaping the folder rejected");
+#endif
+ // A node with a singular transform fails instantiation and leaves no
+ // ghost entities (root/nodes are not parented yet at that point).
+ {
+  roe::ModelAsset broken;
+  broken.materials.emplace_back();
+  roe::ModelNode node;
+  node.name = "Broken";
+  node.local_transform = roe::Mat4::Identity();
+  node.local_transform.values[0] = 0.0f;
+  node.local_transform.values[5] = 0.0f;
+  node.local_transform.values[10] = 0.0f;
+  broken.nodes.push_back(node);
+  roe::Scene broken_scene;
+  auto broken_instance = roe::InstantiateModel(
+      broken_scene, std::make_shared<roe::ModelAsset>(broken), "Broken");
+  require(!broken_instance.success, "singular node transform rejected");
+  require(broken_scene.EntityCount() == 0,
+          "failed model instantiation leaves no ghost entities");
+ }
  // Slice 6 (spec v0.4): the assets C ABI the Tauri editor links.
  // Instantiating through it must register root/node/mesh in the bridge
  // scene so RoeScene_* hierarchy and transform queries resolve them.

@@ -5,6 +5,7 @@ using System.Threading;
 namespace RealOmniEngine
 {
     // C++ コアエンジン（libroe_core.so）への直接バインディング
+    // キー番号（roe_set_key_state 用、バインディングは未追加）: W=0, S=1, A=2, D=3, Space=4, Shift=5, Ctrl=6, E=7, Q=8, Escape=9 (engine/core/include/roe_api.h の RoeKey)
     internal static class Native
     {
         private const string Lib = "roe_core";

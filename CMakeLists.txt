@@ -13,12 +13,18 @@ add_library(roe_core SHARED engine/core/src/roe_core.cpp engine/core/src/roe_c_a
 add_library(ROE::Core ALIAS roe_core)
 target_include_directories(roe_core PUBLIC engine/core/include)
 target_compile_features(roe_core PUBLIC cxx_std_20)
-target_compile_definitions(roe_core PRIVATE ROE_ENGINE_VERSION=\"${PROJECT_VERSION}-dev\")
+target_compile_definitions(roe_core PRIVATE ROE_ENGINE_VERSION=\"${PROJECT_VERSION}-dev\" ROE_CORE_BUILDING)
 
 add_library(roe_scene STATIC engine/scene/src/roe_scene.cpp engine/scene/src/roe_scene_c_api.cpp engine/scene/src/roe_scene_document.cpp engine/scene/src/roe_material.cpp)
 add_library(ROE::Scene ALIAS roe_scene)
 target_include_directories(roe_scene PUBLIC engine/scene/include)
 target_compile_features(roe_scene PUBLIC cxx_std_20)
+
+add_library(roe_physics STATIC engine/physics/src/roe_physics.cpp engine/physics/src/roe_play.cpp engine/physics/src/roe_play_c_api.cpp)
+add_library(ROE::Physics ALIAS roe_physics)
+target_include_directories(roe_physics PUBLIC engine/physics/include)
+target_link_libraries(roe_physics PUBLIC ROE::Scene)
+target_compile_features(roe_physics PUBLIC cxx_std_20)
 
 add_library(roe_renderer STATIC engine/renderer/src/roe_renderer.cpp engine/renderer/src/roe_camera.cpp engine/renderer/src/roe_image.cpp)
 add_library(ROE::Renderer ALIAS roe_renderer)
@@ -50,23 +56,34 @@ if(ROE_ENABLE_VULKAN)
  find_program(ROE_GLSLC_EXECUTABLE NAMES glslc)
 endif()
 if(Vulkan_FOUND AND ROE_GLSLC_EXECUTABLE)
+ # Shaders are embedded into the library as SPIR-V word arrays generated
+ # in the build directory, so a distributed binary renders without the
+ # build folder (previously an absolute build-machine path was baked in).
  set(ROE_SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
  file(MAKE_DIRECTORY "${ROE_SHADER_OUTPUT_DIR}")
  foreach(shader triangle.vert triangle.frag)
+  string(REPLACE "." "_" shader_name "${shader}")
   add_custom_command(
    OUTPUT "${ROE_SHADER_OUTPUT_DIR}/${shader}.spv"
    COMMAND "${ROE_GLSLC_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/vulkan/shaders/${shader}" -o "${ROE_SHADER_OUTPUT_DIR}/${shader}.spv"
    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/vulkan/shaders/${shader}"
    VERBATIM)
-  list(APPEND ROE_SHADER_BINARIES "${ROE_SHADER_OUTPUT_DIR}/${shader}.spv")
+  add_custom_command(
+   OUTPUT "${ROE_SHADER_OUTPUT_DIR}/roe_${shader_name}_spv.h"
+   COMMAND "${CMAKE_COMMAND}" -DINPUT=${ROE_SHADER_OUTPUT_DIR}/${shader}.spv
+           -DOUTPUT=${ROE_SHADER_OUTPUT_DIR}/roe_${shader_name}_spv.h
+           -DNAME=kRoe${shader_name}Spv
+           -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSpirv.cmake"
+   DEPENDS "${ROE_SHADER_OUTPUT_DIR}/${shader}.spv"
+           "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSpirv.cmake"
+   VERBATIM)
+  list(APPEND ROE_SHADER_HEADERS "${ROE_SHADER_OUTPUT_DIR}/roe_${shader_name}_spv.h")
  endforeach()
- add_custom_target(roe_shaders DEPENDS ${ROE_SHADER_BINARIES})
- add_library(roe_vulkan STATIC engine/renderer/vulkan/src/roe_vulkan_backend.cpp)
+ add_library(roe_vulkan STATIC engine/renderer/vulkan/src/roe_vulkan_backend.cpp ${ROE_SHADER_HEADERS})
  add_library(ROE::Vulkan ALIAS roe_vulkan)
- add_dependencies(roe_vulkan roe_shaders)
  target_include_directories(roe_vulkan PUBLIC engine/renderer/vulkan/include)
+ target_include_directories(roe_vulkan PRIVATE "${ROE_SHADER_OUTPUT_DIR}")
  target_link_libraries(roe_vulkan PUBLIC Vulkan::Vulkan)
- target_compile_definitions(roe_vulkan PRIVATE ROE_SHADER_DIR="${ROE_SHADER_OUTPUT_DIR}")
  target_compile_features(roe_vulkan PUBLIC cxx_std_20)
  message(STATUS "ROE Vulkan renderer enabled: ${Vulkan_VERSION}; shader compiler: ${ROE_GLSLC_EXECUTABLE}")
 else()
@@ -115,7 +132,7 @@ if(TARGET roe_vulkan AND ROE_ENABLE_NATIVE_VIEWPORT)
  endif()
  if(TARGET glfw)
   add_executable(roe_native_viewport apps/roe_native_viewport/main.cpp)
-  target_link_libraries(roe_native_viewport PRIVATE ROE::Vulkan ROE::Renderer glfw)
+  target_link_libraries(roe_native_viewport PRIVATE ROE::Vulkan ROE::Renderer ROE::Physics ROE::Core glfw)
   if(TARGET roe_vulkan_assets)
    # Imported models in an editor scene render their real meshes.
    target_link_libraries(roe_native_viewport PRIVATE ROE::VulkanAssets)
@@ -144,7 +161,7 @@ add_executable(roe apps/roe_cli/main.cpp)
 target_link_libraries(roe PRIVATE ROE::Cli)
 target_compile_features(roe PRIVATE cxx_std_20)
 
-set(ROE_WARNING_TARGETS roe_core roe_scene roe_renderer roe_cli_core roe)
+set(ROE_WARNING_TARGETS roe_core roe_scene roe_physics roe_renderer roe_cli_core roe)
 if(TARGET roe_assets)
  list(APPEND ROE_WARNING_TARGETS roe_assets)
 endif()
@@ -190,6 +207,11 @@ if(BUILD_TESTING)
  target_link_libraries(roe_scene_document_tests PRIVATE ROE::Scene)
  target_compile_features(roe_scene_document_tests PRIVATE cxx_std_20)
  add_test(NAME roe_scene_document_tests COMMAND roe_scene_document_tests)
+
+ add_executable(roe_physics_tests engine/tests/physics_tests.cpp)
+ target_link_libraries(roe_physics_tests PRIVATE ROE::Physics)
+ target_compile_features(roe_physics_tests PRIVATE cxx_std_20)
+ add_test(NAME roe_physics_tests COMMAND roe_physics_tests)
 
  add_executable(roe_cli_tests engine/tests/cli_tests.cpp)
  target_link_libraries(roe_cli_tests PRIVATE ROE::Cli)

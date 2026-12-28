@@ -92,6 +92,8 @@ This roadmap defines observable completion gates. A feature is not considered co
 
 ## v0.7 — Physics and Animation
 
+**Implementation status, physics core slice 1 (2026-12-28, spec v0.6):** in-house rigid-body core in `engine/physics/` (`roe::PhysicsWorld`, no external dependency): static/dynamic bodies, gravity, box and sphere colliders (axis-aligned; rotation does not turn colliders yet), push-out split by inverse mass, restitution with a rest threshold, Coulomb-clamped friction, substepping against tunneling, and input range validation (tiny mass / huge velocity / non-finite values rejected). Scene documents carry an optional per-object `"physics"` object (version stays 3; older files load unchanged and older readers preserve it as an unknown field); `BuildPhysicsWorldFromDocument` / `SyncPhysicsWorldToDocument` convert between document and world. Covered by `roe_physics_tests` in CTest (fall and rest, bounce, no tunneling at 60 m/s into a thin floor, friction stop, momentum push, invalid-input rejection, document round-trip, old-document load). Slice 2 (2026-12-28): editor Play/Stop runs the native `roe::PlaySession` through Tauri (browser preview uses a JS mirror with the same document/input rules), WASD + Space drive the selected dynamic body (else the first dynamic body) via RoeKey states, stopping restores the authored document, the Inspector edits physics fields, and the native viewport plays physics with the same keys. NOT yet: rotated colliders, broadphase (pair checks are O(n^2)), angular motion, real-screen verification.
+
 - Rigid bodies, colliders, collision queries and physics simulation.
 - Skeletal animation, animation clips and controller.
 

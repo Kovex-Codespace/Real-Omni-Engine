@@ -82,6 +82,24 @@ unsafe extern "C" {
         error: *mut c_char,
         error_capacity: u32,
     ) -> u32;
+    // Play session bridge (v0.6 slice 2): native physics Play/Stop.
+    fn RoePlay_Create() -> *mut std::ffi::c_void;
+    fn RoePlay_Destroy(session: *mut std::ffi::c_void);
+    fn RoePlay_Start(
+        session: *mut std::ffi::c_void,
+        scene_json: *const c_char,
+        target_id: u64,
+        error: *mut c_char,
+        error_capacity: u32,
+    ) -> i32;
+    fn RoePlay_Step(session: *mut std::ffi::c_void, dt: f32, input_mask: u32) -> i32;
+    fn RoePlay_Stop(session: *mut std::ffi::c_void);
+    fn RoePlay_GetPositions(
+        session: *mut std::ffi::c_void,
+        ids_out: *mut u64,
+        xyz_out: *mut f32,
+        capacity: u32,
+    ) -> u32;
 }
 
 #[derive(Serialize)]
@@ -136,6 +154,122 @@ fn manifest_path(path: &Path) -> PathBuf {
     path.join("project.roe.json")
 }
 
+/// Canonical containment: `path` (which may not exist yet) must resolve
+/// inside `base`, following symlinks in the existing prefix. This is the
+/// same rule the C++ texture/model resolvers apply, so a symlinked
+/// Assets/ or scene file cannot point the editor outside the project.
+fn resolves_within(base: &Path, path: &Path) -> bool {
+    let Ok(canonical_base) = base.canonicalize() else {
+        return false;
+    };
+    // Resolve the longest existing prefix, then re-attach the rest.
+    let mut existing = path.to_path_buf();
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if existing.exists() {
+            break;
+        }
+        match (existing.file_name(), existing.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name.to_os_string());
+                existing = parent.to_path_buf();
+            }
+            _ => return false,
+        }
+    }
+    let Ok(mut resolved) = existing.canonicalize() else {
+        return false;
+    };
+    for part in rest.iter().rev() {
+        if part == ".." {
+            return false;
+        }
+        resolved.push(part);
+    }
+    resolved.starts_with(&canonical_base) && resolved != canonical_base
+}
+
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+/// Write via a temporary file in the same folder, then replace the
+/// target, so a crash or failure mid-write never destroys the previous
+/// file. The temporary file is flushed and synced before the replace.
+fn write_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    // Never write through a symlink: the target could be a file outside
+    // the project (for example a linked scene file).
+    if is_symlink(path) {
+        return Err(format!(
+            "Refusing to write through a symbolic link: {}",
+            path.display()
+        ));
+    }
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let next = || COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let temp = parent.join(format!(
+        ".{file_name}.tmp-{}-{}",
+        std::process::id(),
+        next()
+    ));
+    let write_temp = (|| -> Result<(), String> {
+        let mut file = fs::File::create(&temp)
+            .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
+        file.write_all(bytes)
+            .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
+        file.sync_all()
+            .map_err(|error| format!("Could not finish writing {}: {error}", path.display()))?;
+        Ok(())
+    })();
+    if let Err(error) = write_temp {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    #[cfg(windows)]
+    {
+        // rename does not replace an existing file on Windows, so swap
+        // through a backup name and restore it if the replace fails.
+        let backup = parent.join(format!(
+            ".{file_name}.bak-{}-{}",
+            std::process::id(),
+            next()
+        ));
+        let had_target = path.exists();
+        if had_target {
+            if let Err(error) = fs::rename(path, &backup) {
+                let _ = fs::remove_file(&temp);
+                return Err(format!("Could not replace {}: {error}", path.display()));
+            }
+        }
+        if let Err(error) = fs::rename(&temp, path) {
+            if had_target {
+                let _ = fs::rename(&backup, path);
+            }
+            let _ = fs::remove_file(&temp);
+            return Err(format!("Could not replace {}: {error}", path.display()));
+        }
+        if had_target {
+            let _ = fs::remove_file(&backup);
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(&temp, path).map_err(|error| {
+            let _ = fs::remove_file(&temp);
+            format!("Could not replace {}: {error}", path.display())
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Persistent native scene session
 //
@@ -156,6 +290,11 @@ fn manifest_path(path: &Path) -> PathBuf {
 #[derive(Default)]
 struct NativeSession {
     handle: Option<usize>,
+    /// Set when loading the saved scene failed. While set, `save_scene`
+    /// refuses to write, so a broken scene file is never overwritten by
+    /// the empty/partial editor state. Cleared by a successful load or
+    /// by opening a fresh native session.
+    load_failed: Option<String>,
     /// Editor stable `id` (persisted in scene documents) -> native bridge id.
     entities: HashMap<u64, u64>,
 }
@@ -193,6 +332,7 @@ fn reset_session(session: &mut NativeSession, name: &str) -> Result<*mut std::ff
         unsafe { RoeScene_Destroy(address as *mut std::ffi::c_void) };
     }
     session.entities.clear();
+    session.load_failed = None;
     let c_name = CString::new(name).map_err(|_| "Scene name contains a NUL byte")?;
     let handle = unsafe { RoeScene_Create(c_name.as_ptr()) };
     if handle.is_null() {
@@ -219,6 +359,7 @@ fn close_native_session(state: &NativeSceneState) {
         unsafe { RoeScene_Destroy(address as *mut std::ffi::c_void) };
     }
     session.entities.clear();
+    session.load_failed = None;
 }
 
 /// Collect every native descendant of `root` (excluding `root` itself).
@@ -390,9 +531,7 @@ fn readback_transform(handle: *mut std::ffi::c_void, native: u64) -> Result<[f32
 /// base color RGBA (alpha defaults to 1) and the optional portable texture
 /// reference. Mirrors the C++ scene-document rules so a malformed material
 /// fails the save instead of being silently dropped.
-fn parse_material(
-    item: &serde_json::Value,
-) -> Result<Option<([f32; 4], Option<String>)>, String> {
+fn parse_material(item: &serde_json::Value) -> Result<Option<([f32; 4], Option<String>)>, String> {
     let name = item
         .get("name")
         .and_then(|v| v.as_str())
@@ -404,7 +543,9 @@ fn parse_material(
         return Ok(None);
     }
     let Some(object) = value.as_object() else {
-        return Err(format!("Entity {name:?} material must be an object or null"));
+        return Err(format!(
+            "Entity {name:?} material must be an object or null"
+        ));
     };
     let mut rgba = [1.0f32, 1.0, 1.0, 1.0];
     if let Some(color) = object.get("baseColor") {
@@ -486,11 +627,20 @@ fn sync_material(
                 .unwrap_or(std::ptr::null());
             if unsafe {
                 RoeScene_SetMaterial(
-                    handle, native, rgba[0], rgba[1], rgba[2], rgba[3], texture_ptr,
+                    handle,
+                    native,
+                    rgba[0],
+                    rgba[1],
+                    rgba[2],
+                    rgba[3],
+                    texture_ptr,
                 )
             } == 0
             {
-                return Err("Native material synchronization failed (invalid color or texture reference)".into());
+                return Err(
+                    "Native material synchronization failed (invalid color or texture reference)"
+                        .into(),
+                );
             }
             let mut back = [0.0f32; 4];
             let mut texture_buf = vec![0u8; 4096];
@@ -509,11 +659,10 @@ fn sync_material(
             if has == 0 {
                 return Err("Native material round-trip validation failed".into());
             }
-            let back_texture = unsafe {
-                std::ffi::CStr::from_ptr(texture_buf.as_ptr() as *const c_char)
-            }
-            .to_string_lossy()
-            .into_owned();
+            let back_texture =
+                unsafe { std::ffi::CStr::from_ptr(texture_buf.as_ptr() as *const c_char) }
+                    .to_string_lossy()
+                    .into_owned();
             let close = |a: f32, b: f32| (a - b).abs() <= 1.0e-6;
             if !(0..4).all(|i| close(rgba[i], back[i]))
                 || back_texture != texture.clone().unwrap_or_default()
@@ -523,6 +672,153 @@ fn sync_material(
             Ok(())
         }
     }
+}
+
+/// Document version 3 stores parent-local transforms, matching the native
+/// scene and the editor hierarchy. Version 1/2 stored world-space
+/// transforms; convert those to local on the way into the native scene
+/// (local = inverse(parent world) * child world) so world placement is
+/// preserved. Mirrors the C++ scene-document migration.
+fn compose_world(position: [f64; 3], rotation: [f64; 3], scale: [f64; 3]) -> [f64; 16] {
+    let (sx, cx) = rotation[0].sin_cos();
+    let (sy, cy) = rotation[1].sin_cos();
+    let (sz, cz) = rotation[2].sin_cos();
+    let mut m = [0.0; 16];
+    m[0] = cz * cy * scale[0];
+    m[1] = sz * cy * scale[0];
+    m[2] = -sy * scale[0];
+    m[4] = (cz * sy * sx - sz * cx) * scale[1];
+    m[5] = (sz * sy * sx + cz * cx) * scale[1];
+    m[6] = cy * sx * scale[1];
+    m[8] = (cz * sy * cx + sz * sx) * scale[2];
+    m[9] = (sz * sy * cx - cz * sx) * scale[2];
+    m[10] = cy * cx * scale[2];
+    m[12] = position[0];
+    m[13] = position[1];
+    m[14] = position[2];
+    m[15] = 1.0;
+    m
+}
+
+fn multiply_mat4(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
+    let mut r = [0.0; 16];
+    for c in 0..4 {
+        for row in 0..4 {
+            for k in 0..4 {
+                r[c * 4 + row] += a[k * 4 + row] * b[c * 4 + k];
+            }
+        }
+    }
+    r
+}
+
+fn invert_affine(m: &[f64; 16]) -> Option<[f64; 16]> {
+    let (a, b, c) = (m[0], m[4], m[8]);
+    let (d, e, f) = (m[1], m[5], m[9]);
+    let (g, h, i) = (m[2], m[6], m[10]);
+    let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let mut out = [0.0; 16];
+    out[0] = (e * i - f * h) * inv;
+    out[4] = (c * h - b * i) * inv;
+    out[8] = (b * f - c * e) * inv;
+    out[1] = (f * g - d * i) * inv;
+    out[5] = (a * i - c * g) * inv;
+    out[9] = (c * d - a * f) * inv;
+    out[2] = (d * h - e * g) * inv;
+    out[6] = (b * g - a * h) * inv;
+    out[10] = (a * e - b * d) * inv;
+    out[12] = -(out[0] * m[12] + out[4] * m[13] + out[8] * m[14]);
+    out[13] = -(out[1] * m[12] + out[5] * m[13] + out[9] * m[14]);
+    out[14] = -(out[2] * m[12] + out[6] * m[13] + out[10] * m[14]);
+    out[15] = 1.0;
+    Some(out)
+}
+
+fn decompose_local(m: &[f64; 16]) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    let position = [m[12], m[13], m[14]];
+    let mut scale = [0.0; 3];
+    let mut r = [[0.0; 3]; 3]; // r[row][col]
+    for col in 0..3 {
+        scale[col] = (m[col * 4].powi(2) + m[col * 4 + 1].powi(2) + m[col * 4 + 2].powi(2)).sqrt();
+        let inv = if scale[col] > 0.0 {
+            1.0 / scale[col]
+        } else {
+            0.0
+        };
+        for row in 0..3 {
+            r[row][col] = m[col * 4 + row] * inv;
+        }
+    }
+    let det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
+        - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+        + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
+    if det < 0.0 {
+        scale[0] = -scale[0];
+        for row in 0..3 {
+            r[row][0] = -r[row][0];
+        }
+    }
+    let y = (-r[2][0]).clamp(-1.0, 1.0).asin();
+    let (x, z) = if y.cos().abs() > 1e-6 {
+        (r[2][1].atan2(r[2][2]), r[1][0].atan2(r[0][0]))
+    } else {
+        (r[1][1].atan2(r[1][2]), 0.0)
+    };
+    (position, [x, y, z], scale)
+}
+
+fn localize_legacy_objects(objects: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let read = |item: &serde_json::Value, key: &str, defaults: [f64; 3]| -> [f64; 3] {
+        let mut out = defaults;
+        if let Some(array) = item.get(key).and_then(|v| v.as_array()) {
+            for i in 0..3.min(array.len()) {
+                if let Some(n) = array[i].as_f64() {
+                    out[i] = n;
+                }
+            }
+        }
+        out
+    };
+    let world: Vec<[f64; 16]> = objects
+        .iter()
+        .map(|item| {
+            compose_world(
+                read(item, "position", [0.0, 0.0, 0.0]),
+                read(item, "rotation", [0.0, 0.0, 0.0]),
+                read(item, "scale", [1.0, 1.0, 1.0]),
+            )
+        })
+        .collect();
+    let mut by_id = std::collections::HashMap::new();
+    for (index, item) in objects.iter().enumerate() {
+        if let Some(id) = item.get("id").and_then(|v| v.as_u64()) {
+            by_id.insert(id, index);
+        }
+    }
+    let mut out = objects.to_vec();
+    for (index, item) in objects.iter().enumerate() {
+        let Some(parent_id) = item.get("parent").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        let Some(&parent_index) = by_id.get(&parent_id) else {
+            continue;
+        };
+        if parent_index == index {
+            continue;
+        }
+        let Some(inverse) = invert_affine(&world[parent_index]) else {
+            continue;
+        };
+        let (position, rotation, scale) = decompose_local(&multiply_mat4(&inverse, &world[index]));
+        out[index]["position"] = serde_json::json!(position);
+        out[index]["rotation"] = serde_json::json!(rotation);
+        out[index]["scale"] = serde_json::json!(scale);
+    }
+    out
 }
 
 /// Synchronize a parsed scene document into the persistent native scene.
@@ -536,9 +832,18 @@ fn sync_material(
 /// the session from scratch (the pre-slice-2 behaviour).
 fn sync_document_into_session(
     state: &NativeSceneState,
+    version: u64,
     objects: &[serde_json::Value],
     project_path: Option<&str>,
 ) -> Result<u32, String> {
+    // Version 1/2 transforms are world-space; the native scene is local.
+    let localized;
+    let objects = if version < 3 {
+        localized = localize_legacy_objects(objects);
+        &localized
+    } else {
+        objects
+    };
     let mut session = state
         .inner
         .lock()
@@ -566,8 +871,11 @@ fn sync_document_into_session(
         // under the editor object when the Assimp bridge is linked;
         // otherwise (or when the file is missing) the plain entity
         // below is the fallback, exactly as before slice 6.
-        let imported = match (editor_id, project_path, item.get("source").and_then(|v| v.as_str()))
-        {
+        let imported = match (
+            editor_id,
+            project_path,
+            item.get("source").and_then(|v| v.as_str()),
+        ) {
             (Some(id), Some(project), Some(source)) if !source.is_empty() => {
                 ensure_imported_entity(&mut session, handle, id, name, project, source)
             }
@@ -717,19 +1025,31 @@ fn create_project(
                 serde_json::Value::String("Scenes/MainScene.roe.scene.json".into())
             }
         });
-        fs::write(manifest_path(&root), serde_json::to_vec_pretty(&manifest)?)?;
+        write_file_atomically(
+            &manifest_path(&root),
+            &serde_json::to_vec_pretty(&manifest)?,
+        )
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
 
         if template != "empty" {
+            // Same document the editor loads and the CLI writes
+            // ("roe-scene-preview" + objects); the old formatVersion /
+            // entities shape could not be read back by the editor.
             let scene = serde_json::json!({
-                "formatVersion": 1,
-                "name": "MainScene",
-                "dimension": template,
-                "entities": []
+                "format": "roe-scene-preview",
+                "version": 3,
+                "viewport": {
+                    "cameraPosition": [8, 6, 10],
+                    "orbitTarget": [0, 0.7, 0],
+                    "gridVisible": true
+                },
+                "objects": []
             });
-            fs::write(
-                root.join("Scenes/MainScene.roe.scene.json"),
-                serde_json::to_vec_pretty(&scene)?,
-            )?;
+            write_file_atomically(
+                &root.join("Scenes/MainScene.roe.scene.json"),
+                &serde_json::to_vec_pretty(&scene)?,
+            )
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
         }
         Ok::<(), Box<dyn std::error::Error>>(())
     })();
@@ -803,7 +1123,14 @@ fn scene_file(project_path: &str) -> Result<PathBuf, String> {
     if !scenes.is_dir() {
         return Err("Project Scenes folder is missing".into());
     }
-    Ok(scenes.join("MainScene.roe.scene.json"))
+    if !resolves_within(&root, &scenes) {
+        return Err("Project Scenes folder resolves outside the project".into());
+    }
+    let file = scenes.join("MainScene.roe.scene.json");
+    if is_symlink(&file) || (file.exists() && !resolves_within(&scenes, &file)) {
+        return Err("Scene file resolves outside the project".into());
+    }
+    Ok(file)
 }
 
 #[tauri::command]
@@ -813,6 +1140,18 @@ fn save_scene(
     scene_json: String,
 ) -> Result<u32, String> {
     let path = scene_file(&project_path)?;
+    {
+        let session = state
+            .inner
+            .lock()
+            .map_err(|_| "Native scene session is unavailable".to_string())?;
+        if let Some(reason) = &session.load_failed {
+            return Err(format!(
+                "Save blocked: the saved scene could not be loaded ({reason}). \
+                 Fix or remove Scenes/MainScene.roe.scene.json, then reopen the project."
+            ));
+        }
+    }
     let parsed: serde_json::Value = serde_json::from_str(&scene_json)
         .map_err(|error| format!("Invalid scene JSON: {error}"))?;
     let version = parsed.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -821,17 +1160,17 @@ fn save_scene(
         .and_then(|v| v.as_array())
         .ok_or("Scene document has no objects array")?;
     if parsed.get("format").and_then(|v| v.as_str()) != Some("roe-scene-preview")
-        || !(version == 1 || version == 2)
+        || !(1..=3).contains(&version)
     {
         return Err("Unsupported scene document".into());
     }
 
     // Sync into the persistent native scene (create/update/prune, with
     // transform and parent round-trip validation) instead of a throwaway scene.
-    let count = sync_document_into_session(&state, objects, Some(&project_path))?;
+    let count = sync_document_into_session(&state, version, objects, Some(&project_path))?;
     let bytes =
         serde_json::to_vec_pretty(&parsed).map_err(|e| format!("Could not encode scene: {e}"))?;
-    fs::write(&path, bytes).map_err(|e| format!("Could not save scene: {e}"))?;
+    write_file_atomically(&path, &bytes).map_err(|e| format!("Could not save scene: {e}"))?;
     Ok(count)
 }
 
@@ -840,7 +1179,34 @@ fn load_scene(
     state: tauri::State<NativeSceneState>,
     project_path: String,
 ) -> Result<String, String> {
-    let path = scene_file(&project_path)?;
+    match load_scene_inner(&state, &project_path) {
+        Ok(raw) => {
+            if let Ok(mut session) = state.inner.lock() {
+                session.load_failed = None;
+            }
+            Ok(raw)
+        }
+        Err(error) => {
+            // A missing scene file (empty template) is a fresh start,
+            // not a failure: saving must stay allowed so it can create
+            // the file. Anything else blocks saving until reopened.
+            if !error.starts_with("NO_SCENE_FILE:") {
+                if let Ok(mut session) = state.inner.lock() {
+                    session.load_failed = Some(error.clone());
+                }
+            }
+            Err(error)
+        }
+    }
+}
+
+fn load_scene_inner(state: &NativeSceneState, project_path: &str) -> Result<String, String> {
+    let path = scene_file(project_path)?;
+    if !path.is_file() {
+        return Err(
+            "NO_SCENE_FILE: no saved scene yet (empty template); saving will create it".into(),
+        );
+    }
     let raw = fs::read_to_string(path).map_err(|error| format!("Could not load scene: {error}"))?;
     let parsed: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|error| format!("Saved scene JSON is invalid: {error}"))?;
@@ -850,14 +1216,14 @@ fn load_scene(
         .and_then(|v| v.as_array())
         .ok_or("Saved scene has no objects array")?;
     if parsed.get("format").and_then(|v| v.as_str()) != Some("roe-scene-preview")
-        || !(version == 1 || version == 2)
+        || !(1..=3).contains(&version)
     {
         return Err("Unsupported saved scene document".into());
     }
 
     // Rebuild the persistent native scene from the saved document; the
     // editor keeps using the same session afterwards.
-    let count = sync_document_into_session(&state, objects, Some(&project_path))?;
+    let count = sync_document_into_session(state, version, objects, Some(project_path))?;
     // Imported models add native node/mesh entities under their editor
     // object, so the native count may exceed the document object count.
     if (count as usize) < objects.len() {
@@ -1005,8 +1371,7 @@ fn native_import_model(
 ) -> Result<NativeImportInfo, String> {
     if !native_assets_available() {
         return Err(
-            "Native model import is unavailable: this editor build was made without Assimp"
-                .into(),
+            "Native model import is unavailable: this editor build was made without Assimp".into(),
         );
     }
     let mut session = state
@@ -1264,7 +1629,10 @@ fn safe_asset_name(file_name: &str) -> Result<String, String> {
         return Err("Asset file name must be a simple file name".into());
     }
     let Some((stem, ext)) = clean.rsplit_once('.') else {
-        return Err("Asset file needs a model (GLB, glTF, FBX) or texture (PNG, BMP, PPM, JPG) extension".into());
+        return Err(
+            "Asset file needs a model (GLB, glTF, FBX) or texture (PNG, BMP, PPM, JPG) extension"
+                .into(),
+        );
     };
     if stem.is_empty() || stem == ".." {
         return Err("Asset file name is not valid".into());
@@ -1302,7 +1670,15 @@ fn resolve_asset_path(project_path: &str, relative: &str) -> Result<PathBuf, Str
         normalized.clone()
     };
     let name = safe_asset_name(&name)?;
-    Ok(root.join("Assets").join(name))
+    let assets_dir = root.join("Assets");
+    if !resolves_within(&root, &assets_dir) {
+        return Err("Project Assets folder resolves outside the project".into());
+    }
+    let candidate = assets_dir.join(&name);
+    if is_symlink(&candidate) || (candidate.exists() && !resolves_within(&assets_dir, &candidate)) {
+        return Err("Asset reference resolves outside the project Assets folder".into());
+    }
+    Ok(candidate)
 }
 
 /// Copy an imported model into the project Assets/ folder and return its
@@ -1326,8 +1702,25 @@ fn save_asset_file(
     let assets_dir = root.join("Assets");
     fs::create_dir_all(&assets_dir)
         .map_err(|error| format!("Could not create project Assets folder: {error}"))?;
+    if !resolves_within(&root, &assets_dir) {
+        return Err("Project Assets folder resolves outside the project".into());
+    }
     let (stem, ext) = name.rsplit_once('.').unwrap();
     let mut candidate = assets_dir.join(&name);
+    if is_symlink(&candidate) {
+        // A linked name is never written through; fall through to the
+        // numbered-name search below by pretending it clashed.
+        candidate = assets_dir.join(format!("{stem}-2.{ext}"));
+        if is_symlink(&candidate) || candidate.exists() {
+            return Err("Asset file name is taken by a symbolic link".into());
+        }
+        write_file_atomically(&candidate, &bytes)
+            .map_err(|error| format!("Could not save asset file: {error}"))?;
+        return Ok(format!(
+            "Assets/{}",
+            candidate.file_name().unwrap().to_string_lossy()
+        ));
+    }
     if candidate.exists() {
         if fs::read(&candidate)
             .map_err(|error| format!("Could not read existing asset file: {error}"))?
@@ -1338,6 +1731,9 @@ fn save_asset_file(
         let mut found = false;
         for index in 2..=100u32 {
             let numbered = assets_dir.join(format!("{stem}-{index}.{ext}"));
+            if is_symlink(&numbered) {
+                continue;
+            }
             if !numbered.exists() {
                 candidate = numbered;
                 found = true;
@@ -1357,7 +1753,8 @@ fn save_asset_file(
             return Err("Too many conflicting asset files with this name".into());
         }
     }
-    fs::write(&candidate, &bytes).map_err(|error| format!("Could not save asset file: {error}"))?;
+    write_file_atomically(&candidate, &bytes)
+        .map_err(|error| format!("Could not save asset file: {error}"))?;
     Ok(format!(
         "Assets/{}",
         candidate.file_name().unwrap().to_string_lossy()
@@ -1385,6 +1782,9 @@ fn list_project_assets(project_path: String) -> Result<Vec<AssetInfo>, String> {
         return Err("This folder does not contain project.roe.json".into());
     }
     let assets_dir = root.join("Assets");
+    if assets_dir.exists() && !resolves_within(&root, &assets_dir) {
+        return Err("Project Assets folder resolves outside the project".into());
+    }
     let mut assets = Vec::new();
     let entries = match fs::read_dir(&assets_dir) {
         Ok(entries) => entries,
@@ -1402,10 +1802,7 @@ fn list_project_assets(project_path: String) -> Result<Vec<AssetInfo>, String> {
         if safe_asset_name(&name).is_err() {
             continue;
         }
-        let size = entry
-            .metadata()
-            .map(|metadata| metadata.len())
-            .unwrap_or(0);
+        let size = entry.metadata().map(|metadata| metadata.len()).unwrap_or(0);
         let format = name
             .rsplit_once('.')
             .map(|(_, ext)| ext.to_uppercase())
@@ -1429,7 +1826,10 @@ fn native_set_material(
     editor_id: u64,
     material: Option<serde_json::Value>,
 ) -> Result<(), String> {
-    let session = state.inner.lock().map_err(|_| "Native scene state is poisoned")?;
+    let session = state
+        .inner
+        .lock()
+        .map_err(|_| "Native scene state is poisoned")?;
     let handle = session_handle(&session)?;
     let native = native_id_for(&session, editor_id)?;
     let item = serde_json::json!({ "name": "Entity", "material": material });
@@ -1526,7 +1926,7 @@ fn launch_native_viewport(project_path: String, scene_json: String) -> Result<St
         "roe-native-viewport-{}.scene.json",
         std::process::id()
     ));
-    fs::write(&scene_file_path, &scene_json)
+    write_file_atomically(&scene_file_path, scene_json.as_bytes())
         .map_err(|error| format!("Could not write temporary scene file: {error}"))?;
     std::process::Command::new(&executable)
         .arg("--scene")
@@ -1543,9 +1943,117 @@ fn launch_native_viewport(project_path: String, scene_json: String) -> Result<St
     Ok(executable.display().to_string())
 }
 
+// Native play session (v0.6 slice 2). The editor sends its current scene
+// document; the C++ PlaySession copies it, simulates, and returns
+// parent-local positions per object id. Stopping destroys the session;
+// the editor document was never mutated.
+#[derive(Default)]
+struct PlayState {
+    inner: Mutex<Option<usize>>,
+}
+
+#[derive(Serialize)]
+struct PlayPosition {
+    id: u64,
+    position: [f32; 3],
+}
+
+fn play_handle(state: &PlayState) -> Result<*mut std::ffi::c_void, String> {
+    let guard = state
+        .inner
+        .lock()
+        .map_err(|_| "Play session is unavailable".to_string())?;
+    match *guard {
+        Some(address) => Ok(address as *mut std::ffi::c_void),
+        None => Err("Play session is not running".into()),
+    }
+}
+
+#[tauri::command]
+fn physics_play_start(
+    state: tauri::State<PlayState>,
+    scene_json: String,
+    target_id: u64,
+) -> Result<(), String> {
+    let mut guard = state
+        .inner
+        .lock()
+        .map_err(|_| "Play session is unavailable".to_string())?;
+    if guard.is_none() {
+        let handle = unsafe { RoePlay_Create() };
+        if handle.is_null() {
+            return Err("Native play session creation failed".into());
+        }
+        *guard = Some(handle as usize);
+    }
+    let handle = guard.unwrap() as *mut std::ffi::c_void;
+    let c_json =
+        CString::new(scene_json).map_err(|_| "Scene JSON contains a NUL byte".to_string())?;
+    let mut error = vec![0u8; 512];
+    let ok = unsafe {
+        RoePlay_Start(
+            handle,
+            c_json.as_ptr(),
+            target_id,
+            error.as_mut_ptr() as *mut c_char,
+            error.len() as u32,
+        )
+    };
+    if ok == 0 {
+        let message = String::from_utf8_lossy(&error)
+            .trim_end_matches('\0')
+            .to_string();
+        return Err(if message.is_empty() {
+            "Native play start failed".into()
+        } else {
+            message
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn physics_play_step(
+    state: tauri::State<PlayState>,
+    dt: f32,
+    input_mask: u32,
+) -> Result<Vec<PlayPosition>, String> {
+    let handle = play_handle(&state)?;
+    if unsafe { RoePlay_Step(handle, dt, input_mask) } == 0 {
+        return Err("Native play step rejected".into());
+    }
+    let total =
+        unsafe { RoePlay_GetPositions(handle, std::ptr::null_mut(), std::ptr::null_mut(), 0) };
+    let mut ids = vec![0u64; total as usize];
+    let mut xyz = vec![0f32; total as usize * 3];
+    let count = unsafe { RoePlay_GetPositions(handle, ids.as_mut_ptr(), xyz.as_mut_ptr(), total) };
+    Ok((0..count as usize)
+        .map(|i| PlayPosition {
+            id: ids[i],
+            position: [xyz[i * 3], xyz[i * 3 + 1], xyz[i * 3 + 2]],
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn physics_play_stop(state: tauri::State<PlayState>) -> Result<(), String> {
+    let mut guard = state
+        .inner
+        .lock()
+        .map_err(|_| "Play session is unavailable".to_string())?;
+    if let Some(address) = guard.take() {
+        unsafe {
+            RoePlay_Stop(address as *mut std::ffi::c_void);
+            RoePlay_Destroy(address as *mut std::ffi::c_void);
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(NativeSceneState::default())
+        .manage(PlayState::default())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             create_project,
@@ -1570,7 +2078,10 @@ fn main() {
             native_get_children,
             native_set_transform,
             native_get_transform,
-            launch_native_viewport
+            launch_native_viewport,
+            physics_play_start,
+            physics_play_step,
+            physics_play_stop
         ])
         .run(tauri::generate_context!())
         .expect("error while running Real Omni Engine");

@@ -13,17 +13,17 @@
 - \`engine/renderer/\`: graphics abstraction and backends
 - \`engine/physics/\`: collision and simulation
 - \`engine/assets/\`: import and resource management
-- \`engine/scripting/\`: Omniscript runtime and bindings
+- \`engine/scripting/\`: Omni Script prototypes (transpiler/runtime samples; not wired into the build yet)
 - \`engine/tests/\`: native tests
 - \`editor/\`: editor application
-- \`platform/\`: OS/window/input/capability backends
+- \`platform/\`: OS bridge prototypes (Apple/Android/Web/C#; not wired into the build yet). Bridges stay outside the C++ core.
 
 Create module directories when real source is added; avoid empty placeholders.
 
 ## Performance targets
-- Fast Test: 4 cores / 8 threads, 8 GB RAM, 4 GB VRAM, Vulkan 1.2 or DX12, 10 GB free storage.
+- Fast Test (minimum target, not yet measured on real minimum-spec hardware): 4 cores, 8 GB RAM, GTX 1060 / RX 580 class GPU, 4 GB VRAM. Vulkan today; DX12 does not exist yet.
 - Fast Test must never enable Omni-GI.
-- Recommended: 6+ cores, 16 GB RAM, 6+ GB VRAM, Vulkan 1.3 or DX12 Ultimate.
+- Recommended (target): 6–8 cores, 16 GB RAM, RTX 3060 / RX 6600 class GPU, 6–8 GB VRAM.
 - Avoid mandatory allocations, caches, or renderer features that exclude the minimum target.
 
 ## Engineering rules
