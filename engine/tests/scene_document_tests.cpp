@@ -1,0 +1,248 @@
+#include "roe_scene_c_api.h"
+#include "roe_scene_document.h"
+
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+
+void require(bool condition, const char* message) {
+    if (!condition) { std::cerr << "FAILED: " << message << '\n'; std::abort(); }
+}
+bool near(float a, float b) { return std::fabs(a - b) < 1e-4f; }
+
+int main() {
+    const std::string text = R"({
+      "format": "roe-scene-preview", "version": 2,
+      "viewport": {"cameraPosition": [8, 6, 10], "orbitTarget": [0, 0.7, 0],
+                   "gridVisible": true},
+      "objects": [
+        {"name": "Cube 1", "type": "Mesh", "primitiveType": "cube",
+         "position": [1, 0.8, -2], "rotation": [0, 1.5707963, 0],
+         "scale": [2, 1, 1], "source": null, "parent": null, "id": 1},
+        {"name": "Child", "type": "Mesh", "primitiveType": "sphere",
+         "position": [0, 2, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1],
+         "source": null, "parent": 1, "id": 2},
+        {"name": "Model", "type": "Imported Model", "primitiveType": null,
+         "position": [-3, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1],
+         "source": "Assets/robot.glb", "parent": null, "id": 3}
+      ]})";
+    const auto parsed = roe::ParseSceneDocument(text);
+    require(parsed.success, "editor scene document parses");
+    require(parsed.document.version == 2, "version read");
+    require(parsed.document.has_camera, "viewport camera read");
+    require(near(parsed.document.camera_position.x, 8.0f), "camera position read");
+    require(parsed.document.objects.size() == 3, "three objects");
+    require(parsed.document.objects[0].primitive_type == "cube", "primitive type read");
+    require(parsed.document.objects[2].source == "Assets/robot.glb", "source read");
+    require(parsed.document.objects[1].has_parent &&
+                parsed.document.objects[1].parent == 1,
+            "parent id read");
+
+    roe::Scene scene("DocumentTest");
+    std::string error;
+    const auto entities = roe::InstantiateSceneDocument(scene, parsed.document, error);
+    require(entities.size() == 3 && error.empty(), "document instantiates");
+    require(scene.EntityCount() == 3, "native entity count");
+    require(entities[1].Parent().Id() == entities[0].Id(), "hierarchy applied");
+    // Rotation arrives in radians, native Transform stores degrees.
+    require(near(entities[0].LocalTransform()->rotation.y, 90.0f),
+            "rotation converted to degrees");
+    // Child world position: parent at (1,0.8,-2) rotated 90 degrees about Y
+    // with scale (2,1,1); child offset (0,2,0) stays vertical.
+    const roe::Vec3 world = entities[1].WorldPosition();
+    require(near(world.x, 1.0f) && near(world.y, 2.8f) && near(world.z, -2.0f),
+            "child world position follows hierarchy");
+
+    // Rejections: wrong format, wrong version, missing objects, bad JSON,
+    // malformed transform, unknown parent, cycle.
+    require(!roe::ParseSceneDocument(R"({"format":"other","version":2,"objects":[]})").success,
+            "unknown format rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":9,"objects":[]})").success,
+            "unknown version rejected");
+    require(!roe::ParseSceneDocument(R"({"format":"roe-scene-preview","version":2})").success,
+            "missing objects rejected");
+    require(!roe::ParseSceneDocument("{not json").success, "invalid JSON rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"position":[1,2]}]})")
+                 .success,
+            "malformed transform rejected");
+    const auto orphan = roe::ParseSceneDocument(
+        R"({"format":"roe-scene-preview","version":2,"objects":[{"id":1,"parent":99}]})");
+    require(orphan.success, "orphan document parses");
+    roe::Scene orphan_scene("Orphan");
+    require(roe::InstantiateSceneDocument(orphan_scene, orphan.document, error).empty() &&
+                !error.empty(),
+            "unknown parent rejected at instantiate");
+    const auto cycle = roe::ParseSceneDocument(
+        R"({"format":"roe-scene-preview","version":2,"objects":[{"id":1,"parent":2},{"id":2,"parent":1}]})");
+    roe::Scene cycle_scene("Cycle");
+    require(roe::InstantiateSceneDocument(cycle_scene, cycle.document, error).empty(),
+            "hierarchy cycle rejected");
+
+    // Empty scene and missing file.
+    const auto empty = roe::ParseSceneDocument(
+        R"({"format":"roe-scene-preview","version":1,"objects":[]})");
+    require(empty.success && empty.document.objects.empty(), "empty v1 scene parses");
+    require(!roe::LoadSceneDocumentFile("/nonexistent/scene.json").success,
+            "missing file rejected");
+
+    // Material: parse, instantiate as ECS component, save/reload round-trip.
+    const std::string mat_json = R"({
+      "format": "roe-scene-preview", "version": 2,
+      "objects": [
+        {"name": "ColorOnly", "type": "Mesh", "primitiveType": "cube",
+         "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1],
+         "id": 10, "material": {"baseColor": [0.25, 0.5, 0.75], "baseColorTexture": null}},
+        {"name": "Textured", "type": "Mesh", "primitiveType": "plane",
+         "position": [2, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1],
+         "id": 11, "material": {"baseColor": [1, 0.9, 0.8, 0.5], "baseColorTexture": "Assets/checker.ppm"}}
+      ]})";
+    const auto mat_parsed = roe::ParseSceneDocument(mat_json);
+    require(mat_parsed.success, "material scene parses");
+    require(mat_parsed.document.objects[0].has_material &&
+                !mat_parsed.document.objects[0].material.HasTexture(),
+            "color-only material parsed");
+    require(near(mat_parsed.document.objects[0].material.base_color[0], 0.25f) &&
+                near(mat_parsed.document.objects[0].material.base_color[3], 1.0f),
+            "3-component baseColor defaults alpha to 1");
+    require(mat_parsed.document.objects[1].has_material &&
+                mat_parsed.document.objects[1].material.base_color_texture == "Assets/checker.ppm",
+            "textured material parsed");
+    require(near(mat_parsed.document.objects[1].material.base_color[3], 0.5f),
+            "4-component baseColor preserves alpha");
+
+    namespace fs = std::filesystem;
+    const fs::path temp_dir = fs::temp_directory_path() / "roe-scene-doc-mat-tests";
+    fs::remove_all(temp_dir);
+    fs::create_directories(temp_dir / "Assets");
+    const fs::path saved_path = temp_dir / "roundtrip.roe.scene.json";
+    require(roe::SaveSceneDocumentFile(saved_path.string(), mat_parsed.document, error),
+            "save scene document with materials");
+    const auto reloaded = roe::LoadSceneDocumentFile(saved_path.string());
+    require(reloaded.success && reloaded.document.objects.size() == 2,
+            "reload saved scene document");
+    roe::Scene mat_scene("MaterialRoundTrip");
+    const auto mat_entities = roe::InstantiateSceneDocument(mat_scene, reloaded.document, error);
+    require(mat_entities.size() == 2 && error.empty(), "instantiate reloaded material scene");
+    const auto* c_mat = mat_entities[0].GetComponent<roe::Material>();
+    const auto* t_mat = mat_entities[1].GetComponent<roe::Material>();
+    require(c_mat != nullptr && !c_mat->HasTexture() &&
+                near(c_mat->base_color[0], 0.25f) && near(c_mat->base_color[1], 0.5f) &&
+                near(c_mat->base_color[2], 0.75f) && near(c_mat->base_color[3], 1.0f),
+            "color-only Material survives save/reload/instantiate");
+    require(t_mat != nullptr && t_mat->base_color_texture == "Assets/checker.ppm" &&
+                near(t_mat->base_color[1], 0.9f) && near(t_mat->base_color[3], 0.5f),
+            "textured Material survives save/reload/instantiate");
+
+    // A version 1 document carrying material must serialize as version 2,
+    // so older readers cannot silently drop the material.
+    const auto v1_mat = roe::ParseSceneDocument(
+        R"({"format":"roe-scene-preview","version":1,"objects":[{"name":"Box","material":{"baseColor":[1,0,0],"baseColorTexture":null}}]})");
+    require(v1_mat.success, "v1 document with material parses");
+    std::string v1_out;
+    require(roe::SerializeSceneDocument(v1_mat.document, v1_out, error),
+            "serialize v1 document with material");
+    require(v1_out.find("\"version\": 2") != std::string::npos,
+            "material forces serialized version 2");
+
+    // Material through the C ABI (editor/Tauri sync path).
+    RoeSceneHandle c_scene = RoeScene_Create("MaterialCApi");
+    require(c_scene != nullptr, "C ABI scene created");
+    const RoeSceneEntity c_entity = RoeScene_CreateEntity(c_scene, "Box");
+    require(c_entity != 0, "C ABI entity created");
+    float cr = 0, cg = 0, cb = 0, ca = 0;
+    char c_texture[256] = {};
+    require(RoeScene_GetMaterial(c_scene, c_entity, &cr, &cg, &cb, &ca, c_texture,
+                                 sizeof(c_texture)) == 0,
+            "C ABI entity starts without material");
+    require(RoeScene_SetMaterial(c_scene, c_entity, 0.2f, 0.4f, 0.8f, 1.0f,
+                                 "Assets/checker.ppm") == 1,
+            "C ABI set material");
+    require(RoeScene_GetMaterial(c_scene, c_entity, &cr, &cg, &cb, &ca, c_texture,
+                                 sizeof(c_texture)) == 1 &&
+                near(cr, 0.2f) && near(cg, 0.4f) && near(cb, 0.8f) && near(ca, 1.0f) &&
+                std::string(c_texture) == "Assets/checker.ppm",
+            "C ABI material round-trips");
+    require(RoeScene_SetMaterial(c_scene, c_entity, 2.0f, 0.0f, 0.0f, 1.0f, nullptr) == 0,
+            "C ABI rejects out-of-range material color");
+    require(RoeScene_SetMaterial(c_scene, c_entity, 1.0f, 1.0f, 1.0f, 1.0f,
+                                 "../outside.ppm") == 0,
+            "C ABI rejects escaping texture reference");
+    require(RoeScene_ClearMaterial(c_scene, c_entity) == 1 &&
+                RoeScene_GetMaterial(c_scene, c_entity, nullptr, nullptr, nullptr, nullptr,
+                                     nullptr, 0) == 0,
+            "C ABI clear material");
+    RoeScene_Destroy(c_scene);
+
+    // Malformed material rejections.
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"material":"bad"}]})")
+                 .success,
+            "non-object material rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"material":{"baseColor":[1.5,0,0]}}]})")
+                 .success,
+            "out-of-range baseColor rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"material":{"baseColor":[0.5,0.5]}}]})")
+                 .success,
+            "wrong baseColor length rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"material":{"baseColorTexture":123}}]})")
+                 .success,
+            "non-string baseColorTexture rejected");
+
+    // Texture reference containment checks.
+    const fs::path tex_file = temp_dir / "Assets" / "checker.ppm";
+    { std::ofstream(tex_file, std::ios::binary) << "P6\n1 1\n255\n\xff\x00\x00"; }
+    const fs::path outside_file = temp_dir / "outside.ppm";
+    { std::ofstream(outside_file, std::ios::binary) << "P6\n1 1\n255\n\x00\xff\x00"; }
+    require(roe::ResolveTextureAssetPath(temp_dir.string(), "Assets/checker.ppm").Ok(),
+            "valid Assets/ texture resolves");
+    require(roe::ResolveTextureAssetPath(temp_dir.string(), "checker.ppm").Ok(),
+            "bare texture name resolves under Assets/");
+    require(roe::ResolveTextureAssetPath(temp_dir.string(), "Assets/missing.ppm").status ==
+                roe::TextureRefStatus::MissingFile,
+            "missing texture reported as MissingFile");
+    require(roe::ResolveTextureAssetPath(temp_dir.string(), "../outside.ppm").status ==
+                roe::TextureRefStatus::OutsideProject,
+            "parent traversal rejected as OutsideProject");
+    require(roe::ResolveTextureAssetPath(temp_dir.string(), outside_file.string()).status ==
+                roe::TextureRefStatus::OutsideProject,
+            "absolute path rejected as OutsideProject");
+    require(roe::ResolveTextureAssetPath(temp_dir.string(), "Assets/bad.tga").status ==
+                roe::TextureRefStatus::UnsupportedFormat,
+            "unsupported texture format rejected");
+#ifndef _WIN32
+    const fs::path escape_link = temp_dir / "Assets" / "link.ppm";
+    std::error_code ec;
+    fs::create_symlink(outside_file, escape_link, ec);
+    if (!ec) {
+        require(roe::ResolveTextureAssetPath(temp_dir.string(), "Assets/link.ppm").status ==
+                    roe::TextureRefStatus::OutsideProject,
+                "symlink escaping Assets/ rejected as OutsideProject");
+    }
+    // Assets itself as a symlink to outside the project must not smuggle
+    // external files in as valid project textures.
+    const fs::path link_project = temp_dir / "link-project";
+    const fs::path link_outside = temp_dir / "link-outside";
+    fs::create_directories(link_project);
+    fs::create_directories(link_outside);
+    { std::ofstream(link_outside / "tex.ppm", std::ios::binary) << "P6\n1 1\n255\n\xff\x00\x00"; }
+    std::error_code assets_ec;
+    fs::create_directory_symlink(link_outside, link_project / "Assets", assets_ec);
+    if (!assets_ec) {
+        require(roe::ResolveTextureAssetPath(link_project.string(), "Assets/tex.ppm").status ==
+                    roe::TextureRefStatus::OutsideProject,
+                "Assets symlink escaping project rejected as OutsideProject");
+    }
+#endif
+    fs::remove_all(temp_dir);
+
+    std::cout << "scene document tests passed\n";
+    return 0;
+}

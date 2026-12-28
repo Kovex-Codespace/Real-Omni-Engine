@@ -1,16 +1,89 @@
 #include "roe_vulkan_backend.h"
 #include "roe_camera.h"
+#include "roe_image.h"
+#include "roe_scene_document.h"
 
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <string>
+#include <vector>
 
+namespace {
 void require(bool condition, const char* message) {
     if (!condition) { std::cerr << "FAILED: " << message << '\n'; std::abort(); }
 }
 
+// Linear sampling at pixel (16,16) (center 16.5/64 -> u=0.2578, slightly past
+// texel center 0.25 on a 2x2 texture) blends up to ~8/255 with neighbors.
+bool near_u8(std::uint8_t a, std::uint8_t b, int tol = 10) {
+    return std::abs(static_cast<int>(a) - static_cast<int>(b)) <= tol;
+}
+
+std::string rgba_str(const std::array<std::uint8_t, 4>& p) {
+    return "(" + std::to_string(p[0]) + "," + std::to_string(p[1]) + "," +
+           std::to_string(p[2]) + "," + std::to_string(p[3]) + ")";
+}
+
+void WriteU16LE(std::vector<std::uint8_t>& buf, std::size_t off, std::uint16_t v) {
+    buf[off + 0] = static_cast<std::uint8_t>(v & 0xFF);
+    buf[off + 1] = static_cast<std::uint8_t>((v >> 8) & 0xFF);
+}
+
+void WriteU32LE(std::vector<std::uint8_t>& buf, std::size_t off, std::uint32_t v) {
+    buf[off + 0] = static_cast<std::uint8_t>(v & 0xFF);
+    buf[off + 1] = static_cast<std::uint8_t>((v >> 8) & 0xFF);
+    buf[off + 2] = static_cast<std::uint8_t>((v >> 16) & 0xFF);
+    buf[off + 3] = static_cast<std::uint8_t>((v >> 24) & 0xFF);
+}
+
+// Writes a 2x2 uncompressed 24-bit bottom-up BMP:
+// top-left=cyan(0,255,255), top-right=magenta(255,0,255),
+// bottom-left=yellow(255,255,0), bottom-right=black(0,0,0).
+bool WriteSwatchBmp2x2(const std::filesystem::path& path) {
+    const std::size_t row_stride = 8; // 2 * 3 = 6 padded to 4-byte multiple = 8
+    std::vector<std::uint8_t> buf(54 + row_stride * 2, 0);
+    buf[0] = 'B'; buf[1] = 'M';
+    WriteU32LE(buf, 2, static_cast<std::uint32_t>(buf.size()));
+    WriteU32LE(buf, 10, 54);
+    WriteU32LE(buf, 14, 40);
+    WriteU32LE(buf, 18, 2);
+    WriteU32LE(buf, 22, 2);
+    WriteU16LE(buf, 26, 1);
+    WriteU16LE(buf, 28, 24);
+    WriteU32LE(buf, 30, 0);
+    // Row 0 in bottom-up BMP = bottom row (yellow, black) in BGR order
+    buf[54 + 0] = 0;   buf[54 + 1] = 255; buf[54 + 2] = 255; // yellow
+    buf[54 + 3] = 0;   buf[54 + 4] = 0;   buf[54 + 5] = 0;   // black
+    // Row 1 in bottom-up BMP = top row (cyan, magenta) in BGR order
+    buf[62 + 0] = 255; buf[62 + 1] = 255; buf[62 + 2] = 0;   // cyan
+    buf[62 + 3] = 255; buf[62 + 4] = 0;   buf[62 + 5] = 255; // magenta
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+    return static_cast<bool>(out);
+}
+} // namespace
+
 int main() {
+    // Lightweight image decoder rejection checks (no GPU needed).
+    {
+        roe::ImageData img;
+        std::string err;
+        const std::uint8_t bad_magic[] = {'P', 'N', 'G', 0};
+        require(!roe::DecodeImageBytes(bad_magic, sizeof(bad_magic), img, err),
+                "unsupported image format rejected");
+        const std::uint8_t trunc_ppm[] = {'P', '6', '\n', '2', ' ', '2', '\n', '2', '5', '5', '\n', 1, 2};
+        require(!roe::DecodeImageBytes(trunc_ppm, sizeof(trunc_ppm), img, err),
+                "truncated PPM rejected");
+        const std::uint8_t trunc_bmp[] = {'B', 'M', 0, 0, 0, 0};
+        require(!roe::DecodeImageBytes(trunc_bmp, sizeof(trunc_bmp), img, err),
+                "truncated BMP rejected");
+    }
+
     roe::VulkanBackend backend;
     if (!backend.Initialize()) {
         std::cout << "SKIP: no Vulkan 1.2 graphics device is available.\n";
@@ -91,6 +164,177 @@ int main() {
             "shared depth buffer keeps nearer mesh when farther mesh is drawn later");
     require(backend.DestroyMesh(near_mesh) && backend.DestroyMesh(far_mesh),
             "release batched mesh resources");
+
+    // Material test: compare color-only vs PPM texture vs color*texture vs
+    // save/reload/instantiate/load BMP end-to-end.
+    namespace fs = std::filesystem;
+    const fs::path temp_dir = fs::temp_directory_path() / "roe-vulkan-material-tests";
+    fs::remove_all(temp_dir);
+    fs::create_directories(temp_dir / "Assets");
+
+    const fs::path ppm_path = temp_dir / "Assets" / "checker.ppm";
+    {
+        // 2x2 P6: TL=red, TR=green, BL=blue, BR=white
+        const std::uint8_t ppm_bytes[] = {
+            'P', '6', '\n', '2', ' ', '2', '\n', '2', '5', '5', '\n',
+            255, 0, 0,     0, 255, 0,
+            0, 0, 255,     255, 255, 255
+        };
+        std::ofstream out(ppm_path, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(ppm_bytes), sizeof(ppm_bytes));
+        require(static_cast<bool>(out), "write 2x2 PPM texture");
+    }
+    const fs::path bmp_path = temp_dir / "Assets" / "swatch.bmp";
+    require(WriteSwatchBmp2x2(bmp_path), "write 2x2 BMP texture");
+
+    roe::ImageData ppm_img;
+    std::string io_err;
+    require(roe::LoadImageFile(ppm_path.string(), ppm_img, io_err) &&
+                ppm_img.width == 2 && ppm_img.height == 2,
+            "decode 2x2 PPM image");
+    const auto ppm_tex = backend.CreateTexture(ppm_img.pixels.data(), ppm_img.width, ppm_img.height);
+    require(ppm_tex.IsValid(), "upload PPM texture to Vulkan");
+
+    // Full-screen white-vertex quad: Vulkan framebuffer y=0 is top (v=0).
+    const roe::MeshVertex quad_vertices[4] = {
+        {-1.0f, -1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f},
+        { 1.0f, -1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f},
+        { 1.0f,  1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f},
+        {-1.0f,  1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, 1.0f},
+    };
+    const auto quad = backend.CreateMesh(quad_vertices, 4, indexed_indices, 6);
+    require(quad.IsValid(), "upload textured quad mesh");
+
+    // 1) Color-only material (default 1x1 white fallback texture).
+    roe::MeshDraw color_draw{};
+    color_draw.mesh = quad;
+    color_draw.base_color = {0.2f, 0.4f, 0.8f, 1.0f};
+    require(backend.ClearOffscreenTarget(0.0f, 0.0f, 0.0f, 1.0f), "clear before color-only draw");
+    require(backend.RenderIndexedMeshes(&color_draw, 1, roe::Mat4::Identity().values),
+            "render color-only quad");
+    std::array<std::uint8_t, 4> c_tl{}, c_tr{}, c_bl{}, c_br{};
+    require(backend.ReadPixel(16, 16, c_tl) && backend.ReadPixel(48, 16, c_tr) &&
+                backend.ReadPixel(16, 48, c_bl) && backend.ReadPixel(48, 48, c_br),
+            "read color-only quadrant pixels");
+    std::cout << "Color-only (0.2,0.4,0.8,1.0): TL=" << rgba_str(c_tl)
+              << " TR=" << rgba_str(c_tr) << " BL=" << rgba_str(c_bl)
+              << " BR=" << rgba_str(c_br) << '\n';
+    require(near_u8(c_tl[0], 51) && near_u8(c_tl[1], 102) && near_u8(c_tl[2], 204) &&
+                near_u8(c_tr[0], 51) && near_u8(c_bl[2], 204) && near_u8(c_br[1], 102),
+            "color-only quad writes uniform baseColor");
+
+    // 2) PPM textured material (base_color = white).
+    roe::MeshDraw tex_draw{};
+    tex_draw.mesh = quad;
+    tex_draw.base_color = {1.0f, 1.0f, 1.0f, 1.0f};
+    tex_draw.texture = ppm_tex;
+    require(backend.ClearOffscreenTarget(0.0f, 0.0f, 0.0f, 1.0f), "clear before textured draw");
+    require(backend.RenderIndexedMeshes(&tex_draw, 1, roe::Mat4::Identity().values),
+            "render PPM-textured quad");
+    std::array<std::uint8_t, 4> t_tl{}, t_tr{}, t_bl{}, t_br{};
+    require(backend.ReadPixel(16, 16, t_tl) && backend.ReadPixel(48, 16, t_tr) &&
+                backend.ReadPixel(16, 48, t_bl) && backend.ReadPixel(48, 48, t_br),
+            "read textured quadrant pixels");
+    std::cout << "PPM-textured (white tint): TL=" << rgba_str(t_tl)
+              << " TR=" << rgba_str(t_tr) << " BL=" << rgba_str(t_bl)
+              << " BR=" << rgba_str(t_br) << '\n';
+    require(near_u8(t_tl[0], 255) && near_u8(t_tl[1], 0) && near_u8(t_tl[2], 0),
+            "PPM top-left texel is red");
+    require(near_u8(t_tr[0], 0) && near_u8(t_tr[1], 255) && near_u8(t_tr[2], 0),
+            "PPM top-right texel is green");
+    require(near_u8(t_bl[0], 0) && near_u8(t_bl[1], 0) && near_u8(t_bl[2], 255),
+            "PPM bottom-left texel is blue");
+    require(near_u8(t_br[0], 255) && near_u8(t_br[1], 255) && near_u8(t_br[2], 255),
+            "PPM bottom-right texel is white");
+    require(t_tl != c_tl && t_tr != c_tr && t_bl != c_bl && t_br != c_br,
+            "textured output differs from color-only output across all quadrants");
+
+    // 3) Color * texture modulation.
+    tex_draw.base_color = {1.0f, 0.5f, 0.0f, 1.0f};
+    require(backend.ClearOffscreenTarget(0.0f, 0.0f, 0.0f, 1.0f), "clear before tinted texture draw");
+    require(backend.RenderIndexedMeshes(&tex_draw, 1, roe::Mat4::Identity().values),
+            "render tinted PPM-textured quad");
+    std::array<std::uint8_t, 4> m_tl{}, m_tr{}, m_bl{}, m_br{};
+    require(backend.ReadPixel(16, 16, m_tl) && backend.ReadPixel(48, 16, m_tr) &&
+                backend.ReadPixel(16, 48, m_bl) && backend.ReadPixel(48, 48, m_br),
+            "read modulated quadrant pixels");
+    std::cout << "PPM-textured (1.0,0.5,0.0 tint): TL=" << rgba_str(m_tl)
+              << " TR=" << rgba_str(m_tr) << " BL=" << rgba_str(m_bl)
+              << " BR=" << rgba_str(m_br) << '\n';
+    require(near_u8(m_tl[0], 255) && near_u8(m_tl[1], 0) && near_u8(m_tl[2], 0),
+            "modulated red stays red");
+    require(near_u8(m_tr[0], 0) && near_u8(m_tr[1], 128) && near_u8(m_tr[2], 0),
+            "modulated green scales by 0.5");
+    require(near_u8(m_bl[0], 0) && near_u8(m_bl[1], 0) && near_u8(m_bl[2], 0),
+            "modulated blue multiplied by 0");
+    require(near_u8(m_br[0], 255) && near_u8(m_br[1], 128) && near_u8(m_br[2], 0),
+            "modulated white becomes tint color");
+
+    // 4) End-to-end Scene save -> reload -> instantiate -> resolve BMP -> render.
+    roe::SceneDocument doc;
+    doc.version = 2;
+    roe::SceneDocumentObject bmp_obj;
+    bmp_obj.id = 1; bmp_obj.has_id = true; bmp_obj.name = "BmpQuad";
+    bmp_obj.type = "Mesh"; bmp_obj.primitive_type = "plane";
+    bmp_obj.has_material = true;
+    bmp_obj.material.base_color = {1.0f, 1.0f, 1.0f, 1.0f};
+    bmp_obj.material.base_color_texture = "Assets/swatch.bmp";
+    doc.objects.push_back(bmp_obj);
+    const fs::path scene_path = temp_dir / "material-scene.roe.scene.json";
+    require(roe::SaveSceneDocumentFile(scene_path.string(), doc, io_err),
+            "save BMP material scene");
+    const auto reloaded = roe::LoadSceneDocumentFile(scene_path.string());
+    require(reloaded.success && reloaded.document.objects.size() == 1,
+            "reload BMP material scene");
+    roe::Scene scene("BmpMaterialScene");
+    const auto entities = roe::InstantiateSceneDocument(scene, reloaded.document, io_err);
+    require(entities.size() == 1 && io_err.empty(), "instantiate BMP material scene");
+    const auto* mat = entities[0].GetComponent<roe::Material>();
+    require(mat != nullptr && mat->base_color_texture == "Assets/swatch.bmp",
+            "Material component retained after save/reload");
+    const auto tex_check = roe::ResolveTextureAssetPath(temp_dir.string(), mat->base_color_texture);
+    require(tex_check.Ok(), "resolve BMP texture inside project");
+    roe::ImageData bmp_img;
+    require(roe::LoadImageFile(tex_check.resolved_path, bmp_img, io_err) &&
+                bmp_img.width == 2 && bmp_img.height == 2,
+            "decode 2x2 BMP image");
+    const auto bmp_tex = backend.CreateTexture(bmp_img.pixels.data(), bmp_img.width, bmp_img.height);
+    require(bmp_tex.IsValid(), "upload BMP texture to Vulkan");
+    roe::MeshDraw bmp_draw{};
+    bmp_draw.mesh = quad;
+    bmp_draw.base_color = mat->base_color;
+    bmp_draw.texture = bmp_tex;
+    require(backend.ClearOffscreenTarget(0.0f, 0.0f, 0.0f, 1.0f), "clear before BMP draw");
+    require(backend.RenderIndexedMeshes(&bmp_draw, 1, roe::Mat4::Identity().values),
+            "render reloaded BMP-textured quad");
+    std::array<std::uint8_t, 4> b_tl{}, b_tr{}, b_bl{}, b_br{};
+    require(backend.ReadPixel(16, 16, b_tl) && backend.ReadPixel(48, 16, b_tr) &&
+                backend.ReadPixel(16, 48, b_bl) && backend.ReadPixel(48, 48, b_br),
+            "read BMP quadrant pixels");
+    std::cout << "BMP-textured (reloaded scene): TL=" << rgba_str(b_tl)
+              << " TR=" << rgba_str(b_tr) << " BL=" << rgba_str(b_bl)
+              << " BR=" << rgba_str(b_br) << '\n';
+    require(near_u8(b_tl[0], 0) && near_u8(b_tl[1], 255) && near_u8(b_tl[2], 255),
+            "BMP top-left texel is cyan (bottom-up flip correct)");
+    require(near_u8(b_tr[0], 255) && near_u8(b_tr[1], 0) && near_u8(b_tr[2], 255),
+            "BMP top-right texel is magenta");
+    require(near_u8(b_bl[0], 255) && near_u8(b_bl[1], 255) && near_u8(b_bl[2], 0),
+            "BMP bottom-left texel is yellow");
+    require(near_u8(b_br[0], 0) && near_u8(b_br[1], 0) && near_u8(b_br[2], 0),
+            "BMP bottom-right texel is black");
+
+    // Stale/invalid texture handle checks.
+    require(!backend.DestroyTexture({ppm_tex.index, ppm_tex.generation + 1}),
+            "stale texture handle rejected on destroy");
+    require(backend.DestroyTexture(ppm_tex), "destroy PPM GPU texture");
+    require(backend.DestroyTexture(bmp_tex), "destroy BMP GPU texture");
+    roe::MeshDraw stale_draw{};
+    stale_draw.mesh = quad;
+    stale_draw.texture = ppm_tex;
+    require(!backend.RenderIndexedMeshes(&stale_draw, 1, roe::Mat4::Identity().values),
+            "destroyed texture handle rejected on draw");
+    require(backend.DestroyMesh(quad), "destroy textured quad mesh");
+    fs::remove_all(temp_dir);
 
     require(!backend.DestroyMesh({mesh.index, mesh.generation + 1}), "stale mesh handle rejected");
     require(backend.DestroyMesh(mesh), "destroy GPU mesh");

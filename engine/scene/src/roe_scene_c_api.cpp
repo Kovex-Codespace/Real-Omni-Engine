@@ -1,12 +1,14 @@
 #include "roe_scene_c_api.h"
+#include "roe_material.h"
 #include "roe_scene.h"
-#include <cmath>
-#include <vector>
+#include <cstring>
+#include "roe_scene_bridge_internal.h"
 namespace {
-struct BridgeScene { roe::Scene scene; std::vector<roe::Entity> entities; explicit BridgeScene(const char* n):scene(n){} };
-BridgeScene* get(RoeSceneHandle h){return static_cast<BridgeScene*>(h);}
-roe::Entity entity(BridgeScene* s,RoeSceneEntity id){if(!s||id==0||id>s->entities.size())return {};auto e=s->entities[static_cast<size_t>(id-1)];return e.IsValid()?e:roe::Entity{};}
-bool finite(float v){return std::isfinite(v);}
+using roe::bridge::BridgeScene;
+using roe::bridge::entity;
+using roe::bridge::finite;
+using roe::bridge::get;
+using roe::bridge::id_for;
 }
 extern "C" {
 RoeSceneHandle RoeScene_Create(const char* name){try{return new BridgeScene(name);}catch(...){return nullptr;}}
@@ -23,5 +25,59 @@ int RoeScene_GetTransform(RoeSceneHandle h,RoeSceneEntity id,float* px,float* py
  if(px)*px=t->position.x;if(py)*py=t->position.y;if(pz)*pz=t->position.z;
  if(rx)*rx=t->rotation.x;if(ry)*ry=t->rotation.y;if(rz)*rz=t->rotation.z;
  if(sx)*sx=t->scale.x;if(sy)*sy=t->scale.y;if(sz)*sz=t->scale.z;return 1;
+}
+int RoeScene_SetParent(RoeSceneHandle h,RoeSceneEntity id,RoeSceneEntity parent){
+ auto* s=get(h);auto e=entity(s,id);if(!e)return 0;
+ if(parent==0)return e.ClearParent()?1:0;
+ if(id==parent)return 0;
+ auto p=entity(s,parent);if(!p)return 0;
+ return e.SetParent(p)?1:0;
+}
+RoeSceneEntity RoeScene_GetParent(RoeSceneHandle h,RoeSceneEntity id){
+ auto* s=get(h);auto e=entity(s,id);if(!e)return 0;
+ auto p=e.Parent();if(!p)return 0;return id_for(s,p);
+}
+uint32_t RoeScene_GetChildCount(RoeSceneHandle h,RoeSceneEntity id){
+ auto e=entity(get(h),id);if(!e)return 0;return static_cast<uint32_t>(e.Children().size());
+}
+uint32_t RoeScene_GetChildren(RoeSceneHandle h,RoeSceneEntity id,RoeSceneEntity* out,uint32_t capacity){
+ auto* s=get(h);auto e=entity(s,id);if(!e)return 0;
+ auto children=e.Children();uint32_t total=static_cast<uint32_t>(children.size());
+ if(!out||capacity==0)return total;
+ uint32_t n=total<capacity?total:capacity;
+ for(uint32_t i=0;i<n;++i)out[i]=id_for(s,children[i]);
+ return n;
+}
+
+int RoeScene_SetMaterial(RoeSceneHandle h,RoeSceneEntity id,float r,float g,float b,float a,const char* texture){
+ auto e=entity(get(h),id);if(!e)return 0;
+ roe::Material material;material.base_color={r,g,b,a};
+ if(!roe::IsValidMaterialColor(material.base_color))return 0;
+ if(texture&&texture[0]!='\0'){
+  std::string error;
+  if(!roe::IsPortableTextureReference(texture,error))return 0;
+  material.base_color_texture=texture;
+ }
+ try{
+  if(auto* existing=e.GetComponent<roe::Material>())*existing=material;
+  else e.AddComponent<roe::Material>(material);
+ }catch(...){return 0;}
+ return 1;
+}
+int RoeScene_ClearMaterial(RoeSceneHandle h,RoeSceneEntity id){
+ auto e=entity(get(h),id);if(!e)return 0;
+ e.RemoveComponent<roe::Material>();return 1;
+}
+int RoeScene_GetMaterial(RoeSceneHandle h,RoeSceneEntity id,float* r,float* g,float* b,float* a,char* texture_out,uint32_t texture_capacity){
+ auto e=entity(get(h),id);if(!e)return 0;
+ const auto* material=e.GetComponent<roe::Material>();if(!material)return 0;
+ if(r)*r=material->base_color[0];if(g)*g=material->base_color[1];
+ if(b)*b=material->base_color[2];if(a)*a=material->base_color[3];
+ if(texture_out&&texture_capacity>0){
+  const std::string& texture=material->base_color_texture;
+  std::size_t n=texture.size()<texture_capacity-1?texture.size():texture_capacity-1;
+  std::memcpy(texture_out,texture.data(),n);texture_out[n]='\0';
+ }
+ return 1;
 }
 }

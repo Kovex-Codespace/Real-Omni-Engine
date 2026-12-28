@@ -17,14 +17,15 @@ MeshHandle UploadImportedMesh(VulkanBackend& backend, const ModelAsset& asset,
         source.indices.size() > std::numeric_limits<std::uint32_t>::max())
         return {};
 
-    const auto& material = asset.materials[source.material_index];
+    // White vertex color: the material base color is applied per draw
+    // (MeshDraw::base_color), so an editor material override does not
+    // double-multiply with a baked-in vertex color.
     std::vector<MeshVertex> vertices;
     try {
         vertices.reserve(source.vertices.size());
         for (const auto& vertex : source.vertices) {
             vertices.push_back({vertex.position.x, vertex.position.y, vertex.position.z,
-                                material.base_color[0], material.base_color[1],
-                                material.base_color[2]});
+                                1.0f, 1.0f, 1.0f, vertex.uv_x, vertex.uv_y});
         }
     } catch (...) {
         return {};

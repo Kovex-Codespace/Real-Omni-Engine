@@ -7,9 +7,9 @@
 
 namespace roe {
 
-// Converts one imported CPU mesh into a persistent Vulkan indexed mesh.
-// The v0.2 renderer currently uses the material base color as vertex color;
-// normals, UVs and texture sampling are retained by ModelAsset for v0.4.
+// Converts one imported CPU mesh into a persistent Vulkan indexed mesh,
+// preserving UVs and material base color as vertex attributes.
+// Automatic loading of embedded/external model textures remains pending.
 MeshHandle UploadImportedMesh(VulkanBackend& backend, const ModelAsset& asset,
                               std::uint32_t mesh_index) noexcept;
 
