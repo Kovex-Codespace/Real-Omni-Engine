@@ -1,5 +1,6 @@
 #pragma once
 
+#include "roe_animation.h"
 #include "roe_image.h"
 #include "roe_renderer.h"
 #include "roe_scene.h"
