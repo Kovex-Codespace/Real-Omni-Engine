@@ -43,7 +43,7 @@ Current reality, stated plainly: development and verification so far are centere
 - C++20 core with a stable C API; scene, entities, transforms, hierarchy, components.
 - Native Vulkan rendering, including a real native window/swapchain path (not an image-copy preview).
 - Model import (glTF/GLB and FBX via Assimp; OBJ is intentionally not supported), scene save/reload with portable `Assets/` references.
-- Materials with base color and textures: PNG/BMP/PPM decoding built in, embedded/bundled model textures connected to real rendering, missing or outside-project texture references rejected with clear errors.
+- Materials with base color and textures: PNG/JPEG/BMP/PPM decoding built in, embedded/bundled model textures connected to real rendering, missing or outside-project texture references rejected with clear errors.
 - Editor: hierarchy/inspector sync with the native scene, selection and gizmos, asset browser listing the real project `Assets/` folder, drag-to-place, material editing reflected in save/reload and the native window.
 - `roe` CLI sharing the editor's scene format.
 
@@ -52,7 +52,7 @@ Current reality, stated plainly: development and verification so far are centere
 - Real on-screen display on actual hardware (development/CI environments have no display; confirmation is deferred, not claimed).
 - Windows and Mac builds and display; no DX12, no Metal yet.
 - Minimum-spec hardware measurement (the specs above are targets).
-- JPG textures are not supported yet. Real FBX embedded-image files are not yet verified.
+- JPEG support covers 8-bit baseline/extended sequential DCT (grayscale/YCbCr, 1..4 sampling, restart intervals). Progressive JPEG, arithmetic-coded JPEG, CMYK and non-8-bit JPEG are rejected with a clear error. Real FBX embedded-image files are not yet verified.
 - Physics, game execution, 2D, and animation are future versions (below), not current features.
 
 ## Roadmap

@@ -8,7 +8,8 @@ namespace roe {
 // Material attached to a scene entity (optional ECS component).
 // base_color is linear/normalized RGBA in [0, 1].
 // base_color_texture is an optional portable reference inside the project's
-// Assets/ folder (for example "Assets/checker.ppm" or "Assets/brick.bmp").
+// Assets/ folder (for example "Assets/checker.ppm", "Assets/brick.bmp" or
+// "Assets/photo.jpg").
 struct Material {
     std::array<float, 4> base_color{1.0f, 1.0f, 1.0f, 1.0f};
     std::string base_color_texture;
