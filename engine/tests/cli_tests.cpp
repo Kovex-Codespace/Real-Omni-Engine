@@ -39,11 +39,25 @@ int main() {
     const fs::path project = base / "MyGame";
     const auto created = run({"new", project.string()});
     require(created.code == 0, "new succeeds");
-    require(fs::is_regular_file(project / "project.roe.json"), "manifest written");
+    require(fs::is_regular_file(project / "project.roe"), "manifest written");
     require(fs::is_directory(project / "Assets"), "Assets dir created");
-    const fs::path scene = project / "Scenes" / "MainScene.roe.scene.json";
+    const fs::path scene = project / "Scenes" / "Main.rsc";
     require(fs::is_regular_file(scene), "starter scene written");
     require(run({"new", project.string()}).code == 1, "new refuses non-empty dir");
+    require(!fs::exists(project / "project.roe.json"), "no legacy manifest written");
+    require(!fs::exists(project / "Scenes" / "MainScene.roe.scene.json"),
+            "no legacy scene written");
+
+    // legacy names: an older project (project.roe.json +
+    // MainScene.roe.scene.json) still validates with --project
+    const fs::path legacy = base / "LegacyGame";
+    fs::create_directories(legacy / "Scenes");
+    fs::create_directories(legacy / "Assets");
+    fs::copy_file(project / "project.roe", legacy / "project.roe.json");
+    const fs::path legacy_scene = legacy / "Scenes" / "MainScene.roe.scene.json";
+    fs::copy_file(scene, legacy_scene);
+    require(run({"check", legacy_scene.string(), "--project", legacy.string()}).code == 0,
+            "legacy-named project checks OK");
 
     // check: starter scene validates with hierarchy summary
     const auto checked = run({"check", scene.string(), "--project", project.string()});

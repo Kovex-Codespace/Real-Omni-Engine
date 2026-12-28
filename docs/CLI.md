@@ -26,8 +26,8 @@ roe --help
 
 Exit codes: `0` success, `1` runtime/validation failure, `2` usage error.
 
-- `roe new <dir>` creates `project.roe.json`, `Assets/`, `Scenes/`,
-  `Scripts/` and a starter `Scenes/MainScene.roe.scene.json`
+- `roe new <dir>` creates `project.roe`, `Assets/`, `Scenes/`,
+  `Scripts/` and a starter `Scenes/Main.rsc`
   (ground, cube, ball) in the editor's scene format. It refuses to
   overwrite a non-empty directory.
 - `roe check <scene-file> [--project <dir>]` validates the scene with
@@ -60,6 +60,8 @@ Exit codes: `0` success, `1` runtime/validation failure, `2` usage error.
 ```sh
 roe new MyGame
 roe import ~/models/robot.glb --project MyGame
-roe check MyGame/Scenes/MainScene.roe.scene.json --project MyGame
-roe run MyGame/Scenes/MainScene.roe.scene.json --project MyGame
+roe check MyGame/Scenes/Main.rsc --project MyGame
+roe run MyGame/Scenes/Main.rsc --project MyGame
 ```
+
+Older projects using `project.roe.json` and `Scenes/MainScene.roe.scene.json` still open and check; new projects use `project.roe` and `Scenes/Main.rsc`. Scripts keep the `.omni` extension.
