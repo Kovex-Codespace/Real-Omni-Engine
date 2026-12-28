@@ -20,6 +20,22 @@ struct SceneDocumentExtraField {
     std::string key;
     std::string json_value;
 };
+// Optional physics data (spec v0.6). Stored as a "physics" object on the
+// scene object; documents without it (every older file) load unchanged,
+// and older readers keep it verbatim through extra_fields, so the
+// document version stays 3.
+struct SceneDocumentPhysics {
+    bool is_static = false;
+    float mass = 1.0f;
+    float restitution = 0.0f;
+    float friction = 0.5f;
+    Vec3 velocity{};
+    bool use_gravity = true;
+    std::string shape = "box"; // "box" | "sphere"
+    Vec3 half_extents{0.5f, 0.5f, 0.5f};
+    float radius = 0.5f;
+    Vec3 offset{};
+};
 struct SceneDocumentObject {
     std::uint64_t id = 0;
     bool has_id = false;
@@ -34,8 +50,11 @@ struct SceneDocumentObject {
     bool has_parent = false;
     Material material{};
     bool has_material = false;
+    SceneDocumentPhysics physics{};
+    bool has_physics = false;
     std::vector<SceneDocumentExtraField> extra_fields;
     std::vector<SceneDocumentExtraField> material_extra_fields;
+    std::vector<SceneDocumentExtraField> physics_extra_fields;
 };
 struct SceneDocument {
     int version = 0;
