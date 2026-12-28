@@ -5,7 +5,10 @@ each platform (Godot-style), not claimed.
 
 ## What CI checks
 
-`.github/workflows/cpp-build.yml` has two jobs:
+`.github/workflows/cpp-build.yml` should have two jobs. The full updated
+workflow text is kept in `docs/cpp-build-workflow.yml.txt` until it is
+pasted into `.github/workflows/cpp-build.yml` (the automation account
+cannot edit workflow files).
 
 - `build-and-test` (Ubuntu): full engine build + tests, Tauri shell check,
   editor frontend build and UI screenshots. Runs on push to `agent/**`,
