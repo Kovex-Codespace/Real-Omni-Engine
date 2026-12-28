@@ -9,6 +9,7 @@ import {classifyAsset,groupAssets,assetDragPayload,findDraggedAsset,mergeAssetLi
 import {shouldBlockSaveAfterLoadError,preservedModelAsset} from './save-guard.js';
 import {collectSceneExtras,mergeSceneExtras} from './scene-fields.js';
 import {normalizePhysics,physicsForDocument,defaultPhysics,inputMask,createPlaySimulation} from './physics-sync.js';
+import {normalizeSprite,spriteToDocument,spriteFromDocument,defaultSprite,spriteReferenceError,spritePhysicsDefaults,normalizeText,textToDocument,textFromDocument,defaultText,textContentError,textWorldWidth} from './sprite-sync.js';
 const $=id=>document.getElementById(id), view=$('view'), scene=new THREE.Scene();
 scene.background=new THREE.Color(0x202832);
 const camera=new THREE.PerspectiveCamera(50,1,.05,2000);camera.position.set(8,6,10);
@@ -103,10 +104,10 @@ const section=document.createElement('section');section.className='component';co
 body.append(vectorField('Position',selected.position,()=>{selected.updateMatrixWorld(true);queueTransform(selected)}),vectorField('Rotation',{x:THREE.MathUtils.radToDeg(selected.rotation.x),y:THREE.MathUtils.radToDeg(selected.rotation.y),z:THREE.MathUtils.radToDeg(selected.rotation.z)},()=>{const f=body.querySelectorAll('.field:nth-child(2) input');selected.rotation.set(...[0,1,2].map(i=>THREE.MathUtils.degToRad(Number(f[i].value)||0)));selected.updateMatrixWorld(true);queueTransform(selected)},'1'),vectorField('Scale',selected.scale,()=>{selected.updateMatrixWorld(true);queueTransform(selected)}));section.append(h,body);root.append(section);
 const parentSection=document.createElement('section');parentSection.className='component';const parentHeading=document.createElement('h4');parentHeading.textContent='◇  Parent';const parentBody=document.createElement('div');parentBody.className='component-body';const parentSelect=document.createElement('select');const noneOption=document.createElement('option');noneOption.value='';noneOption.textContent='(No parent)';parentSelect.append(noneOption);objects.filter(o=>o!==selected).forEach(o=>{const opt=document.createElement('option');opt.value=String(o.userData.id);opt.textContent=o.name;parentSelect.append(opt)});parentSelect.value=selected.userData.parentId!=null?String(selected.userData.parentId):'';parentSelect.addEventListener('change',async()=>{const target=selected;const next=parentSelect.value===''?null:Number(parentSelect.value);const previous=target.userData.parentId;if(!canReparent(objects,target.userData.id,next)){parentSelect.value=previous!=null?String(previous):'';toast('Parent change would create a cycle.',true);return}const reparent=id=>{const host=id!=null?objects.find(o=>o.userData.id===id):null;(host??scene).attach(target)};reparent(next);target.userData.parentId=next;renderTree();const ok=await syncParentToNative(target);if(ok){pushTransform(target)}else{reparent(previous);target.userData.parentId=previous;renderTree();renderInspector();toast('Parent change rejected by the native scene (cycle?).',true)}});parentBody.append(parentSelect);parentSection.append(parentHeading,parentBody);root.append(parentSection);
 const parentObj=objects.find(o=>o.userData.id===selected.userData.parentId);
-const materialSection=document.createElement('section');materialSection.className='component';const materialHeading=document.createElement('h4');materialHeading.textContent='▦  Material';const materialBody=document.createElement('div');materialBody.className='component-body';const currentMaterial=normalizeMaterial(selected.userData.material);const colorRow=document.createElement('div');colorRow.className='field';const colorLabel=document.createElement('label');colorLabel.textContent='Base Color';const colorInput=document.createElement('input');colorInput.type='color';colorInput.value=rgbaToHex(currentMaterial?.baseColor);colorInput.setAttribute('aria-label','Material base color');const alphaInput=document.createElement('input');alphaInput.type='range';alphaInput.min='0';alphaInput.max='1';alphaInput.step='0.01';alphaInput.value=String(currentMaterial?.baseColor[3]??1);alphaInput.title='Alpha';alphaInput.setAttribute('aria-label','Material alpha');const applyColor=()=>{const rgba=hexToRgba(colorInput.value,Number(alphaInput.value));if(rgba)applyMaterialEdit(selected,materialWithColor(selected.userData.material,rgba))};colorInput.addEventListener('input',applyColor);alphaInput.addEventListener('input',applyColor);colorRow.append(colorLabel,colorInput,alphaInput);const textureRow=document.createElement('div');textureRow.className='field';const textureLabel=document.createElement('label');textureLabel.textContent='Texture';const textureSelect=document.createElement('select');textureSelect.setAttribute('aria-label','Material texture');const noTexture=document.createElement('option');noTexture.value='';noTexture.textContent='(No texture)';textureSelect.append(noTexture);for(const asset of assets.filter(a=>classifyAsset(a.name)==='texture'&&a.sourcePath)){const opt=document.createElement('option');opt.value=asset.sourcePath;opt.textContent=asset.name;textureSelect.append(opt)}if(currentMaterial?.baseColorTexture&&![...textureSelect.options].some(o=>o.value===currentMaterial.baseColorTexture)){const opt=document.createElement('option');opt.value=currentMaterial.baseColorTexture;opt.textContent=currentMaterial.baseColorTexture;textureSelect.append(opt)}textureSelect.value=currentMaterial?.baseColorTexture||'';textureSelect.addEventListener('change',()=>applyMaterialEdit(selected,materialWithTexture(selected.userData.material,textureSelect.value||null)));textureRow.append(textureLabel,textureSelect);const clearButton=document.createElement('button');clearButton.className='secondary-button material-clear';clearButton.textContent='Clear Material';clearButton.onclick=()=>applyMaterialEdit(selected,null);materialBody.append(colorRow,textureRow,clearButton);materialSection.append(materialHeading,materialBody);root.append(materialSection);
+const materialSection=document.createElement('section');materialSection.className='component';const materialHeading=document.createElement('h4');materialHeading.textContent='▦  Material';const materialBody=document.createElement('div');materialBody.className='component-body';const currentMaterial=normalizeMaterial(selected.userData.material);const colorRow=document.createElement('div');colorRow.className='field';const colorLabel=document.createElement('label');colorLabel.textContent='Base Color';const colorInput=document.createElement('input');colorInput.type='color';colorInput.value=rgbaToHex(currentMaterial?.baseColor);colorInput.setAttribute('aria-label','Material base color');const alphaInput=document.createElement('input');alphaInput.type='range';alphaInput.min='0';alphaInput.max='1';alphaInput.step='0.01';alphaInput.value=String(currentMaterial?.baseColor[3]??1);alphaInput.title='Alpha';alphaInput.setAttribute('aria-label','Material alpha');const applyColor=()=>{const rgba=hexToRgba(colorInput.value,Number(alphaInput.value));if(rgba)applyMaterialEdit(selected,materialWithColor(selected.userData.material,rgba))};colorInput.addEventListener('input',applyColor);alphaInput.addEventListener('input',applyColor);colorRow.append(colorLabel,colorInput,alphaInput);const textureRow=document.createElement('div');textureRow.className='field';const textureLabel=document.createElement('label');textureLabel.textContent='Texture';const textureSelect=document.createElement('select');textureSelect.setAttribute('aria-label','Material texture');const noTexture=document.createElement('option');noTexture.value='';noTexture.textContent='(No texture)';textureSelect.append(noTexture);for(const asset of assets.filter(a=>classifyAsset(a.name)==='texture'&&a.sourcePath)){const opt=document.createElement('option');opt.value=asset.sourcePath;opt.textContent=asset.name;textureSelect.append(opt)}if(currentMaterial?.baseColorTexture&&![...textureSelect.options].some(o=>o.value===currentMaterial.baseColorTexture)){const opt=document.createElement('option');opt.value=currentMaterial.baseColorTexture;opt.textContent=currentMaterial.baseColorTexture;textureSelect.append(opt)}textureSelect.value=currentMaterial?.baseColorTexture||'';textureSelect.addEventListener('change',()=>applyMaterialEdit(selected,materialWithTexture(selected.userData.material,textureSelect.value||null)));textureRow.append(textureLabel,textureSelect);const clearButton=document.createElement('button');clearButton.className='secondary-button material-clear';clearButton.textContent='Clear Material';clearButton.onclick=()=>applyMaterialEdit(selected,null);materialBody.append(colorRow,textureRow,clearButton);materialSection.append(materialHeading,materialBody);root.append(materialSection);appendSpriteSection(root);appendTextSection(root);
 
 const physicsSection=document.createElement('section');physicsSection.className='component';const physicsHeading=document.createElement('h4');physicsHeading.textContent='⬢  Physics';const physicsBody=document.createElement('div');physicsBody.className='component-body';
-{const current=normalizePhysics(selected.userData.physics);const toggleRow=document.createElement('div');toggleRow.className='field';const toggleLabel=document.createElement('label');toggleLabel.textContent='Enabled';const toggle=document.createElement('input');toggle.type='checkbox';toggle.checked=!!current;toggle.setAttribute('aria-label','Physics enabled');toggle.addEventListener('change',()=>{selected.userData.physics=toggle.checked?defaultPhysics(selected.userData.primitiveType):null;renderInspector();status('Physics '+(toggle.checked?'enabled':'disabled')+': '+selected.name)});toggleRow.append(toggleLabel,toggle);physicsBody.append(toggleRow);
+{const current=normalizePhysics(selected.userData.physics);const toggleRow=document.createElement('div');toggleRow.className='field';const toggleLabel=document.createElement('label');toggleLabel.textContent='Enabled';const toggle=document.createElement('input');toggle.type='checkbox';toggle.checked=!!current;toggle.setAttribute('aria-label','Physics enabled');toggle.addEventListener('change',()=>{selected.userData.physics=toggle.checked?(selected.userData.sprite?normalizePhysics(spritePhysicsDefaults(selected.userData.sprite)):defaultPhysics(selected.userData.primitiveType)):null;renderInspector();status('Physics '+(toggle.checked?'enabled':'disabled')+': '+selected.name)});toggleRow.append(toggleLabel,toggle);physicsBody.append(toggleRow);
 if(current){const edit=(patch)=>{selected.userData.physics=normalizePhysics({...current,...patch});};
 const checkRow=(label,key)=>{const row=document.createElement('div');row.className='field';const cap=document.createElement('label');cap.textContent=label;const input=document.createElement('input');input.type='checkbox';input.checked=!!current[key];input.setAttribute('aria-label','Physics '+label);input.addEventListener('change',()=>edit({[key]:input.checked}));row.append(cap,input);return row};
 const numberRow=(label,key,step)=>{const row=document.createElement('div');row.className='field';const cap=document.createElement('label');cap.textContent=label;const input=document.createElement('input');input.type='number';input.step=step;input.value=String(current[key]);input.setAttribute('aria-label','Physics '+label);input.addEventListener('change',()=>{edit({[key]:Number(input.value)});input.value=String(normalizePhysics(selected.userData.physics)[key])});row.append(cap,input);return row};
@@ -114,9 +115,243 @@ const shapeRow=document.createElement('div');shapeRow.className='field';const sh
 physicsBody.append(checkRow('Static','static'),numberRow('Mass','mass','0.1'),numberRow('Restitution','restitution','0.05'),numberRow('Friction','friction','0.05'),shapeRow)}}
 physicsSection.append(physicsHeading,physicsBody);root.append(physicsSection);
 const info=document.createElement('section');info.className='component';{const h=document.createElement('h4');h.textContent='◇  Object Information';const body=document.createElement('div');body.className='component-body status';/* Names/paths from the scene file are text, never markup. */const lines=['Type: '+selected.userData.kind,'Children: '+selected.children.length,'Parent: '+(parentObj?parentObj.name:'—'),'Native entity: '+(selected.userData.nativeId??'—')];if(selected.userData.asset)lines.push('Source: '+(selected.userData.asset.sourcePath||selected.userData.asset.name));lines.forEach((line,i)=>{if(i)body.append(document.createElement('br'));body.append(document.createTextNode(line))});info.append(h,body)}root.append(info)}
+
+// ---- 2D sprite / text (v0.7) ----
+// Editor state lives in userData.sprite / userData.text in document
+// shape. A flat preview plane shows the picture/label in the viewport;
+// the native viewport draws the real thing through the overlay path.
+function pushSpriteToNative(o){
+  const invoke=tauriInvoke();
+  if(!invoke||!projectPath()||o.userData.nativeId==null)return;
+  invoke('native_set_sprite',{editorId:o.userData.id,
+    sprite:spriteToDocument(o.userData.sprite)})
+    .catch(error=>log('Native sprite sync failed: '+String(error),'error'));
+}
+function pushTextToNative(o){
+  const invoke=tauriInvoke();
+  if(!invoke||!projectPath()||o.userData.nativeId==null)return;
+  invoke('native_set_text',{editorId:o.userData.id,
+    text:textToDocument(o.userData.text)})
+    .catch(error=>log('Native text sync failed: '+String(error),'error'));
+}
+async function spritePreviewUrl(reference){
+  const asset=assets.find(a=>a.sourcePath===reference);
+  if(asset?.objectUrl)return asset.objectUrl;
+  const invoke=tauriInvoke();
+  if(invoke&&projectPath()){
+    try{
+      const b64=await invoke('read_asset_file',
+        {projectPath:projectPath(),relativePath:reference});
+      const ext=reference.split('.').pop().toLowerCase();
+      const type=ext==='png'?'image/png'
+        :ext==='jpg'||ext==='jpeg'?'image/jpeg':'image/bmp';
+      return URL.createObjectURL(base64ToBlob(b64,type));
+    }catch(error){
+      log('Sprite preview unavailable for '+reference+': '+String(error),'warn');
+    }
+  }
+  return null;
+}
+function refreshSpritePreview(o){
+  const old=o.getObjectByName('__roeSpritePreview');
+  if(old){o.remove(old);old.geometry?.dispose();old.material?.map?.dispose();old.material?.dispose()}
+  const sprite=normalizeSprite(o.userData.sprite);
+  if(!sprite)return;
+  const plane=new THREE.Mesh(
+    new THREE.PlaneGeometry(sprite.size[0],sprite.size[1]),
+    new THREE.MeshBasicMaterial({color:0x9fd0ff,transparent:true,
+      opacity:.85,side:THREE.DoubleSide}));
+  plane.name='__roeSpritePreview';
+  o.add(plane);
+  spritePreviewUrl(sprite.texture).then(url=>{
+    if(!url||plane.parent!==o)return;
+    new THREE.TextureLoader().load(url,texture=>{
+      texture.colorSpace=THREE.SRGBColorSpace;
+      plane.material.map=texture;
+      plane.material.color.set(0xffffff);
+      plane.material.opacity=1;
+      plane.material.needsUpdate=true;
+    },undefined,()=>log('Sprite preview could not decode '+sprite.texture
+      +' (native viewport still applies it).','warn'));
+  });
+}
+function refreshTextPreview(o){
+  const old=o.getObjectByName('__roeTextPreview');
+  if(old){o.remove(old);old.geometry?.dispose();old.material?.map?.dispose();old.material?.dispose()}
+  const text=normalizeText(o.userData.text);
+  if(!text)return;
+  // Editor preview only: the native side rasterizes its own glyph table.
+  const canvas=document.createElement('canvas');
+  canvas.width=Math.max(16,text.text.length*24);
+  canvas.height=40;
+  const ctx=canvas.getContext('2d');
+  const c=text.color;
+  ctx.fillStyle=`rgba(${Math.round(c[0]*255)},${Math.round(c[1]*255)},${Math.round(c[2]*255)},${c[3]})`;
+  ctx.font='bold 32px monospace';
+  ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText(text.text,canvas.width/2,canvas.height/2);
+  const texture=new THREE.CanvasTexture(canvas);
+  texture.colorSpace=THREE.SRGBColorSpace;
+  const plane=new THREE.Mesh(
+    new THREE.PlaneGeometry(textWorldWidth(text.text,text.size),text.size),
+    new THREE.MeshBasicMaterial({map:texture,transparent:true,
+      side:THREE.DoubleSide}));
+  plane.name='__roeTextPreview';
+  o.add(plane);
+}
+function applySpriteEdit(o,sprite){
+  o.userData.sprite=normalizeSprite(sprite);
+  refreshSpritePreview(o);
+  pushSpriteToNative(o);
+  renderInspector();
+  status('2D sprite updated: '+o.name);
+}
+function applyTextEdit(o,text){
+  o.userData.text=normalizeText(text);
+  refreshTextPreview(o);
+  pushTextToNative(o);
+  renderInspector();
+  status('Text updated: '+o.name);
+}
+function placeSprite(asset){
+  const reference=asset?.sourcePath||'';
+  const error=spriteReferenceError(reference);
+  if(error){
+    toast('2Dに置くには、プロジェクトの Assets に保存された画像が必要です。',true);
+    log('Sprite placement needs an image saved under Assets/: '+asset?.name,'warn');
+    return null;
+  }
+  const o=new THREE.Group();
+  o.name=asset.name.replace(/\.[^.]+$/,'')||'Sprite';
+  o.position.set(0,1,0);
+  o.userData.sprite=defaultSprite(reference);
+  addObject(o,'2D Sprite',asset);
+  refreshSpritePreview(o);
+  pushSpriteToNative(o);
+  log('Placed 2D sprite '+asset.name+'.','ok');
+  return o;
+}
+function addTextObject(){
+  const o=new THREE.Group();
+  o.name='Text';
+  o.position.set(0,2,0);
+  o.userData.text=defaultText();
+  addObject(o,'2D Text');
+  refreshTextPreview(o);
+  pushTextToNative(o);
+  log('Text created. Edit it in the Inspector (ASCII letters/digits/symbols).','ok');
+  return o;
+}
+function inspectorSection(root,title){
+  const section=document.createElement('section');
+  section.className='component';
+  const h=document.createElement('h4');h.textContent=title;
+  const body=document.createElement('div');body.className='component-body';
+  section.append(h,body);root.append(section);
+  return body;
+}
+function fieldRow(label,control){
+  const row=document.createElement('div');row.className='field';
+  const cap=document.createElement('label');cap.textContent=label;
+  row.append(cap,control);return row;
+}
+function appendSpriteSection(root){
+  const body=inspectorSection(root,'▦  2D Sprite（2D絵）');
+  const current=normalizeSprite(selected.userData.sprite);
+  const toggle=document.createElement('input');
+  toggle.type='checkbox';toggle.checked=!!current;
+  toggle.setAttribute('aria-label','2D sprite enabled');
+  toggle.addEventListener('change',()=>{
+    if(!toggle.checked){applySpriteEdit(selected,null);return}
+    const first=assets.find(a=>classifyAsset(a.name)==='texture'&&a.sourcePath);
+    if(!first){
+      toggle.checked=false;
+      toast('先に画像をインポートしてください。',true);
+      return;
+    }
+    applySpriteEdit(selected,defaultSprite(first.sourcePath));
+  });
+  body.append(fieldRow('Enabled（有効）',toggle));
+  if(!current)return;
+  const select=document.createElement('select');
+  select.setAttribute('aria-label','2D sprite image');
+  for(const asset of assets.filter(a=>classifyAsset(a.name)==='texture'&&a.sourcePath)){
+    const opt=document.createElement('option');
+    opt.value=asset.sourcePath;opt.textContent=asset.name;select.append(opt);
+  }
+  if(![...select.options].some(o=>o.value===current.texture)){
+    const opt=document.createElement('option');
+    opt.value=current.texture;opt.textContent=current.texture;select.append(opt);
+  }
+  select.value=current.texture;
+  select.addEventListener('change',()=>
+    applySpriteEdit(selected,{...current,texture:select.value}));
+  body.append(fieldRow('Image（画像）',select));
+  const number=(label,value,step,apply)=>{
+    const input=document.createElement('input');
+    input.type='number';input.step=step;input.value=String(value);
+    input.setAttribute('aria-label','2D sprite '+label);
+    input.addEventListener('change',()=>apply(Number(input.value)));
+    return fieldRow(label,input);
+  };
+  body.append(
+    number('Width（幅）',current.size[0],'0.1',
+      v=>applySpriteEdit(selected,{...current,size:[v,current.size[1]]})),
+    number('Height（高さ）',current.size[1],'0.1',
+      v=>applySpriteEdit(selected,{...current,size:[current.size[0],v]})),
+    number('Order（重なり順）',current.order,'1',
+      v=>applySpriteEdit(selected,{...current,order:v})));
+  const hint=document.createElement('div');
+  hint.textContent='回転は Transform の Rotation Z で回します。';
+  body.append(hint);
+}
+function appendTextSection(root){
+  const body=inspectorSection(root,'T  Text（文字）');
+  const current=normalizeText(selected.userData.text);
+  const toggle=document.createElement('input');
+  toggle.type='checkbox';toggle.checked=!!current;
+  toggle.setAttribute('aria-label','Text enabled');
+  toggle.addEventListener('change',()=>
+    applyTextEdit(selected,toggle.checked?defaultText():null));
+  body.append(fieldRow('Enabled（有効）',toggle));
+  if(!current)return;
+  const content=document.createElement('input');
+  content.type='text';content.value=current.text;
+  content.setAttribute('aria-label','Text content');
+  content.addEventListener('change',()=>{
+    const error=textContentError(content.value);
+    if(error){toast(error,true);content.value=current.text;return}
+    applyTextEdit(selected,{...current,text:content.value});
+  });
+  body.append(fieldRow('Text（内容）',content));
+  const number=(label,value,step,apply)=>{
+    const input=document.createElement('input');
+    input.type='number';input.step=step;input.value=String(value);
+    input.setAttribute('aria-label','Text '+label);
+    input.addEventListener('change',()=>apply(Number(input.value)));
+    return fieldRow(label,input);
+  };
+  body.append(
+    number('Size（大きさ）',current.size,'0.1',
+      v=>applyTextEdit(selected,{...current,size:v})),
+    number('Order（重なり順）',current.order,'1',
+      v=>applyTextEdit(selected,{...current,order:v})));
+  const color=document.createElement('input');
+  color.type='color';color.value=rgbaToHex(current.color);
+  color.setAttribute('aria-label','Text color');
+  color.addEventListener('input',()=>{
+    const rgba=hexToRgba(color.value,current.color[3]);
+    if(rgba)applyTextEdit(selected,{...current,color:rgba});
+  });
+  body.append(fieldRow('Color（色）',color));
+  const hint=document.createElement('div');
+  hint.textContent='今は英数字と記号だけ（日本語は未対応）。';
+  body.append(hint);
+}
+
 function frame(o){const b=new THREE.Box3().setFromObject(o);if(b.isEmpty())return;const s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3()),r=Math.max(s.x,s.y,s.z,1);orbit.target.copy(c);camera.position.copy(c).add(new THREE.Vector3(r*1.7,r*1.15,r*1.9));camera.near=Math.max(r/1000,.01);camera.far=Math.max(r*100,1000);camera.updateProjectionMatrix();orbit.update()}
 function setTool(t){tool=t;document.querySelectorAll('[data-tool]').forEach(b=>b.classList.toggle('active',b.dataset.tool===t));gizmo.setMode(t==='translate'?'translate':t==='rotate'?'rotate':'scale');if(t==='select')gizmo.detach();else if(selected&&!playing)gizmo.attach(selected);view.focus()}
-function renderAssets(){const root=$('assets');root.replaceChildren();const q=$('assetsearch').value.toLowerCase(),items=assets.filter(a=>a.name.toLowerCase().includes(q));if(!items.length){const e=document.createElement('div');e.className='empty';{const icon=document.createElement('b');icon.textContent='▧';const title=document.createElement('strong');title.textContent=assets.length?'No matching assets':'No assets yet';const hint=document.createElement('span');hint.textContent='Import a model or texture to begin.';e.append(icon,title,hint)}if(!assets.length){const b=document.createElement('button');b.className='primary';b.textContent='Import Asset';b.onclick=()=>$('files').click();e.append(b)}root.append(e);return}for(const group of groupAssets(items)){const heading=document.createElement('div');heading.className='asset-group';heading.textContent=group.label;root.append(heading);const grid=document.createElement('div');grid.className='asset-grid';for(const a of group.items){const card=document.createElement('div');card.className='asset-card';card.draggable=true;card.title=a.sourcePath||a.name;const icon=document.createElement('span');icon.className='asset-icon';icon.textContent=group.kind==='texture'?'▦':group.kind==='model'?'◈':'▤';const n=document.createElement('b');n.textContent=a.name;const m=document.createElement('small');m.textContent=a.format+' · '+(a.size>=1048576?(a.size/1048576).toFixed(1)+' MB':Math.max(1,Math.round(a.size/1024))+' KB');card.append(icon,n,m);card.onclick=()=>{const o=objects.find(x=>x.userData.asset===a);if(o){select(o);frame(o)}else if(group.kind==='model'){placeAsset(a)}else if(group.kind==='texture'&&selected){applyMaterialEdit(selected,materialWithTexture(selected.userData.material,a.sourcePath))}};card.ondragstart=e=>{e.dataTransfer.setData('text/plain',assetDragPayload(a));e.dataTransfer.effectAllowed='copy'};grid.append(card)}root.append(grid)}}
+function renderAssets(){const root=$('assets');root.replaceChildren();const q=$('assetsearch').value.toLowerCase(),items=assets.filter(a=>a.name.toLowerCase().includes(q));if(!items.length){const e=document.createElement('div');e.className='empty';{const icon=document.createElement('b');icon.textContent='▧';const title=document.createElement('strong');title.textContent=assets.length?'No matching assets':'No assets yet';const hint=document.createElement('span');hint.textContent='Import a model or texture to begin.';e.append(icon,title,hint)}if(!assets.length){const b=document.createElement('button');b.className='primary';b.textContent='Import Asset';b.onclick=()=>$('files').click();e.append(b)}root.append(e);return}for(const group of groupAssets(items)){const heading=document.createElement('div');heading.className='asset-group';heading.textContent=group.label;root.append(heading);const grid=document.createElement('div');grid.className='asset-grid';for(const a of group.items){const card=document.createElement('div');card.className='asset-card';card.draggable=true;card.title=a.sourcePath||a.name;const icon=document.createElement('span');icon.className='asset-icon';icon.textContent=group.kind==='texture'?'▦':group.kind==='model'?'◈':'▤';const n=document.createElement('b');n.textContent=a.name;const m=document.createElement('small');m.textContent=a.format+' · '+(a.size>=1048576?(a.size/1048576).toFixed(1)+' MB':Math.max(1,Math.round(a.size/1024))+' KB');card.append(icon,n,m);if(group.kind==='texture'){const place=document.createElement('button');place.className='secondary-button sprite-place';place.textContent='2Dに置く';place.title='この画像を2D絵としてシーンに置く';place.onclick=e=>{e.stopPropagation();placeSprite(a)};card.append(place)}card.onclick=()=>{const o=objects.find(x=>x.userData.asset===a);if(o){select(o);frame(o)}else if(group.kind==='model'){placeAsset(a)}else if(group.kind==='texture'&&selected){applyMaterialEdit(selected,materialWithTexture(selected.userData.material,a.sourcePath))}};card.ondragstart=e=>{e.dataTransfer.setData('text/plain',assetDragPayload(a));e.dataTransfer.effectAllowed='copy'};grid.append(card)}root.append(grid)}}
 async function refreshAssetListing(){const invoke=tauriInvoke();if(!invoke||!projectPath()){renderAssets();return}try{const listed=await invoke('list_project_assets',{projectPath:projectPath()});const merged=mergeAssetListing(listed,assets);assets.length=0;assets.push(...merged)}catch(error){log('Asset listing failed: '+String(error),'warn')}renderAssets()}
 async function placeAsset(asset){if(!asset||classifyAsset(asset.name)!=='model')return;if(asset.root){const copy=asset.root.clone(true);copy.name=asset.root.name+' Copy';addObject(copy,'Imported Model',asset);frame(copy);log('Placed '+asset.name+' in the Scene.','ok');return}const ext=asset.name.split('.').pop().toLowerCase();try{const model=await loadModelFromSource(asset.sourcePath,ext);model.name=asset.name.replace(/\.[^.]+$/,'');asset.root=model;addObject(model,'Imported Model',asset);frame(model);log('Placed '+asset.name+' in the Scene.','ok')}catch(error){log('Could not place '+asset.name+': '+String(error),'error');toast('Could not place asset. See Console for details.',true)}}
 function pushMaterialToNative(o){const invoke=tauriInvoke();if(!invoke||!projectPath()||o.userData.nativeId==null)return;invoke('native_set_material',{editorId:o.userData.id,material:materialForDocument(o.userData.material)}).catch(error=>log('Native material sync failed: '+String(error),'error'))}
@@ -135,7 +370,7 @@ async function startPlay(){
   catch(error){log('Native play unavailable, using preview simulation: '+String(error),'warn')}
  }
  if(!playNative){
-  playSim=createPlaySimulation(document.objects.map(o=>({id:o.id,position:o.position,scale:o.scale,parent:o.parent,physics:normalizePhysics(o.physics)})),selected?.userData.id??null);
+  playSim=createPlaySimulation(document.objects.map(o=>({id:o.id,position:o.position,scale:o.scale,parent:o.parent,physics:normalizePhysics(o.physics),sprite:spriteFromDocument(o.sprite)})),selected?.userData.id??null);
  }
  playing=true;paused=false;playKeys.clear();lastPlayTime=performance.now();
  log('Play started ('+(playNative?'native physics':'preview simulation')+'); WASD moves, Space jumps, Stop restores.','ok');
@@ -178,14 +413,14 @@ function stepPlay(now){
    .finally(()=>{playStepBusy=false});
  }
 }
-function sceneDocument(){return mergeSceneExtras({format:'roe-scene-preview',version:3,viewport:{cameraPosition:camera.position.toArray(),orbitTarget:orbit.target.toArray(),gridVisible:grid.visible},objects:objects.map(o=>({name:o.name,type:o.userData.kind,primitiveType:o.userData.primitiveType||null,position:o.position.toArray(),rotation:[o.rotation.x,o.rotation.y,o.rotation.z],scale:o.scale.toArray(),source:o.userData.asset?.sourcePath||null,parent:o.userData.parentId??null,id:o.userData.id,material:materialForDocument(o.userData.material),physics:physicsForDocument(o.userData.physics)}))},sceneExtras)}
+function sceneDocument(){return mergeSceneExtras({format:'roe-scene-preview',version:3,viewport:{cameraPosition:camera.position.toArray(),orbitTarget:orbit.target.toArray(),gridVisible:grid.visible},objects:objects.map(o=>({name:o.name,type:o.userData.kind,primitiveType:o.userData.primitiveType||null,position:o.position.toArray(),rotation:[o.rotation.x,o.rotation.y,o.rotation.z],scale:o.scale.toArray(),source:o.userData.asset?.sourcePath||null,parent:o.userData.parentId??null,id:o.userData.id,material:materialForDocument(o.userData.material),physics:physicsForDocument(o.userData.physics),sprite:spriteToDocument(o.userData.sprite),text:textToDocument(o.userData.text)}))},sceneExtras)}
 async function launchNativeViewport(){const invoke=tauriInvoke(),project=projectPath();if(!invoke||!project){log('Native viewport needs the desktop editor with an open project (browser preview cannot launch it).','error');toast('Native viewport is unavailable in browser preview.',true);return}try{const exe=await invoke('launch_native_viewport',{projectPath:project,sceneJson:JSON.stringify(sceneDocument())});log('Native viewport launched: '+exe,'ok');toast('Native viewport opened')}catch(error){log('Native viewport launch failed: '+String(error),'error');toast('Native viewport not launched. See Console.',true)}}
 async function save(){if(saveBlockedReason){log('Save blocked: '+saveBlockedReason,'error');toast('Saving is blocked: the saved scene could not be loaded.',true);return}const data=sceneDocument(),json=JSON.stringify(data,null,2),projectPath=projectQuery.get('path')||'';if(window.__TAURI_INTERNALS__?.invoke&&projectPath){try{const nativeCount=await window.__TAURI_INTERNALS__.invoke('save_scene',{projectPath,sceneJson:json});log('Native C++ scene synchronized: '+nativeCount+' entities.','ok');log('Scene saved to project/Scenes/MainScene.roe.scene.json.','ok');await refreshNativeIds();toast('Scene saved to project');return}catch(error){log('Native scene save failed: '+String(error),'error');toast('Could not save project scene.',true);return}}const url=URL.createObjectURL(new Blob([json],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='MainScene.roe.scene.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);log('Scene layout exported as JSON (browser preview).','ok');toast('Scene exported')}
 function size(){const w=Math.max(1,view.clientWidth),h=Math.max(1,view.clientHeight);renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()}new ResizeObserver(size).observe(view);size();
-$('cube').onclick=()=>primitive('cube');$('sphere').onclick=()=>primitive('sphere');$('plane').onclick=()=>primitive('plane');$('empty').onclick=()=>{const o=new THREE.Group();o.name='Empty Object';addObject(o,'Empty');log('Empty object created.')};
+$('text-add').onclick=()=>addTextObject();$('sprite-add').onclick=()=>{const first=assets.find(a=>classifyAsset(a.name)==='texture'&&a.sourcePath);if(first)placeSprite(first);else{toast('先に画像をインポートして、素材一覧の「2Dに置く」を押してください。',true);log('Import a texture first, then use 2Dに置く on its asset card.','warn')}};$('cube').onclick=()=>primitive('cube');$('sphere').onclick=()=>primitive('sphere');$('plane').onclick=()=>primitive('plane');$('empty').onclick=()=>{const o=new THREE.Group();o.name='Empty Object';addObject(o,'Empty');log('Empty object created.')};
 $('import').onclick=$('import2').onclick=$('emptyimport').onclick=()=>$('files').click();$('files').onchange=e=>{[...e.target.files].forEach(importFile);e.target.value=''};$('search').oninput=renderTree;$('assetsearch').oninput=renderAssets;$('save').onclick=save;$('native-viewport').onclick=launchNativeViewport;$('play').onclick=()=>playMode(!playing);$('stop').onclick=()=>playMode(false);$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'▶':'Ⅱ';log(paused?'Play preview paused.':'Play preview resumed.')};$('grid').onclick=()=>{grid.visible=axes.visible=!grid.visible};$('focus').onclick=()=>selected&&frame(selected);$('list').onclick=()=>{listMode=!listMode;$('assets').classList.toggle('list-mode',listMode)};document.querySelectorAll('[data-tool]').forEach(b=>b.onclick=()=>setTool(b.dataset.tool));
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{const tab=b.dataset.tab;document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('active',x===b));$('console').classList.toggle('hidden',tab!=='console');$('build-output').classList.toggle('hidden',tab!=='output')});
-view.ondragover=e=>{e.preventDefault();view.classList.add('dragover')};view.ondragleave=()=>view.classList.remove('dragover');function handleDrop(e){e.preventDefault();view.classList.remove('dragover');if(e.dataTransfer.files.length){[...e.dataTransfer.files].forEach(importFile);return}const asset=findDraggedAsset(assets,e.dataTransfer.getData('text/plain'));if(asset&&classifyAsset(asset.name)==='model'){placeAsset(asset)}else if(asset&&classifyAsset(asset.name)==='texture'){if(selected)applyMaterialEdit(selected,materialWithTexture(selected.userData.material,asset.sourcePath));else toast('Select an object first, then drop the texture on it.',true)}}view.ondrop=handleDrop;$('assets').ondragover=e=>e.preventDefault();$('assets').ondrop=e=>{if(e.dataTransfer.files.length){e.preventDefault();[...e.dataTransfer.files].forEach(importFile)}};
+view.ondragover=e=>{e.preventDefault();view.classList.add('dragover')};view.ondragleave=()=>view.classList.remove('dragover');function handleDrop(e){e.preventDefault();view.classList.remove('dragover');if(e.dataTransfer.files.length){[...e.dataTransfer.files].forEach(importFile);return}const asset=findDraggedAsset(assets,e.dataTransfer.getData('text/plain'));if(asset&&classifyAsset(asset.name)==='model'){placeAsset(asset)}else if(asset&&classifyAsset(asset.name)==='texture'){if(selected)applyMaterialEdit(selected,materialWithTexture(selected.userData.material,asset.sourcePath));else placeSprite(asset)}}view.ondrop=handleDrop;$('assets').ondragover=e=>e.preventDefault();$('assets').ondrop=e=>{if(e.dataTransfer.files.length){e.preventDefault();[...e.dataTransfer.files].forEach(importFile)}};
 window.addEventListener('keydown',e=>{if(e.target.matches('input,textarea,select'))return;const k=e.key.toLowerCase();if(playing){if(['w','a','s','d',' '].includes(k)){playKeys.add(k);e.preventDefault()}if(e.key==='Escape')playMode(false);return}if(k==='q')setTool('select');if(k==='w')setTool('translate');if(k==='e')setTool('rotate');if(k==='r')setTool('scale');if(k==='f'&&selected)frame(selected);if(k==='delete'&&selected&&!playing){const gone=selected;const subtree=new Set(collectSubtreeIds(objects,gone.userData.id));for(const o of objects.filter(x=>subtree.has(x.userData.id)))o.removeFromParent();for(let i=objects.length-1;i>=0;i--)if(subtree.has(objects[i].userData.id))objects.splice(i,1);flushTransform();selected=null;gizmo.detach();renderTree();renderInspector();status('Ready · Drop a model into the viewport to import');$('hint').classList.toggle('hide',objects.length>0);if(window.__TAURI_INTERNALS__?.invoke&&projectQuery.get('path')){window.__TAURI_INTERNALS__.invoke('native_destroy_entity',{editorId:gone.userData.id}).catch(error=>log('Native entity destroy failed: '+String(error),'error'))}log(subtree.size>1?'Object and '+(subtree.size-1)+' descendant(s) deleted.':'Object deleted.')}if((e.ctrlKey||e.metaKey)&&k==='s'){e.preventDefault();save()}if(e.key==='Escape'){if(playing)playMode(false);else select(null)}});
 window.addEventListener('keyup',e=>playKeys.delete(e.key.toLowerCase()));
 function animate(now=performance.now()){requestAnimationFrame(animate);stepPlay(now);if(!paused){orbit.update();renderer.render(scene,camera)}$('campos').textContent='Camera · '+camera.position.toArray().map(v=>v.toFixed(1)).join(', ')}animate();
@@ -195,7 +430,7 @@ document.querySelector('.project-label span:nth-child(2)').textContent=activePro
 document.title='Real Omni Engine — '+activeProject;
 log('3D viewport ready. Import GLB, glTF or FBX models.','ok');
 status('Ready · Drop a model into the viewport to import');
-async function loadSavedScene(){const projectPath=projectQuery.get('path')||'';if(!window.__TAURI_INTERNALS__?.invoke||!projectPath)return;try{await window.__TAURI_INTERNALS__.invoke('native_scene_open',{projectPath}).catch(error=>log('Native scene session open failed: '+String(error),'warn'));const raw=await window.__TAURI_INTERNALS__.invoke('load_scene',{projectPath}),data=JSON.parse(raw);if(data.format!=='roe-scene-preview'||!Array.isArray(data.objects)){blockSaving('Unsupported saved scene document');return}sceneExtras=collectSceneExtras(data);if(data.version>=2&&data.viewport){if(Array.isArray(data.viewport.cameraPosition))camera.position.fromArray(data.viewport.cameraPosition);if(Array.isArray(data.viewport.orbitTarget))orbit.target.fromArray(data.viewport.orbitTarget);if(typeof data.viewport.gridVisible==='boolean')grid.visible=axes.visible=data.viewport.gridVisible;camera.updateProjectionMatrix();orbit.update()}for(const item of data.objects){let o;if(item.primitiveType==='cube'||item.primitiveType==='sphere'||item.primitiveType==='plane'){let g,m;if(item.primitiveType==='cube')g=new THREE.BoxGeometry(1.5,1.5,1.5);else if(item.primitiveType==='sphere')g=new THREE.SphereGeometry(.8,32,20);else g=new THREE.PlaneGeometry(8,8);m=new THREE.MeshStandardMaterial({color:item.primitiveType==='plane'?0x657b94:0x77a8e8,roughness:.68});o=new THREE.Mesh(g,m);o.userData.primitiveType=item.primitiveType}else{o=new THREE.Group();if(item.source){const source=item.source,ext=String(source).split('.').pop().toLowerCase();const asset=preservedModelAsset(source);o.userData.asset=asset;if(!assets.some(a=>a.sourcePath===source))assets.push(asset);loadModelFromSource(source,ext).then(model=>{model.name=item.name||'Object';model.traverse(n=>{if(n.isMesh){n.castShadow=true;n.receiveShadow=true}});o.add(model);asset.root=model;renderAssets();if(selected===o)renderInspector();log('Reloaded imported model: '+source+'.','ok')}).catch(()=>log('Asset reference could not be reloaded; keeping the reference so saving does not erase it: '+source,'warn'))}}o.name=item.name||'Object';o.userData.material=normalizeMaterial(item.material);o.userData.physics=normalizePhysics(item.physics);addObject(o,item.type||'Object',null,item.id??null,item.parent??null);if(o.isMesh&&o.userData.material){const c=o.userData.material.baseColor;o.material.color.setRGB(c[0],c[1],c[2])}if(Array.isArray(item.position))o.position.fromArray(item.position);if(Array.isArray(item.rotation))o.rotation.set(...item.rotation);if(Array.isArray(item.scale))o.scale.fromArray(item.scale)}{const byId=new Map(objects.map(o=>[o.userData.id,o]));scene.updateMatrixWorld(true);for(const o of objects){const host=o.userData.parentId!=null?byId.get(o.userData.parentId):null;if(!host||host===o)continue;if(data.version>=3)host.add(o);else host.attach(o)}scene.updateMatrixWorld(true);for(const o of objects)pushTransform(o)}select(objects.length?objects[0]:null);await refreshAssetListing();log('Loaded saved scene layout.','ok');await refreshNativeIds()}catch(error){if(shouldBlockSaveAfterLoadError(error))blockSaving(String(error));else log('No saved scene yet; saving will create it.','ok')}}
+async function loadSavedScene(){const projectPath=projectQuery.get('path')||'';if(!window.__TAURI_INTERNALS__?.invoke||!projectPath)return;try{await window.__TAURI_INTERNALS__.invoke('native_scene_open',{projectPath}).catch(error=>log('Native scene session open failed: '+String(error),'warn'));const raw=await window.__TAURI_INTERNALS__.invoke('load_scene',{projectPath}),data=JSON.parse(raw);if(data.format!=='roe-scene-preview'||!Array.isArray(data.objects)){blockSaving('Unsupported saved scene document');return}sceneExtras=collectSceneExtras(data);if(data.version>=2&&data.viewport){if(Array.isArray(data.viewport.cameraPosition))camera.position.fromArray(data.viewport.cameraPosition);if(Array.isArray(data.viewport.orbitTarget))orbit.target.fromArray(data.viewport.orbitTarget);if(typeof data.viewport.gridVisible==='boolean')grid.visible=axes.visible=data.viewport.gridVisible;camera.updateProjectionMatrix();orbit.update()}for(const item of data.objects){let o;if(item.primitiveType==='cube'||item.primitiveType==='sphere'||item.primitiveType==='plane'){let g,m;if(item.primitiveType==='cube')g=new THREE.BoxGeometry(1.5,1.5,1.5);else if(item.primitiveType==='sphere')g=new THREE.SphereGeometry(.8,32,20);else g=new THREE.PlaneGeometry(8,8);m=new THREE.MeshStandardMaterial({color:item.primitiveType==='plane'?0x657b94:0x77a8e8,roughness:.68});o=new THREE.Mesh(g,m);o.userData.primitiveType=item.primitiveType}else{o=new THREE.Group();if(item.source){const source=item.source,ext=String(source).split('.').pop().toLowerCase();const asset=preservedModelAsset(source);o.userData.asset=asset;if(!assets.some(a=>a.sourcePath===source))assets.push(asset);loadModelFromSource(source,ext).then(model=>{model.name=item.name||'Object';model.traverse(n=>{if(n.isMesh){n.castShadow=true;n.receiveShadow=true}});o.add(model);asset.root=model;renderAssets();if(selected===o)renderInspector();log('Reloaded imported model: '+source+'.','ok')}).catch(()=>log('Asset reference could not be reloaded; keeping the reference so saving does not erase it: '+source,'warn'))}}o.name=item.name||'Object';o.userData.material=normalizeMaterial(item.material);o.userData.physics=normalizePhysics(item.physics);o.userData.sprite=spriteFromDocument(item.sprite);o.userData.text=textFromDocument(item.text);addObject(o,item.type||'Object',null,item.id??null,item.parent??null);refreshSpritePreview(o);refreshTextPreview(o);if(o.isMesh&&o.userData.material){const c=o.userData.material.baseColor;o.material.color.setRGB(c[0],c[1],c[2])}if(Array.isArray(item.position))o.position.fromArray(item.position);if(Array.isArray(item.rotation))o.rotation.set(...item.rotation);if(Array.isArray(item.scale))o.scale.fromArray(item.scale)}{const byId=new Map(objects.map(o=>[o.userData.id,o]));scene.updateMatrixWorld(true);for(const o of objects){const host=o.userData.parentId!=null?byId.get(o.userData.parentId):null;if(!host||host===o)continue;if(data.version>=3)host.add(o);else host.attach(o)}scene.updateMatrixWorld(true);for(const o of objects)pushTransform(o)}select(objects.length?objects[0]:null);await refreshAssetListing();log('Loaded saved scene layout.','ok');await refreshNativeIds()}catch(error){if(shouldBlockSaveAfterLoadError(error))blockSaving(String(error));else log('No saved scene yet; saving will create it.','ok')}}
 loadSavedScene().then(()=>refreshAssetListing());
 if(projectQuery.get('template')==='2d')toast('2D starter project selected. 2D renderer integration is not implemented yet.');
 if(projectQuery.get('template')==='empty')log('Empty project opened.');

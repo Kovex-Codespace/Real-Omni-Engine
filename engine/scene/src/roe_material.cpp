@@ -252,4 +252,33 @@ bool IsValidSpriteTransform(const Transform& transform, std::string& error) {
     return true;
 }
 
+bool IsValidText2D(const Text2D& text, std::string& error) {
+    if (text.text.empty() || text.text.size() > kMaxTextLength) {
+        error = "text must be between 1 and 256 characters";
+        return false;
+    }
+    for (unsigned char c : text.text) {
+        if (c < 0x20 || c > 0x7e) {
+            error = "text supports printable ASCII only for now "
+                    "(Japanese text is not supported yet)";
+            return false;
+        }
+    }
+    if (!std::isfinite(text.size) || text.size <= 0.0f ||
+        text.size > kMaxSpriteSize) {
+        error = "text size must be finite and in (0, 1000]";
+        return false;
+    }
+    if (text.sort_order < -kMaxSpriteOrder || text.sort_order > kMaxSpriteOrder) {
+        error = "text order must be between -1000000 and 1000000";
+        return false;
+    }
+    if (!IsValidMaterialColor(text.color)) {
+        error = "text color values must be finite and in [0, 1]";
+        return false;
+    }
+    error.clear();
+    return true;
+}
+
 } // namespace roe

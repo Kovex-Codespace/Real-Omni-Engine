@@ -45,6 +45,11 @@ struct PhysicsBody {
     std::size_t document_index = static_cast<std::size_t>(-1);
     Vec3 position{};               // world-space body origin
     Vec3 rotation{};               // Euler orientation in radians (fixed)
+    // 2D plane constraint (v0.7): Z position/velocity stay fixed at the
+    // authored plane, rotation is Z only. Sprite physics opts in
+    // automatically in BuildPhysicsWorldFromDocument.
+    bool plane2d = false;
+    float plane_z = 0.0f;
     RigidBody rigid{};
     Collider collider{};
 };

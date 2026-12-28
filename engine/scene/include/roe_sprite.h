@@ -2,6 +2,7 @@
 
 #include "roe_scene.h"
 
+#include <array>
 #include <cstdint>
 #include <string>
 
@@ -49,5 +50,19 @@ bool IsValidSprite2D(const Sprite2D& sprite, std::string& error);
 // Validates the entity Transform used by a sprite: finite values within the
 // sprite position/rotation/scale caps.
 bool IsValidSpriteTransform(const Transform& transform, std::string& error);
+
+// Minimal 2D text component (v0.7): score / "WIN" style labels drawn through
+// the same overlay path as sprites. size is the glyph height in world units;
+// color is RGBA in [0, 1]. The built-in glyph table covers printable ASCII
+// (letters, digits, symbols) only -- Japanese text is not supported yet and
+// is rejected with a clear error instead of rendering as garbage.
+struct Text2D {
+    std::string text;
+    float size = 1.0f;
+    std::int32_t sort_order = 0;
+    std::array<float, 4> color{1.0f, 1.0f, 1.0f, 1.0f};
+};
+inline constexpr std::size_t kMaxTextLength = 256;
+bool IsValidText2D(const Text2D& text, std::string& error);
 
 } // namespace roe

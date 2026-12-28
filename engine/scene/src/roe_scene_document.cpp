@@ -403,6 +403,7 @@ bool ReadPhysics(const Json* value, SceneDocumentPhysics& out, bool& has_physics
         return true;
     };
     if (!read_bool("static", out.is_static) || !read_bool("useGravity", out.use_gravity) ||
+        !read_bool("plane2d", out.plane2d) ||
         !read_number("mass", out.mass) || !read_number("restitution", out.restitution) ||
         !read_number("friction", out.friction) || !read_number("radius", out.radius)) {
         return false;
@@ -424,8 +425,9 @@ bool ReadPhysics(const Json* value, SceneDocumentPhysics& out, bool& has_physics
     if (!IsValidDocumentPhysics(out, error)) return false;
     if (extra_fields) {
         *extra_fields = CollectExtraFields(
-            *value, {"static", "useGravity", "mass", "restitution", "friction",
-                     "radius", "shape", "velocity", "halfExtents", "offset"});
+            *value, {"static", "useGravity", "plane2d", "mass", "restitution",
+                     "friction", "radius", "shape", "velocity", "halfExtents",
+                     "offset"});
     }
     has_physics = true;
     return true;
@@ -523,6 +525,91 @@ bool ReadSprite(const Json* value, SceneDocumentSprite& out, bool& has_sprite,
         *extra_fields = CollectExtraFields(*value, {"texture", "size", "order"});
     }
     has_sprite = true;
+    return true;
+}
+
+
+bool ValidateDocumentTextObject(const SceneDocumentObject& object, std::string& error) {
+    if (!object.has_text) return true;
+    Text2D text;
+    text.text = object.text.text;
+    text.size = object.text.size;
+    text.sort_order = object.text.sort_order;
+    text.color = object.text.color;
+    if (!IsValidText2D(text, error)) return false;
+    // Same transform caps as sprites: text shares the 2D overlay path.
+    SceneDocumentObject probe = object;
+    probe.has_sprite = true;
+    probe.sprite.texture = "Assets/text.png";
+    probe.sprite.width = 1.0f;
+    probe.sprite.height = 1.0f;
+    if (!ValidateDocumentSpriteObject(probe, error)) {
+        error = "text " + error.substr(error.find(' ') + 1);
+        return false;
+    }
+    return true;
+}
+
+bool ReadText(const Json* value, SceneDocumentText& out, bool& has_text,
+              std::string& error,
+              std::vector<SceneDocumentExtraField>* extra_fields = nullptr) {
+    has_text = false;
+    out = SceneDocumentText{};
+    if (!value || value->kind == Json::Kind::Null) return true;
+    if (value->kind != Json::Kind::Object) {
+        error = "scene object text must be an object or null";
+        return false;
+    }
+    const Json* text = value->Find("text");
+    if (!text || text->kind != Json::Kind::String || text->text.empty()) {
+        error = "text text must be a non-empty string";
+        return false;
+    }
+    out.text = text->text;
+    if (const Json* size = value->Find("size"); size && size->kind != Json::Kind::Null) {
+        if (size->kind != Json::Kind::Number ||
+            !std::isfinite(static_cast<float>(size->number)) ||
+            static_cast<float>(size->number) <= 0.0f ||
+            static_cast<float>(size->number) > kMaxSpriteSize) {
+            error = "text size must be finite and in (0, 1000]";
+            return false;
+        }
+        out.size = static_cast<float>(size->number);
+    }
+    if (const Json* order = value->Find("order"); order && order->kind != Json::Kind::Null) {
+        if (order->kind != Json::Kind::Number || !std::isfinite(order->number) ||
+            std::floor(order->number) != order->number ||
+            order->number < -static_cast<double>(kMaxSpriteOrder) ||
+            order->number > static_cast<double>(kMaxSpriteOrder)) {
+            error = "text order must be a whole number between -1000000 and 1000000";
+            return false;
+        }
+        out.sort_order = static_cast<std::int32_t>(order->number);
+    }
+    if (const Json* color = value->Find("color"); color && color->kind != Json::Kind::Null) {
+        if (color->kind != Json::Kind::Array ||
+            (color->items.size() != 3 && color->items.size() != 4)) {
+            error = "text color must be an array of 3 or 4 numbers";
+            return false;
+        }
+        for (std::size_t i = 0; i < color->items.size(); ++i) {
+            if (color->items[i].kind != Json::Kind::Number ||
+                !std::isfinite(color->items[i].number) ||
+                color->items[i].number < 0.0 || color->items[i].number > 1.0) {
+                error = "text color values must be finite and in [0, 1]";
+                return false;
+            }
+            out.color[i] = static_cast<float>(color->items[i].number);
+        }
+    }
+    Text2D probe;
+    probe.text = out.text; probe.size = out.size;
+    probe.sort_order = out.sort_order; probe.color = out.color;
+    if (!IsValidText2D(probe, error)) return false;
+    if (extra_fields) {
+        *extra_fields = CollectExtraFields(*value, {"text", "size", "order", "color"});
+    }
+    has_text = true;
     return true;
 }
 
@@ -763,7 +850,7 @@ SceneDocumentResult ParseSceneDocument(const std::string& text) {
         object.extra_fields = CollectExtraFields(
             item, {"name", "type", "primitiveType", "position", "rotation",
                    "scale", "source", "parent", "id", "material", "physics",
-                   "sprite"});
+                   "sprite", "text"});
         if (!ReadVec3(item.Find("position"), object.position) ||
             !ReadVec3(item.Find("rotation"), object.rotation_radians) ||
             !ReadVec3(item.Find("scale"), object.scale)) {
@@ -783,6 +870,14 @@ SceneDocumentResult ParseSceneDocument(const std::string& text) {
             return result;
         }
         if (!ValidateDocumentSpriteObject(object, result.error)) {
+            result.error += " on object " + object.name;
+            return result;
+        }
+        if (!ReadText(item.Find("text"), object.text, object.has_text,
+                      result.error, &object.text_extra_fields)) {
+            return result;
+        }
+        if (!ValidateDocumentTextObject(object, result.error)) {
             result.error += " on object " + object.name;
             return result;
         }
@@ -871,6 +966,13 @@ bool SerializeSceneDocument(const SceneDocument& document, std::string& out,
                     return false;
                 }
             }
+            if (obj.has_text) {
+                std::string text_error;
+                if (!ValidateDocumentTextObject(obj, text_error)) {
+                    error = text_error + " on object " + obj.name;
+                    return false;
+                }
+            }
         }
     }
     std::ostringstream stream;
@@ -956,6 +1058,7 @@ bool SerializeSceneDocument(const SceneDocument& document, std::string& out,
                    << ",\n        \"velocity\": ";
             WriteVec3(stream, p.velocity);
             stream << ",\n        \"useGravity\": " << (p.use_gravity ? "true" : "false")
+                   << ",\n        \"plane2d\": " << (p.plane2d ? "true" : "false")
                    << ",\n        \"shape\": \"" << EscapeJson(p.shape) << "\""
                    << ",\n        \"halfExtents\": ";
             WriteVec3(stream, p.half_extents);
@@ -976,6 +1079,19 @@ bool SerializeSceneDocument(const SceneDocument& document, std::string& out,
             bool sprite_first = false;
             WriteExtraFields(stream, obj.sprite_extra_fields, "        ",
                              sprite_first);
+            stream << "\n      }";
+        }
+        if (obj.has_text) {
+            const auto& c = obj.text.color;
+            stream << ",\n      \"text\": {\n"
+                   << "        \"text\": \"" << EscapeJson(obj.text.text)
+                   << "\",\n        \"size\": " << obj.text.size
+                   << ",\n        \"order\": " << obj.text.sort_order
+                   << ",\n        \"color\": [" << c[0] << ", " << c[1] << ", "
+                   << c[2] << ", " << c[3] << "]";
+            bool text_first = false;
+            WriteExtraFields(stream, obj.text_extra_fields, "        ",
+                             text_first);
             stream << "\n      }";
         }
         {
@@ -1141,6 +1257,20 @@ std::vector<Entity> InstantiateSceneDocument(Scene& scene, const SceneDocument& 
             sprite.height = object.sprite.height;
             sprite.sort_order = object.sprite.sort_order;
             entity.AddComponent<Sprite2D>(sprite);
+        }
+        if (object.has_text) {
+            std::string text_error;
+            if (!ValidateDocumentTextObject(object, text_error)) {
+                error = text_error + " on object " + object.name;
+                cleanup();
+                return {};
+            }
+            Text2D text;
+            text.text = object.text.text;
+            text.size = object.text.size;
+            text.sort_order = object.text.sort_order;
+            text.color = object.text.color;
+            entity.AddComponent<Text2D>(text);
         }
         if (object.has_id) by_id[object.id] = i;
     }
