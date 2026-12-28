@@ -136,6 +136,65 @@ fn manifest_path(path: &Path) -> PathBuf {
     path.join("project.roe.json")
 }
 
+/// Write via a temporary file in the same folder, then replace the
+/// target, so a crash or failure mid-write never destroys the previous
+/// file. The temporary file is flushed and synced before the replace.
+fn write_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let next = || COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let temp = parent.join(format!(".{file_name}.tmp-{}-{}", std::process::id(), next()));
+    let write_temp = (|| -> Result<(), String> {
+        let mut file = fs::File::create(&temp)
+            .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
+        file.write_all(bytes)
+            .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
+        file.sync_all()
+            .map_err(|error| format!("Could not finish writing {}: {error}", path.display()))?;
+        Ok(())
+    })();
+    if let Err(error) = write_temp {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    #[cfg(windows)]
+    {
+        // rename does not replace an existing file on Windows, so swap
+        // through a backup name and restore it if the replace fails.
+        let backup = parent.join(format!(".{file_name}.bak-{}-{}", std::process::id(), next()));
+        let had_target = path.exists();
+        if had_target {
+            if let Err(error) = fs::rename(path, &backup) {
+                let _ = fs::remove_file(&temp);
+                return Err(format!("Could not replace {}: {error}", path.display()));
+            }
+        }
+        if let Err(error) = fs::rename(&temp, path) {
+            if had_target {
+                let _ = fs::rename(&backup, path);
+            }
+            let _ = fs::remove_file(&temp);
+            return Err(format!("Could not replace {}: {error}", path.display()));
+        }
+        if had_target {
+            let _ = fs::remove_file(&backup);
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(&temp, path).map_err(|error| {
+            let _ = fs::remove_file(&temp);
+            format!("Could not replace {}: {error}", path.display())
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Persistent native scene session
 //
@@ -156,6 +215,11 @@ fn manifest_path(path: &Path) -> PathBuf {
 #[derive(Default)]
 struct NativeSession {
     handle: Option<usize>,
+    /// Set when loading the saved scene failed. While set, `save_scene`
+    /// refuses to write, so a broken scene file is never overwritten by
+    /// the empty/partial editor state. Cleared by a successful load or
+    /// by opening a fresh native session.
+    load_failed: Option<String>,
     /// Editor stable `id` (persisted in scene documents) -> native bridge id.
     entities: HashMap<u64, u64>,
 }
@@ -193,6 +257,7 @@ fn reset_session(session: &mut NativeSession, name: &str) -> Result<*mut std::ff
         unsafe { RoeScene_Destroy(address as *mut std::ffi::c_void) };
     }
     session.entities.clear();
+    session.load_failed = None;
     let c_name = CString::new(name).map_err(|_| "Scene name contains a NUL byte")?;
     let handle = unsafe { RoeScene_Create(c_name.as_ptr()) };
     if handle.is_null() {
@@ -219,6 +284,7 @@ fn close_native_session(state: &NativeSceneState) {
         unsafe { RoeScene_Destroy(address as *mut std::ffi::c_void) };
     }
     session.entities.clear();
+    session.load_failed = None;
 }
 
 /// Collect every native descendant of `root` (excluding `root` itself).
@@ -717,19 +783,28 @@ fn create_project(
                 serde_json::Value::String("Scenes/MainScene.roe.scene.json".into())
             }
         });
-        fs::write(manifest_path(&root), serde_json::to_vec_pretty(&manifest)?)?;
+        write_file_atomically(&manifest_path(&root), &serde_json::to_vec_pretty(&manifest)?)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
 
         if template != "empty" {
+            // Same document the editor loads and the CLI writes
+            // ("roe-scene-preview" + objects); the old formatVersion /
+            // entities shape could not be read back by the editor.
             let scene = serde_json::json!({
-                "formatVersion": 1,
-                "name": "MainScene",
-                "dimension": template,
-                "entities": []
+                "format": "roe-scene-preview",
+                "version": 2,
+                "viewport": {
+                    "cameraPosition": [8, 6, 10],
+                    "orbitTarget": [0, 0.7, 0],
+                    "gridVisible": true
+                },
+                "objects": []
             });
-            fs::write(
-                root.join("Scenes/MainScene.roe.scene.json"),
-                serde_json::to_vec_pretty(&scene)?,
-            )?;
+            write_file_atomically(
+                &root.join("Scenes/MainScene.roe.scene.json"),
+                &serde_json::to_vec_pretty(&scene)?,
+            )
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
         }
         Ok::<(), Box<dyn std::error::Error>>(())
     })();
@@ -813,6 +888,18 @@ fn save_scene(
     scene_json: String,
 ) -> Result<u32, String> {
     let path = scene_file(&project_path)?;
+    {
+        let session = state
+            .inner
+            .lock()
+            .map_err(|_| "Native scene session is unavailable".to_string())?;
+        if let Some(reason) = &session.load_failed {
+            return Err(format!(
+                "Save blocked: the saved scene could not be loaded ({reason}). \
+                 Fix or remove Scenes/MainScene.roe.scene.json, then reopen the project."
+            ));
+        }
+    }
     let parsed: serde_json::Value = serde_json::from_str(&scene_json)
         .map_err(|error| format!("Invalid scene JSON: {error}"))?;
     let version = parsed.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -831,7 +918,7 @@ fn save_scene(
     let count = sync_document_into_session(&state, objects, Some(&project_path))?;
     let bytes =
         serde_json::to_vec_pretty(&parsed).map_err(|e| format!("Could not encode scene: {e}"))?;
-    fs::write(&path, bytes).map_err(|e| format!("Could not save scene: {e}"))?;
+    write_file_atomically(&path, &bytes).map_err(|e| format!("Could not save scene: {e}"))?;
     Ok(count)
 }
 
@@ -840,7 +927,37 @@ fn load_scene(
     state: tauri::State<NativeSceneState>,
     project_path: String,
 ) -> Result<String, String> {
-    let path = scene_file(&project_path)?;
+    match load_scene_inner(&state, &project_path) {
+        Ok(raw) => {
+            if let Ok(mut session) = state.inner.lock() {
+                session.load_failed = None;
+            }
+            Ok(raw)
+        }
+        Err(error) => {
+            // A missing scene file (empty template) is a fresh start,
+            // not a failure: saving must stay allowed so it can create
+            // the file. Anything else blocks saving until reopened.
+            if !error.starts_with("NO_SCENE_FILE:") {
+                if let Ok(mut session) = state.inner.lock() {
+                    session.load_failed = Some(error.clone());
+                }
+            }
+            Err(error)
+        }
+    }
+}
+
+fn load_scene_inner(
+    state: &NativeSceneState,
+    project_path: &str,
+) -> Result<String, String> {
+    let path = scene_file(project_path)?;
+    if !path.is_file() {
+        return Err(
+            "NO_SCENE_FILE: no saved scene yet (empty template); saving will create it".into(),
+        );
+    }
     let raw = fs::read_to_string(path).map_err(|error| format!("Could not load scene: {error}"))?;
     let parsed: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|error| format!("Saved scene JSON is invalid: {error}"))?;
@@ -857,7 +974,7 @@ fn load_scene(
 
     // Rebuild the persistent native scene from the saved document; the
     // editor keeps using the same session afterwards.
-    let count = sync_document_into_session(&state, objects, Some(&project_path))?;
+    let count = sync_document_into_session(state, objects, Some(project_path))?;
     // Imported models add native node/mesh entities under their editor
     // object, so the native count may exceed the document object count.
     if (count as usize) < objects.len() {
@@ -1357,7 +1474,8 @@ fn save_asset_file(
             return Err("Too many conflicting asset files with this name".into());
         }
     }
-    fs::write(&candidate, &bytes).map_err(|error| format!("Could not save asset file: {error}"))?;
+    write_file_atomically(&candidate, &bytes)
+        .map_err(|error| format!("Could not save asset file: {error}"))?;
     Ok(format!(
         "Assets/{}",
         candidate.file_name().unwrap().to_string_lossy()
@@ -1526,7 +1644,7 @@ fn launch_native_viewport(project_path: String, scene_json: String) -> Result<St
         "roe-native-viewport-{}.scene.json",
         std::process::id()
     ));
-    fs::write(&scene_file_path, &scene_json)
+    write_file_atomically(&scene_file_path, scene_json.as_bytes())
         .map_err(|error| format!("Could not write temporary scene file: {error}"))?;
     std::process::Command::new(&executable)
         .arg("--scene")

@@ -61,13 +61,9 @@ std::string Lower(std::string text) {
 }
 
 bool WriteFile(const fs::path& path, const std::string& content, std::string& error) {
-    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
-    if (!stream) {
-        error = "cannot write " + path.string();
-        return false;
-    }
-    stream << content;
-    if (!stream) {
+    // Same atomic replace as scene saving: a failure mid-write must not
+    // destroy a file that was already there.
+    if (!WriteTextFileAtomically(path.string(), content, error)) {
         error = "cannot write " + path.string();
         return false;
     }

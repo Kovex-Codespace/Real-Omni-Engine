@@ -1,7 +1,15 @@
 #include "roe_scene_document.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <system_error>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
@@ -404,18 +412,93 @@ bool SerializeSceneDocument(const SceneDocument& document, std::string& out,
     return true;
 }
 
+bool WriteTextFileAtomically(const std::string& path, const std::string& content,
+                             std::string& error) {
+    namespace fs = std::filesystem;
+    static std::atomic<unsigned long long> counter{0};
+    const long long pid =
+#ifdef _WIN32
+        static_cast<long long>(_getpid());
+#else
+        static_cast<long long>(getpid());
+#endif
+    const fs::path target(path);
+    const fs::path temp = target.parent_path() /
+        (target.filename().string() + ".tmp-" + std::to_string(pid) + "-" +
+         std::to_string(counter.fetch_add(1)));
+    {
+        std::ofstream output(temp, std::ios::binary | std::ios::trunc);
+        if (!output) {
+            error = "could not write file: " + path;
+            return false;
+        }
+        output << content;
+        output.flush();
+        if (!output) {
+            error = "failed while writing file: " + path;
+            std::error_code ec;
+            fs::remove(temp, ec);
+            return false;
+        }
+        output.close();
+        if (!output) {
+            error = "failed while closing file: " + path;
+            std::error_code ec;
+            fs::remove(temp, ec);
+            return false;
+        }
+    }
+    std::error_code ec;
+#ifdef _WIN32
+    // std::filesystem::rename does not replace an existing file on
+    // Windows, so swap through a backup name and restore on failure.
+    const fs::path backup = target.parent_path() /
+        (target.filename().string() + ".bak-" + std::to_string(pid) + "-" +
+         std::to_string(counter.fetch_add(1)));
+    const bool had_target = fs::exists(target, ec);
+    if (had_target) {
+        fs::rename(target, backup, ec);
+        if (ec) {
+            error = "could not replace file: " + path;
+            std::error_code remove_ec;
+            fs::remove(temp, remove_ec);
+            return false;
+        }
+    }
+    fs::rename(temp, target, ec);
+    if (ec) {
+        if (had_target) {
+            std::error_code restore_ec;
+            fs::rename(backup, target, restore_ec);
+        }
+        error = "could not replace file: " + path;
+        std::error_code remove_ec;
+        fs::remove(temp, remove_ec);
+        return false;
+    }
+    if (had_target) {
+        std::error_code remove_ec;
+        fs::remove(backup, remove_ec);
+    }
+#else
+    fs::rename(temp, target, ec);
+    if (ec) {
+        error = "could not replace file: " + path;
+        std::error_code remove_ec;
+        fs::remove(temp, remove_ec);
+        return false;
+    }
+#endif
+    error.clear();
+    return true;
+}
+
 bool SaveSceneDocumentFile(const std::string& path, const SceneDocument& document,
                            std::string& error) {
     std::string text;
     if (!SerializeSceneDocument(document, text, error)) return false;
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
-    if (!output) {
-        error = "could not write scene file: " + path;
-        return false;
-    }
-    output << text;
-    if (!output) {
-        error = "failed while writing scene file: " + path;
+    if (!WriteTextFileAtomically(path, text, error)) {
+        error = "could not save scene file: " + path + " (" + error + ")";
         return false;
     }
     error.clear();

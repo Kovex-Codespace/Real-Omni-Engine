@@ -42,6 +42,11 @@ bool SerializeSceneDocument(const SceneDocument& document, std::string& out,
                             std::string& error);
 bool SaveSceneDocumentFile(const std::string& path, const SceneDocument& document,
                            std::string& error);
+// Writes text via a temporary file in the same folder, then replaces the
+// target, so a crash or failure mid-write never destroys the previous
+// file. Close failures are reported. Shared by scene saving and the CLI.
+bool WriteTextFileAtomically(const std::string& path, const std::string& content,
+                             std::string& error);
 // Builds native entities (hierarchy and Material components included) for
 // every document object. Returns entities parallel to document.objects;
 // invalid on failure.

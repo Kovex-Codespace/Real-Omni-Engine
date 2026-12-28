@@ -115,12 +115,15 @@ fn main() {
         .std("c++20")
         .include("../../engine/scene/include")
         .file("../../engine/scene/src/roe_scene.cpp")
+        .file("../../engine/scene/src/roe_material.cpp")
         .file("../../engine/scene/src/roe_scene_c_api.cpp")
         .compile("roe_scene_native");
     for path in [
         "../../engine/scene/include/roe_scene.h",
         "../../engine/scene/include/roe_scene_c_api.h",
         "../../engine/scene/src/roe_scene.cpp",
+        "../../engine/scene/include/roe_material.h",
+        "../../engine/scene/src/roe_material.cpp",
         "../../engine/scene/src/roe_scene_c_api.cpp",
         "../../engine/scene/src/roe_scene_bridge_internal.h",
         "../../engine/assets/include/roe_assets_c_api.h",
