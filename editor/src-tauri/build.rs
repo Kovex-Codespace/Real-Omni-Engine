@@ -113,6 +113,7 @@ fn main() {
     cc::Build::new()
         .cpp(true)
         .std("c++20")
+        .flag_if_supported("/utf-8")
         .include("../../engine/scene/include")
         .include("../../engine/physics/include")
         .file("../../engine/scene/src/roe_scene.cpp")
@@ -157,6 +158,7 @@ fn main() {
             build
                 .cpp(true)
                 .std("c++20")
+                .flag_if_supported("/utf-8")
                 .include("../../engine/scene/include")
                 .include("../../engine/assets/include")
                 .file("../../engine/assets/src/roe_asset_importer.cpp")
@@ -169,7 +171,29 @@ fn main() {
             for dir in &paths.lib_dirs {
                 println!("cargo:rustc-link-search=native={}", dir.display());
             }
-            println!("cargo:rustc-link-lib=assimp");
+            // Library file name differs by platform/packaging: libassimp.so,
+            // libassimp.dylib, assimp.lib, assimp-vc143-mt.lib (vcpkg), ...
+            let mut link_name = "assimp".to_string();
+            'search: for dir in &paths.lib_dirs {
+                if let Ok(entries) = std::fs::read_dir(dir) {
+                    for entry in entries.flatten() {
+                        let file = entry.file_name().to_string_lossy().to_string();
+                        let stem = file
+                            .strip_suffix(".lib")
+                            .or_else(|| file.strip_suffix(".a"))
+                            .or_else(|| file.strip_suffix(".dylib"))
+                            .or_else(|| file.strip_suffix(".so"));
+                        if let Some(stem) = stem {
+                            let name = stem.strip_prefix("lib").unwrap_or(stem);
+                            if name == "assimp" || name.starts_with("assimp-") || name.starts_with("assimp_") {
+                                link_name = name.to_string();
+                                break 'search;
+                            }
+                        }
+                    }
+                }
+            }
+            println!("cargo:rustc-link-lib={link_name}");
         }
         None => {
             println!(
@@ -178,6 +202,7 @@ fn main() {
             cc::Build::new()
                 .cpp(true)
                 .std("c++20")
+                .flag_if_supported("/utf-8")
                 .include("../../engine/assets/include")
                 .file("../../engine/assets/src/roe_assets_c_api_stub.cpp")
                 .compile("roe_assets_native");

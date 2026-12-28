@@ -37,6 +37,11 @@ void Scene::DestroyIndex(std::uint32_t i) noexcept{
 void Scene::Clear() noexcept{for(std::uint32_t i=0;i<slots_.size();++i)if(slots_[i].alive)DestroyIndex(i);}
 Entity Scene::FindEntity(EntityId id) noexcept{return IsAlive(id)?Entity(this,id):Entity{};}
 Entity Scene::FindEntity(EntityId id) const noexcept{return IsAlive(id)?Entity(const_cast<Scene*>(this),id):Entity{};}
+std::vector<Entity> Scene::Entities() const{
+ std::vector<Entity> out;out.reserve(alive_count_);
+ for(std::uint32_t i=0;i<slots_.size();++i)if(slots_[i].alive)out.push_back(Entity(const_cast<Scene*>(this),{i,slots_[i].generation}));
+ return out;
+}
 bool Scene::IsAlive(EntityId id) const noexcept{return id.IsValid()&&id.index<slots_.size()&&slots_[id.index].alive&&slots_[id.index].generation==id.generation;}
 Scene::Slot* Scene::GetSlot(EntityId id) noexcept{return IsAlive(id)?&slots_[id.index]:nullptr;}
 const Scene::Slot* Scene::GetSlot(EntityId id) const noexcept{return IsAlive(id)?&slots_[id.index]:nullptr;}

@@ -358,6 +358,174 @@ int main() {
     require(!roe::SerializeSceneDocument(broken, serialized, serialize_error),
             "non-finite transform refused at serialize");
 
+    // 2D sprites (v0.7): parse, instantiate, save and reload preserve
+    // texture, size, order, position and rotation; old files load unchanged.
+    const std::string sprite_json = R"({
+      "format": "roe-scene-preview", "version": 3,
+      "objects": [
+        {"name": "Backdrop", "type": "Sprite2D", "position": [0, 0, 0],
+         "rotation": [0, 0, 0], "scale": [1, 1, 1], "id": 20,
+         "sprite": {"texture": "Assets/background.png", "size": [8, 4.5], "order": -5,
+                    "futureSprite": "keep"}},
+        {"name": "Player", "type": "Sprite2D", "position": [1.5, -2, 0],
+         "rotation": [0, 0, 0.7853982], "scale": [1, 1, 1], "id": 21,
+         "sprite": {"texture": "Assets/player.jpg", "size": [2, 2], "order": 10}}
+      ]})";
+    const auto sprite_parsed = roe::ParseSceneDocument(sprite_json);
+    require(sprite_parsed.success, "sprite scene parses");
+    require(sprite_parsed.document.objects.size() == 2, "two sprite objects parsed");
+    require(sprite_parsed.document.objects[0].has_sprite &&
+                sprite_parsed.document.objects[0].sprite.texture == "Assets/background.png" &&
+                near(sprite_parsed.document.objects[0].sprite.width, 8.0f) &&
+                near(sprite_parsed.document.objects[0].sprite.height, 4.5f) &&
+                sprite_parsed.document.objects[0].sprite.sort_order == -5,
+            "sprite texture, size and order parsed");
+    require(sprite_parsed.document.objects[1].has_sprite &&
+                near(sprite_parsed.document.objects[1].position.x, 1.5f) &&
+                near(sprite_parsed.document.objects[1].rotation_radians.z, 0.7853982f),
+            "sprite transform parsed");
+    {
+        roe::Scene sprite_scene("SpriteDoc");
+        const auto sprite_entities =
+            roe::InstantiateSceneDocument(sprite_scene, sprite_parsed.document, error);
+        require(sprite_entities.size() == 2 && error.empty(), "sprite scene instantiates");
+        const auto* backdrop = sprite_entities[0].GetComponent<roe::Sprite2D>();
+        const auto* player = sprite_entities[1].GetComponent<roe::Sprite2D>();
+        require(backdrop != nullptr && backdrop->texture == "Assets/background.png" &&
+                    near(backdrop->width, 8.0f) && near(backdrop->height, 4.5f) &&
+                    backdrop->sort_order == -5,
+                "sprite component instantiates with document values");
+        require(player != nullptr && player->sort_order == 10 &&
+                    near(player->width, 2.0f) &&
+                    near(sprite_entities[1].LocalTransform()->rotation.z, 45.0f),
+                "sprite transform and order instantiate");
+    }
+    {
+        const fs::path sprite_project = fs::temp_directory_path() / "roe-sprite-doc-tests";
+        fs::remove_all(sprite_project);
+        fs::create_directories(sprite_project / "Assets");
+        { std::ofstream(sprite_project / "Assets" / "background.png", std::ios::binary) << "x"; }
+        const fs::path sprite_path = sprite_project / "sprite.roe.scene.json";
+        require(roe::SaveSceneDocumentFile(sprite_path.string(), sprite_parsed.document, error),
+                "save sprite scene document");
+        const auto sprite_reloaded = roe::LoadSceneDocumentFile(sprite_path.string());
+        require(sprite_reloaded.success && sprite_reloaded.document.objects.size() == 2,
+                "reload sprite scene document");
+        const auto& before0 = sprite_parsed.document.objects[0];
+        const auto& after0 = sprite_reloaded.document.objects[0];
+        const auto& before1 = sprite_parsed.document.objects[1];
+        const auto& after1 = sprite_reloaded.document.objects[1];
+        require(after0.has_sprite && after0.sprite.texture == before0.sprite.texture &&
+                    after0.sprite.width == before0.sprite.width &&
+                    after0.sprite.height == before0.sprite.height &&
+                    after0.sprite.sort_order == before0.sprite.sort_order &&
+                    after0.position.x == before0.position.x &&
+                    after0.position.y == before0.position.y &&
+                    after0.rotation_radians.z == before0.rotation_radians.z,
+                "first sprite is identical after save/reload");
+        require(after1.has_sprite && after1.sprite.texture == before1.sprite.texture &&
+                    after1.sprite.width == before1.sprite.width &&
+                    after1.sprite.height == before1.sprite.height &&
+                    after1.sprite.sort_order == before1.sprite.sort_order &&
+                    after1.position.x == before1.position.x &&
+                    after1.position.y == before1.position.y &&
+                    after1.rotation_radians.z == before1.rotation_radians.z,
+                "second sprite is identical after save/reload");
+        std::string serialized_once, serialized_twice;
+        require(roe::SerializeSceneDocument(sprite_parsed.document, serialized_once, error) &&
+                    roe::SerializeSceneDocument(sprite_reloaded.document, serialized_twice,
+                                                error) &&
+                    serialized_once == serialized_twice,
+                "sprite scene serializes identically after reload");
+        require(serialized_once.find("\"sprite\"") != std::string::npos &&
+                    serialized_once.find("\"futureSprite\": \"keep\"") != std::string::npos &&
+                    serialized_once.find("\"version\": 3") != std::string::npos,
+                "sprite is written and unknown sprite fields survive save");
+        // Old documents without a sprite still load and gain no sprite key.
+        const auto old = roe::ParseSceneDocument(
+            R"({"format":"roe-scene-preview","version":2,"objects":[{"name":"Cube","position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}]})");
+        require(old.success && !old.document.objects[0].has_sprite,
+                "old document without sprite loads unchanged");
+        std::string old_out;
+        require(roe::SerializeSceneDocument(old.document, old_out, error) &&
+                    old_out.find("\"sprite\"") == std::string::npos,
+                "old document does not gain a sprite on save");
+        // Legacy world-space document with a sprite migrates without losing it.
+        const auto legacy_sprite = roe::ParseSceneDocument(R"({
+          "format":"roe-scene-preview","version":2,"objects":[
+            {"name":"Parent","position":[10,0,0],"rotation":[0,0,0],"scale":[1,1,1],"id":1},
+            {"name":"ChildSprite","position":[12,1,0],"rotation":[0,0,0],"scale":[1,1,1],"id":2,"parent":1,
+             "sprite":{"texture":"Assets/hero.png","size":[1,2],"order":3}}]})");
+        require(legacy_sprite.success && legacy_sprite.document.objects[1].has_sprite &&
+                    legacy_sprite.document.objects[1].sprite.sort_order == 3 &&
+                    near(legacy_sprite.document.objects[1].position.x, 2.0f),
+                "legacy document migrates while keeping sprite data");
+        fs::remove_all(sprite_project);
+    }
+    // Broken sprite references and values are rejected with clear errors.
+    auto reject_sprite = [](const std::string& sprite_text, const char* needle) {
+        const auto parsed_doc = roe::ParseSceneDocument(
+            R"({"format":"roe-scene-preview","version":3,"objects":[{"name":"S","sprite":)" + sprite_text + R"(}]})");
+        require(!parsed_doc.success, "broken sprite rejected");
+        if (needle) require(parsed_doc.error.find(needle) != std::string::npos,
+                            "sprite error names the problem");
+    };
+    reject_sprite(R"({"texture":"../secret.png"})", "outside");
+    reject_sprite(R"({"texture":"/abs/secret.png"})", "outside");
+    reject_sprite(R"({"texture":"C:\\secret.png"})", "outside");
+    reject_sprite(R"({"texture":"Assets/../secret.png"})", "outside");
+    reject_sprite(R"({"texture":""})", "sprite texture");
+    reject_sprite(R"({"texture":123})", "sprite texture");
+    reject_sprite(R"({"texture":"Assets/sprite.tga"})", "unsupported");
+    reject_sprite(R"({"texture":null})", "sprite texture");
+    reject_sprite(R"("not-an-object")", "sprite");
+    reject_sprite(R"({"texture":"Assets/a.png","size":[0,1]})", "sprite size");
+    reject_sprite(R"({"texture":"Assets/a.png","size":[-1,1]})", "sprite size");
+    reject_sprite(R"({"texture":"Assets/a.png","size":[1e300,1]})", "sprite size");
+    reject_sprite(R"({"texture":"Assets/a.png","size":[1001,1]})", "sprite size");
+    reject_sprite(R"({"texture":"Assets/a.png","size":[1]})", "sprite size");
+    reject_sprite(R"({"texture":"Assets/a.png","size":["x",1]})", "sprite size");
+    reject_sprite(R"({"texture":"Assets/a.png","order":1.5})", "sprite order");
+    reject_sprite(R"({"texture":"Assets/a.png","order":1e30})", "sprite order");
+    reject_sprite(R"({"texture":"Assets/a.png","order":1000001})", "sprite order");
+    reject_sprite(R"({"texture":"Assets/a.png","order":"front"})", "sprite order");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":3,"objects":[{"name":"S","position":[1e30,0,0],"sprite":{"texture":"Assets/a.png"}}]})")
+                 .success,
+            "non-finite sprite position rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":3,"objects":[{"name":"S","rotation":[0,0,1e30],"sprite":{"texture":"Assets/a.png"}}]})")
+                 .success,
+            "out-of-range sprite rotation rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":3,"objects":[{"name":"S","scale":[1e30,1,1],"sprite":{"texture":"Assets/a.png"}}]})")
+                 .success,
+            "out-of-range sprite scale rejected");
+    // A broken sprite constructed programmatically is refused on save.
+    {
+        roe::SceneDocument bad_sprite_doc;
+        bad_sprite_doc.version = 3;
+        roe::SceneDocumentObject bad_obj;
+        bad_obj.name = "BadSprite";
+        bad_obj.has_sprite = true;
+        bad_obj.sprite.texture = "../outside.png";
+        bad_sprite_doc.objects.push_back(bad_obj);
+        std::string bad_out, bad_error;
+        require(!roe::SerializeSceneDocument(bad_sprite_doc, bad_out, bad_error) &&
+                    bad_error.find("outside") != std::string::npos,
+                "sprite escaping reference refused at serialize");
+        bad_obj.sprite.texture = "Assets/a.png";
+        bad_obj.sprite.width = std::numeric_limits<float>::infinity();
+        bad_sprite_doc.objects[0] = bad_obj;
+        require(!roe::SerializeSceneDocument(bad_sprite_doc, bad_out, bad_error),
+                "non-finite sprite size refused at serialize");
+        bad_obj.sprite.width = 1.0f;
+        bad_obj.rotation_radians.z = 1e30f;
+        bad_sprite_doc.objects[0] = bad_obj;
+        require(!roe::SerializeSceneDocument(bad_sprite_doc, bad_out, bad_error),
+                "out-of-range sprite rotation refused at serialize");
+    }
+
     // Failed instantiation leaves no ghost entities behind.
     require(orphan_scene.EntityCount() == 0,
             "failed instantiation cleans up created entities");

@@ -39,7 +39,9 @@ Exit codes: `0` success, `1` runtime/validation failure, `2` usage error.
   must resolve inside `<project>/Assets/` (symlinks escaping the
   project are rejected), exist as regular files, and decode as images.
   Models are imported and their embedded/bundled material textures are
-  validated the same way.
+  validated the same way. 2D sprite textures (`sprite.texture`,
+  `.png`/`.jpg`/`.jpeg`/`.bmp`/`.ppm`) must also resolve inside
+  `<project>/Assets/` and decode; escaping references always fail.
 - `roe import <model-file> --project <dir>` copies a `.glb`, `.gltf`
   or `.fbx` model into `<project>/Assets/` (identical bytes are
   reused, name collisions get a `-2`, `-3`, ... suffix) and prints
