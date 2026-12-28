@@ -66,6 +66,7 @@ struct SceneDocumentSpriteAnimation {
     float fps = 12.0f;
     bool loop = true;
     bool playing = true;
+};
 // Optional 2D text data (v0.7). Stored as a "text" object; older files
 // without it load unchanged and older readers keep it verbatim.
 struct SceneDocumentText {
