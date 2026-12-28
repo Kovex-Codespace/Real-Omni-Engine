@@ -40,6 +40,7 @@ struct VulkanBackend::Impl {
     VkRenderPass render_pass = VK_NULL_HANDLE;
     VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
+    VkPipeline overlay_pipeline = VK_NULL_HANDLE; // 2D sprites: no depth test, alpha blend
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory image_memory = VK_NULL_HANDLE;
     VkImageView image_view = VK_NULL_HANDLE;
@@ -73,6 +74,7 @@ struct VulkanBackend::Impl {
     bool swapchain_dirty = false;
     VkRenderPass present_render_pass = VK_NULL_HANDLE;
     VkPipeline present_pipeline = VK_NULL_HANDLE;
+    VkPipeline present_overlay_pipeline = VK_NULL_HANDLE;
     std::vector<VkImage> swapchain_images;
     std::vector<VkImageView> swapchain_views;
     std::vector<VkFramebuffer> swapchain_framebuffers;
@@ -203,10 +205,14 @@ struct VulkanBackend::Impl {
     // target (R8G8B8A8, LOAD, stays COLOR_ATTACHMENT) and the swapchain
     // (surface format, CLEAR, ends in PRESENT_SRC). Same shaders and vertex
     // layout, so meshes and push constants are shared between both modes.
+    // overlay == false: depth-tested 3D pass. overlay == true: 2D sprite pass
+    // with depth test/write disabled and straight alpha blending, so the draw
+    // list order (back-to-front sprite order) decides what appears on top.
     bool CreateGraphicsPipeline(VkFormat color_format, VkAttachmentLoadOp load_op,
                                 VkImageLayout initial_layout, VkImageLayout final_layout,
                                 VkRenderPass& out_render_pass,
-                                VkPipeline& out_pipeline) noexcept {
+                                VkPipeline& out_pipeline, bool overlay = false,
+                                bool create_render_pass = true) noexcept {
         VkShaderModuleCreateInfo module_info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         module_info.codeSize = sizeof(kRoetriangle_vertSpv);
         module_info.pCode = kRoetriangle_vertSpv;
@@ -262,7 +268,10 @@ struct VulkanBackend::Impl {
         pass_info.pSubpasses = &subpass;
         pass_info.dependencyCount = 1;
         pass_info.pDependencies = &dependency;
-        bool ok = vkCreateRenderPass(device, &pass_info, nullptr, &out_render_pass) == VK_SUCCESS;
+        // The overlay pipeline reuses the render pass made for the main
+        // pipeline; only one call per render pass creates it.
+        bool ok = !create_render_pass ||
+                  vkCreateRenderPass(device, &pass_info, nullptr, &out_render_pass) == VK_SUCCESS;
 
         VkPipelineShaderStageCreateInfo stages[2]{};
         for (auto& stage : stages) stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -297,14 +306,23 @@ struct VulkanBackend::Impl {
         VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
         multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
         VkPipelineDepthStencilStateCreateInfo depth_state{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        depth_state.depthTestEnable = VK_TRUE;
-        depth_state.depthWriteEnable = VK_TRUE;
+        depth_state.depthTestEnable = overlay ? VK_FALSE : VK_TRUE;
+        depth_state.depthWriteEnable = overlay ? VK_FALSE : VK_TRUE;
         depth_state.depthCompareOp = VK_COMPARE_OP_LESS;
         depth_state.depthBoundsTestEnable = VK_FALSE;
         depth_state.stencilTestEnable = VK_FALSE;
         VkPipelineColorBlendAttachmentState blend_attachment{};
         blend_attachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                           VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        if (overlay) {
+            blend_attachment.blendEnable = VK_TRUE;
+            blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+            blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            blend_attachment.colorBlendOp = VK_BLEND_OP_ADD;
+            blend_attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            blend_attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            blend_attachment.alphaBlendOp = VK_BLEND_OP_ADD;
+        }
         VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
         blend.attachmentCount = 1;
         blend.pAttachments = &blend_attachment;
@@ -385,12 +403,19 @@ struct VulkanBackend::Impl {
             if (device) vkDeviceWaitIdle(device);
             DestroySwapchain(); // framebuffers reference the old render pass
             if (present_pipeline) vkDestroyPipeline(device, present_pipeline, nullptr);
+            if (present_overlay_pipeline) vkDestroyPipeline(device, present_overlay_pipeline, nullptr);
             if (present_render_pass) vkDestroyRenderPass(device, present_render_pass, nullptr);
-            present_pipeline = VK_NULL_HANDLE; present_render_pass = VK_NULL_HANDLE;
+            present_pipeline = VK_NULL_HANDLE; present_overlay_pipeline = VK_NULL_HANDLE;
+            present_render_pass = VK_NULL_HANDLE;
             if (!CreateGraphicsPipeline(format, VK_ATTACHMENT_LOAD_OP_CLEAR,
                                         VK_IMAGE_LAYOUT_UNDEFINED,
                                         VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                                        present_render_pass, present_pipeline))
+                                        present_render_pass, present_pipeline) ||
+                !CreateGraphicsPipeline(format, VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                        VK_IMAGE_LAYOUT_UNDEFINED,
+                                        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                                        present_render_pass, present_overlay_pipeline, true,
+                                        false))
                 return false;
             swapchain_format = format;
         }
@@ -554,9 +579,11 @@ struct VulkanBackend::Impl {
                 frame_commands[i] = VK_NULL_HANDLE; // freed with the command pool
             }
             if (present_pipeline) vkDestroyPipeline(device, present_pipeline, nullptr);
+            if (present_overlay_pipeline) vkDestroyPipeline(device, present_overlay_pipeline, nullptr);
             if (present_render_pass) vkDestroyRenderPass(device, present_render_pass, nullptr);
         }
-        present_pipeline = VK_NULL_HANDLE; present_render_pass = VK_NULL_HANDLE;
+        present_pipeline = VK_NULL_HANDLE; present_overlay_pipeline = VK_NULL_HANDLE;
+        present_render_pass = VK_NULL_HANDLE;
         swapchain_format = VK_FORMAT_UNDEFINED;
         if (surface && instance) vkDestroySurfaceKHR(instance, surface, nullptr);
         surface = VK_NULL_HANDLE; present_queue = VK_NULL_HANDLE;
@@ -579,6 +606,7 @@ struct VulkanBackend::Impl {
         }
         textures.clear(); free_textures.clear(); default_white_texture = {};
         if (device && pipeline) vkDestroyPipeline(device, pipeline, nullptr);
+        if (device && overlay_pipeline) vkDestroyPipeline(device, overlay_pipeline, nullptr);
         if (device && pipeline_layout) vkDestroyPipelineLayout(device, pipeline_layout, nullptr);
         if (device && descriptor_pool) vkDestroyDescriptorPool(device, descriptor_pool, nullptr);
         if (device && texture_sampler) vkDestroySampler(device, texture_sampler, nullptr);
@@ -590,7 +618,8 @@ struct VulkanBackend::Impl {
         if (instance) vkDestroyInstance(instance, nullptr);
         instance = VK_NULL_HANDLE; physical_device = VK_NULL_HANDLE;
         device = VK_NULL_HANDLE; queue = VK_NULL_HANDLE; command_pool = VK_NULL_HANDLE;
-        pipeline = VK_NULL_HANDLE; pipeline_layout = VK_NULL_HANDLE; render_pass = VK_NULL_HANDLE;
+        pipeline = VK_NULL_HANDLE; overlay_pipeline = VK_NULL_HANDLE;
+        pipeline_layout = VK_NULL_HANDLE; render_pass = VK_NULL_HANDLE;
         descriptor_pool = VK_NULL_HANDLE; texture_sampler = VK_NULL_HANDLE;
         descriptor_set_layout = VK_NULL_HANDLE;
         initialized = false; device_name[0] = '\0';
@@ -671,6 +700,7 @@ struct BatchDrawItem {
     VkDescriptorSet descriptor_set = VK_NULL_HANDLE;
     std::uint32_t index_count = 0;
     DrawPushConstants constants{};
+    VkPipeline pipeline = VK_NULL_HANDLE;
 };
 struct BatchDrawContext {
     VkImage image;
@@ -701,7 +731,12 @@ void record_batch(VkCommandBuffer command, void* opaque) {
     vkCmdSetViewport(command, 0, 1, &viewport);
     vkCmdSetScissor(command, 0, 1, &scissor);
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, c.pipeline);
+    VkPipeline bound_pipeline = c.pipeline;
     for (const auto& draw : *c.draws) {
+        if (draw.pipeline != bound_pipeline) {
+            vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, draw.pipeline);
+            bound_pipeline = draw.pipeline;
+        }
         vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, c.layout, 0, 1,
                                 &draw.descriptor_set, 0, nullptr);
         vkCmdPushConstants(command, c.layout,
@@ -844,7 +879,11 @@ bool VulkanBackend::Impl::InitializeDevice(VkSurfaceKHR surface) noexcept {
         !s.CreateGraphicsPipeline(VK_FORMAT_R8G8B8A8_UNORM, VK_ATTACHMENT_LOAD_OP_LOAD,
                                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                                  s.render_pass, s.pipeline))
+                                  s.render_pass, s.pipeline) ||
+        !s.CreateGraphicsPipeline(VK_FORMAT_R8G8B8A8_UNORM, VK_ATTACHMENT_LOAD_OP_LOAD,
+                                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                  s.render_pass, s.overlay_pipeline, true, false))
         return false;
     static constexpr std::uint8_t kWhitePixel[4] = {255, 255, 255, 255};
     s.default_white_texture = s.CreateTextureInternal(kWhitePixel, 1, 1);
@@ -934,6 +973,7 @@ PresentResult VulkanBackend::PresentMeshes(const MeshDraw* draws, std::uint32_t 
         VkDescriptorSet descriptor_set;
         std::uint32_t index_count;
         DrawPushConstants constants;
+        VkPipeline pipeline;
     };
     std::vector<Item> items;
     try {
@@ -952,7 +992,8 @@ PresentResult VulkanBackend::PresentMeshes(const MeshDraw* draws, std::uint32_t 
                 if (!std::isfinite(draws[i].model[m])) return PresentResult::Failed;
             for (std::size_t c = 0; c < 4; ++c)
                 if (!valid_color(draws[i].base_color[c])) return PresentResult::Failed;
-            Item item{slot.vertex_buffer, slot.index_buffer, descriptor, slot.index_count, {}};
+            Item item{slot.vertex_buffer, slot.index_buffer, descriptor, slot.index_count, {},
+                      draws[i].overlay2d ? s.present_overlay_pipeline : s.present_pipeline};
             MultiplyMat4(view_projection, draws[i].model.data(), item.constants.mvp);
             for (std::size_t c = 0; c < 4; ++c)
                 item.constants.base_color[c] = draws[i].base_color[c];
@@ -995,7 +1036,12 @@ PresentResult VulkanBackend::PresentMeshes(const MeshDraw* draws, std::uint32_t 
     vkCmdSetViewport(command, 0, 1, &viewport);
     vkCmdSetScissor(command, 0, 1, &scissor);
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, s.present_pipeline);
+    VkPipeline bound_present_pipeline = s.present_pipeline;
     for (const auto& item : items) {
+        if (item.pipeline != bound_present_pipeline) {
+            vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, item.pipeline);
+            bound_present_pipeline = item.pipeline;
+        }
         vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipeline_layout, 0, 1,
                                 &item.descriptor_set, 0, nullptr);
         vkCmdPushConstants(command, s.pipeline_layout,
@@ -1504,6 +1550,7 @@ bool VulkanBackend::RenderIndexedMeshes(const MeshDraw* draws, std::uint32_t dra
             item.index_buffer = slot.index_buffer;
             item.descriptor_set = descriptor;
             item.index_count = slot.index_count;
+            item.pipeline = draws[i].overlay2d ? s.overlay_pipeline : s.pipeline;
             MultiplyMat4(view_projection, draws[i].model.data(), item.constants.mvp);
             for (std::size_t c = 0; c < 4; ++c)
                 item.constants.base_color[c] = draws[i].base_color[c];

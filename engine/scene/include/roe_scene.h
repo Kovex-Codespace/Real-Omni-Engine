@@ -39,6 +39,8 @@ public:
  Scene(Scene&&)=delete; Scene& operator=(Scene&&)=delete;
  Entity CreateEntity(const char* name="Entity"); bool DestroyEntity(Entity) noexcept; void Clear() noexcept;
  Entity FindEntity(EntityId) noexcept; Entity FindEntity(EntityId) const noexcept;
+ // Alive entities in slot order (used by scene-wide passes such as 2D sprite collection).
+ std::vector<Entity> Entities() const;
  std::size_t EntityCount() const noexcept{return alive_count_;}
  const char* Name() const noexcept{return name_.c_str();} void SetName(const char*);
 private:

@@ -1,6 +1,7 @@
 #pragma once
 #include "roe_material.h"
 #include "roe_scene.h"
+#include "roe_sprite.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -36,6 +37,18 @@ struct SceneDocumentPhysics {
     float radius = 0.5f;
     Vec3 offset{};
 };
+// Optional 2D sprite data (v0.7 2D foundation). Stored as a "sprite" object
+// on the scene object; documents without it (every older file) load
+// unchanged, and older readers keep it verbatim through extra_fields, so the
+// document version stays 3. Position and rotation come from the object
+// transform (rotation is radians, Z is the 2D rotation); size and order live
+// here. texture is a portable reference inside the project Assets/ folder.
+struct SceneDocumentSprite {
+    std::string texture;
+    float width = 1.0f;
+    float height = 1.0f;
+    std::int32_t sort_order = 0;
+};
 struct SceneDocumentObject {
     std::uint64_t id = 0;
     bool has_id = false;
@@ -52,9 +65,12 @@ struct SceneDocumentObject {
     bool has_material = false;
     SceneDocumentPhysics physics{};
     bool has_physics = false;
+    SceneDocumentSprite sprite{};
+    bool has_sprite = false;
     std::vector<SceneDocumentExtraField> extra_fields;
     std::vector<SceneDocumentExtraField> material_extra_fields;
     std::vector<SceneDocumentExtraField> physics_extra_fields;
+    std::vector<SceneDocumentExtraField> sprite_extra_fields;
 };
 struct SceneDocument {
     int version = 0;

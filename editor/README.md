@@ -45,7 +45,7 @@ The browser-only preview cannot write arbitrary project folders. It stores previ
 
 ## Current project template status
 
-The project manifest and scene starter are created for each template. The 2D template is currently a project/scene format starter; a dedicated native 2D renderer and 2D editor tools are not implemented yet. The 3D scene editor remains a Three.js browser/WebView preview and is not yet connected to the C++ scene and Vulkan renderer. In the Tauri desktop app, Save Scene writes the current supported scene layout to `Scenes/Main.rsc`, and reopening the project restores primitive objects and transforms. Imported model files are not copied into `Assets/` yet; their references are saved, but the user must re-import those files after reopening. Browser preview exports a JSON file instead of writing into arbitrary folders.
+The project manifest and scene starter are created for each template. The engine now has a native 2D sprite foundation (scene component, save/reload, Vulkan sprite drawing); the 2D template is still a project/scene format starter and editor 2D authoring tools are not implemented yet. The 3D scene editor remains a Three.js browser/WebView preview and is not yet connected to the C++ scene and Vulkan renderer. In the Tauri desktop app, Save Scene writes the current supported scene layout to `Scenes/Main.rsc`, and reopening the project restores primitive objects and transforms. Imported model files are not copied into `Assets/` yet; their references are saved, but the user must re-import those files after reopening. Browser preview exports a JSON file instead of writing into arbitrary folders.
 
 ## Native shell boundary
 

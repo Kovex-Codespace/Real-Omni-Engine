@@ -1,6 +1,7 @@
 #include "roe_scene_c_api.h"
 #include "roe_material.h"
 #include "roe_scene.h"
+#include "roe_sprite.h"
 #include <cstring>
 #include "roe_scene_bridge_internal.h"
 namespace {
@@ -75,6 +76,34 @@ int RoeScene_GetMaterial(RoeSceneHandle h,RoeSceneEntity id,float* r,float* g,fl
  if(b)*b=material->base_color[2];if(a)*a=material->base_color[3];
  if(texture_out&&texture_capacity>0){
   const std::string& texture=material->base_color_texture;
+  std::size_t n=texture.size()<texture_capacity-1?texture.size():texture_capacity-1;
+  std::memcpy(texture_out,texture.data(),n);texture_out[n]='\0';
+ }
+ return 1;
+}
+int RoeScene_SetSprite(RoeSceneHandle h,RoeSceneEntity id,const char* texture,float width,float height,int32_t sort_order){
+ auto e=entity(get(h),id);if(!e)return 0;
+ roe::Sprite2D sprite;sprite.width=width;sprite.height=height;sprite.sort_order=sort_order;
+ if(texture)sprite.texture=texture;
+ std::string error;
+ if(!roe::IsValidSprite2D(sprite,error))return 0;
+ try{
+  if(auto* existing=e.GetComponent<roe::Sprite2D>())*existing=sprite;
+  else e.AddComponent<roe::Sprite2D>(sprite);
+ }catch(...){return 0;}
+ return 1;
+}
+int RoeScene_ClearSprite(RoeSceneHandle h,RoeSceneEntity id){
+ auto e=entity(get(h),id);if(!e)return 0;
+ e.RemoveComponent<roe::Sprite2D>();return 1;
+}
+int RoeScene_GetSprite(RoeSceneHandle h,RoeSceneEntity id,char* texture_out,uint32_t texture_capacity,float* width,float* height,int32_t* sort_order){
+ auto e=entity(get(h),id);if(!e)return 0;
+ const auto* sprite=e.GetComponent<roe::Sprite2D>();if(!sprite)return 0;
+ if(width)*width=sprite->width;if(height)*height=sprite->height;
+ if(sort_order)*sort_order=sprite->sort_order;
+ if(texture_out&&texture_capacity>0){
+  const std::string& texture=sprite->texture;
   std::size_t n=texture.size()<texture_capacity-1?texture.size():texture_capacity-1;
   std::memcpy(texture_out,texture.data(),n);texture_out[n]='\0';
  }

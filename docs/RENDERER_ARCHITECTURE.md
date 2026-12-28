@@ -35,10 +35,19 @@ Implemented execution path:
 
 The automated tests clear a 64x64 target, draw indexed meshes, verify transformed pixels and background pixels, reject stale handles, and exercise resize/readback. A separate integration test imports an embedded-buffer GLTF, uploads its imported geometry to Vulkan, renders it, and verifies the resulting framebuffer pixel. CI uses Mesa's Vulkan software driver; this does not claim discrete-GPU validation.
 
+## 2D sprites
+
+`Sprite2D` entities reuse the existing renderer entry instead of adding a second drawing subsystem:
+- `roe_sprite_renderer.h` validates sprites, computes the quad model matrix (entity world transform including position/2D rotation/scale, times sprite width/height), and collects sprites sorted back-to-front by `sort_order` (ties keep scene order).
+- Sprite geometry is a textured unit quad; textures are decoded by the existing image loader (`LoadImageFile`: PNG/JPEG/BMP/PPM) after `ResolveTextureAssetPath` confirms the reference is inside `<project>/Assets/`.
+- `MeshDraw::overlay2d` marks a draw for the backend's overlay pipeline (depth test/write off, straight alpha blending). `RenderIndexedMeshes` and `PresentMeshes` bind that pipeline per draw in the same render pass, so later draws in the sorted list paint over earlier ones while existing 3D draws keep depth testing.
+- `roe_sprite_vulkan.h` is a header-only bridge (no new third-party dependency, no build-file change): it uploads the shared sprite quad, caches sprite textures, and appends sorted sprite draws to a scene's `MeshDraw` list. The native viewport uses it and switches to an orthographic camera for pure-2D scenes.
+
 ## Current limitations
 
 - Vulkan rendering is off-screen; no native window, surface, swapchain or present loop.
 - `RenderIndexedMeshes` records multiple indexed meshes in one render pass and shares the depth buffer across those draws. Imported normals, UVs, metallic/roughness values and texture paths are retained by the importer but are not yet consumed by the Vulkan shader; the current bridge uses material base color only.
+- The 2D sprite foundation draws sprites as alpha-blended textured quads on the overlay pipeline; there is no sprite animation, atlas/tiling, 2D physics, or editor 2D authoring UI yet.
 - Vulkan remains off-screen; there is no native window, surface, swapchain or presentation loop.
 - The editor viewport is a separate Three.js/WebView preview, not yet connected to native Vulkan. Play/Pause/Stop are preview UI state only.
 - DirectX 12 backend, automatic hardware probing and Omni-GI renderer are not implemented.

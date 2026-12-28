@@ -10,6 +10,8 @@
 #include "roe_api.h"
 #include "roe_play.h"
 #include "roe_scene_document.h"
+#include "roe_sprite_renderer.h"
+#include "roe_sprite_vulkan.h"
 #include "roe_vulkan_backend.h"
 #ifdef ROE_VIEWPORT_HAS_ASSETS
 #include "roe_model_scene.h"
@@ -20,6 +22,7 @@
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -248,11 +251,14 @@ std::vector<roe::MeshDraw> BuildSceneDraws(
     const std::vector<roe::Entity>& entities, const std::string& project_root,
     roe::MeshHandle cube, roe::MeshHandle sphere, roe::MeshHandle plane,
     roe::MeshHandle mat_cube, roe::MeshHandle mat_sphere, roe::MeshHandle mat_plane,
+    roe::MeshHandle sprite_quad,
     std::unordered_map<std::string, roe::TextureHandle>& texture_cache,
     std::vector<std::size_t>* draw_object_index = nullptr) {
     std::vector<roe::MeshDraw> draws;
     for (std::size_t i = 0; i < document.objects.size(); ++i) {
         const roe::SceneDocumentObject& object = document.objects[i];
+        // 2D sprites are appended after the 3D draws, sorted back-to-front.
+        if (entities[i].GetComponent<roe::Sprite2D>()) continue;
         const roe::Mat4 world = entities[i].WorldMatrix();
         const roe::Material* material = entities[i].GetComponent<roe::Material>();
         if (object.primitive_type == "cube" || object.primitive_type == "sphere" ||
@@ -370,6 +376,15 @@ std::vector<roe::MeshDraw> BuildSceneDraws(
             if (draw_object_index) draw_object_index->push_back(i);
         }
     }
+    if (sprite_quad.IsValid()) {
+        std::string sprite_error;
+        if (!roe::AppendSceneSpriteDraws(backend, entities, project_root, sprite_quad,
+                                         texture_cache, draws, draw_object_index,
+                                         &sprite_error)) {
+            std::fprintf(stderr, "native viewport: sprite draw rejected: %s\n",
+                         sprite_error.c_str());
+        }
+    }
     return draws;
 }
 } // namespace
@@ -475,8 +490,10 @@ int main(int argc, char** argv) {
     const auto mat_cube = CreateCube(backend, true);
     const auto mat_sphere = CreateSphere(backend, true);
     const auto mat_plane = CreatePlane(backend, true);
+    const auto sprite_quad = roe::CreateSpriteQuadMesh(backend);
     if (!cube.IsValid() || !ground.IsValid() || !sphere.IsValid() || !plane.IsValid() ||
-        !mat_cube.IsValid() || !mat_sphere.IsValid() || !mat_plane.IsValid()) {
+        !mat_cube.IsValid() || !mat_sphere.IsValid() || !mat_plane.IsValid() ||
+        !sprite_quad.IsValid()) {
         std::fprintf(stderr, "failed to upload viewport meshes\n");
         glfwDestroyWindow(window); glfwTerminate();
         return 1;
@@ -494,7 +511,7 @@ int main(int argc, char** argv) {
     if (scene_mode) {
         scene_draws = BuildSceneDraws(backend, document, scene_entities, project_root,
                                       cube, sphere, plane, mat_cube, mat_sphere, mat_plane,
-                                      texture_cache, &draw_object_index);
+                                      sprite_quad, texture_cache, &draw_object_index);
         for (const roe::MeshDraw& draw : scene_draws)
             base_models.push_back(draw.model);
         std::string play_error;
@@ -505,9 +522,40 @@ int main(int argc, char** argv) {
         else if (!play_active)
             std::fprintf(stderr, "native viewport: play physics off: %s\n",
                          play_error.c_str());
+        bool all_sprites = !scene_entities.empty();
+        for (const roe::Entity& entity : scene_entities) {
+            if (!entity.GetComponent<roe::Sprite2D>()) all_sprites = false;
+        }
         if (document.has_camera) {
             camera.position = document.camera_position;
             camera.target = document.camera_target;
+        } else if (all_sprites) {
+            // Pure 2D scene: straight-on orthographic camera framing the sprites.
+            float min_x = 0.0f, max_x = 0.0f, min_y = 0.0f, max_y = 0.0f;
+            bool first = true;
+            for (const roe::Entity& entity : scene_entities) {
+                const auto* sprite = entity.GetComponent<roe::Sprite2D>();
+                const roe::Vec3 p = entity.WorldPosition();
+                const roe::Transform* transform = entity.LocalTransform();
+                const float sx = transform ? std::fabs(transform->scale.x) : 1.0f;
+                const float sy = transform ? std::fabs(transform->scale.y) : 1.0f;
+                const float hx = sprite->width * sx * 0.5f;
+                const float hy = sprite->height * sy * 0.5f;
+                if (first) {
+                    min_x = p.x - hx; max_x = p.x + hx;
+                    min_y = p.y - hy; max_y = p.y + hy;
+                    first = false;
+                } else {
+                    min_x = std::min(min_x, p.x - hx); max_x = std::max(max_x, p.x + hx);
+                    min_y = std::min(min_y, p.y - hy); max_y = std::max(max_y, p.y + hy);
+                }
+            }
+            camera.projection = roe::CameraProjection::Orthographic;
+            camera.orthographic_height = std::max(max_y - min_y, 1.0f) * 1.25f;
+            camera.near_plane = 0.1f;
+            camera.far_plane = 1000.0f;
+            camera.position = {(min_x + max_x) * 0.5f, (min_y + max_y) * 0.5f, 10.0f};
+            camera.target = {(min_x + max_x) * 0.5f, (min_y + max_y) * 0.5f, 0.0f};
         } else if (!scene_entities.empty()) {
             roe::Vec3 center{};
             float radius = 1.0f;
@@ -604,6 +652,7 @@ int main(int argc, char** argv) {
     std::printf("presented %ld frame(s), closing\n", presented);
     for (const auto& entry : texture_cache) backend.DestroyTexture(entry.second);
     texture_cache.clear();
+    if (sprite_quad.IsValid()) backend.DestroyMesh(sprite_quad);
     backend.Shutdown(); // destroys swapchain and surface before the window
     glfwDestroyWindow(window);
     glfwTerminate();
