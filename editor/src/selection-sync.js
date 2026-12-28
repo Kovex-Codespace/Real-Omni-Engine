@@ -89,3 +89,12 @@ export function createCoalescedPusher(push, delayMs = 60, timers = { setTimeout,
     },
   };
 }
+
+// A parent change is allowed unless it would create a cycle: the new
+// parent must not be the object itself or one of its descendants.
+// `null` (detach to the scene root) is always allowed.
+export function canReparent(objects, objectId, parentId) {
+  if (parentId == null) return true;
+  if (parentId === objectId) return false;
+  return !collectSubtreeIds(objects, objectId).includes(parentId);
+}

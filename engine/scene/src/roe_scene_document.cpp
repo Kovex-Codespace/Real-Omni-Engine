@@ -1,5 +1,6 @@
 #include "roe_scene_document.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -348,6 +349,114 @@ void WriteVec3(std::ostream& out, const Vec3& v) {
     out << '[' << v.x << ", " << v.y << ", " << v.z << ']';
 }
 
+
+// --- Legacy world-space migration (document version 1/2 -> 3) ---
+// Version 3 stores each object's transform in its parent's space (local),
+// matching the native Scene, imported-model nodes and the editor viewport
+// hierarchy. The editor used to save world-space transforms while the
+// native scene read them as local, so a child of a non-origin parent
+// shifted in the native view. Version 1/2 documents are therefore
+// converted on load: local = inverse(parent world) * child world, which
+// keeps every object's world placement exactly as saved. Shear from a
+// non-uniformly scaled, rotated parent cannot be represented as
+// position/rotation/scale and is approximated, as in other engines.
+struct Mat4d { double v[16]{}; };
+Mat4d ComposeWorld(const SceneDocumentObject& o) {
+    const double sx = std::sin(o.rotation_radians.x), cx = std::cos(o.rotation_radians.x);
+    const double sy = std::sin(o.rotation_radians.y), cy = std::cos(o.rotation_radians.y);
+    const double sz = std::sin(o.rotation_radians.z), cz = std::cos(o.rotation_radians.z);
+    Mat4d m{};
+    m.v[0] = cz * cy * o.scale.x;  m.v[1] = sz * cy * o.scale.x;  m.v[2] = -sy * o.scale.x;
+    m.v[4] = (cz * sy * sx - sz * cx) * o.scale.y;
+    m.v[5] = (sz * sy * sx + cz * cx) * o.scale.y;
+    m.v[6] = cy * sx * o.scale.y;
+    m.v[8] = (cz * sy * cx + sz * sx) * o.scale.z;
+    m.v[9] = (sz * sy * cx - cz * sx) * o.scale.z;
+    m.v[10] = cy * cx * o.scale.z;
+    m.v[12] = o.position.x; m.v[13] = o.position.y; m.v[14] = o.position.z;
+    m.v[15] = 1.0;
+    return m;
+}
+Mat4d Multiply(const Mat4d& a, const Mat4d& b) {
+    Mat4d r{};
+    for (int c = 0; c < 4; ++c)
+        for (int row = 0; row < 4; ++row)
+            for (int k = 0; k < 4; ++k) r.v[c * 4 + row] += a.v[k * 4 + row] * b.v[c * 4 + k];
+    return r;
+}
+bool InvertAffine(const Mat4d& m, Mat4d& out) {
+    const double a = m.v[0], b = m.v[4], c = m.v[8];
+    const double d = m.v[1], e = m.v[5], f = m.v[9];
+    const double g = m.v[2], h = m.v[6], i = m.v[10];
+    const double det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    if (!std::isfinite(det) || std::fabs(det) < 1e-12) return false;
+    const double inv = 1.0 / det;
+    out = Mat4d{};
+    out.v[0] = (e * i - f * h) * inv;  out.v[4] = (c * h - b * i) * inv;
+    out.v[8] = (b * f - c * e) * inv;  out.v[1] = (f * g - d * i) * inv;
+    out.v[5] = (a * i - c * g) * inv;  out.v[9] = (c * d - a * f) * inv;
+    out.v[2] = (d * h - e * g) * inv;  out.v[6] = (b * g - a * h) * inv;
+    out.v[10] = (a * e - b * d) * inv;
+    out.v[12] = -(out.v[0] * m.v[12] + out.v[4] * m.v[13] + out.v[8] * m.v[14]);
+    out.v[13] = -(out.v[1] * m.v[12] + out.v[5] * m.v[13] + out.v[9] * m.v[14]);
+    out.v[14] = -(out.v[2] * m.v[12] + out.v[6] * m.v[13] + out.v[10] * m.v[14]);
+    out.v[15] = 1.0;
+    return true;
+}
+void DecomposeLocal(const Mat4d& m, SceneDocumentObject& o) {
+    o.position = {static_cast<float>(m.v[12]), static_cast<float>(m.v[13]),
+                  static_cast<float>(m.v[14])};
+    double scale[3];
+    double r[3][3]; // r[row][col]
+    for (int col = 0; col < 3; ++col) {
+        scale[col] = std::sqrt(m.v[col * 4] * m.v[col * 4] +
+                               m.v[col * 4 + 1] * m.v[col * 4 + 1] +
+                               m.v[col * 4 + 2] * m.v[col * 4 + 2]);
+        const double inv = scale[col] > 0 ? 1.0 / scale[col] : 0.0;
+        for (int row = 0; row < 3; ++row) r[row][col] = m.v[col * 4 + row] * inv;
+    }
+    const double det =
+        r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1]) -
+        r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0]) +
+        r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
+    if (det < 0) {
+        scale[0] = -scale[0];
+        for (int row = 0; row < 3; ++row) r[row][0] = -r[row][0];
+    }
+    o.scale = {static_cast<float>(scale[0]), static_cast<float>(scale[1]),
+               static_cast<float>(scale[2])};
+    const double sy = std::clamp(-r[2][0], -1.0, 1.0);
+    const double y = std::asin(sy);
+    double x = 0, z = 0;
+    if (std::fabs(std::cos(y)) > 1e-6) {
+        x = std::atan2(r[2][1], r[2][2]);
+        z = std::atan2(r[1][0], r[0][0]);
+    } else {
+        x = std::atan2(r[1][1], r[1][2]);
+    }
+    o.rotation_radians = {static_cast<float>(x), static_cast<float>(y),
+                          static_cast<float>(z)};
+}
+void MigrateWorldTransformsToLocal(SceneDocument& document) {
+    std::map<std::uint64_t, std::size_t> by_id;
+    for (std::size_t i = 0; i < document.objects.size(); ++i)
+        if (document.objects[i].has_id) by_id[document.objects[i].id] = i;
+    std::vector<Mat4d> world;
+    world.reserve(document.objects.size());
+    for (const auto& object : document.objects) world.push_back(ComposeWorld(object));
+    for (std::size_t i = 0; i < document.objects.size(); ++i) {
+        SceneDocumentObject& object = document.objects[i];
+        if (!object.has_parent) continue;
+        const auto parent = by_id.find(object.parent);
+        // Unknown parents and cycles are rejected later at instantiate;
+        // leave those transforms untouched here.
+        if (parent == by_id.end() || parent->second == i) continue;
+        Mat4d inverse;
+        if (!InvertAffine(world[parent->second], inverse)) continue;
+        DecomposeLocal(Multiply(inverse, world[i]), object);
+    }
+}
+
 } // namespace
 
 SceneDocumentResult ParseSceneDocument(const std::string& text) {
@@ -372,7 +481,7 @@ SceneDocumentResult ParseSceneDocument(const std::string& text) {
         ReadInteger(root.Find("version"), version_value)
             ? static_cast<int>(version_value)
             : 0;
-    if (version_number != 1 && version_number != 2) {
+    if (version_number < 1 || version_number > 3) {
         result.error = "unsupported scene document version";
         return result;
     }
@@ -459,6 +568,10 @@ SceneDocumentResult ParseSceneDocument(const std::string& text) {
         }
         document.objects.push_back(std::move(object));
     }
+    if (version_number < 3) {
+        MigrateWorldTransformsToLocal(document);
+        document.version = 3;
+    }
     result.success = true;
     return result;
 }
@@ -529,11 +642,10 @@ bool SerializeSceneDocument(const SceneDocument& document, std::string& out,
     std::ostringstream stream;
     stream.imbue(std::locale::classic());
     stream << std::setprecision(9);
-    // Material is a version 2 field: never write it into a version 1
-    // document, where older readers would silently drop it.
-    bool has_material = false;
-    for (const auto& obj : document.objects) has_material = has_material || obj.has_material;
-    const int version = document.version == 1 && !has_material ? 1 : 2;
+    // Always write version 3: transforms are parent-local there (and
+    // material is included). Older readers reject version 3 instead of
+    // silently misreading local transforms as world-space.
+    const int version = 3;
     stream << "{\n"
            << "  \"format\": \"roe-scene-preview\",\n"
            << "  \"version\": " << version << ",\n";

@@ -155,7 +155,7 @@ bool ParseOptions(const std::vector<std::string>& args, std::size_t first,
 std::string StarterScene() {
     return "{\n"
            "  \"format\": \"roe-scene-preview\",\n"
-           "  \"version\": 2,\n"
+           "  \"version\": 3,\n"
            "  \"viewport\": {\"cameraPosition\": [8, 6, 10], "
            "\"orbitTarget\": [0, 0.7, 0], \"gridVisible\": true},\n"
            "  \"objects\": [\n"

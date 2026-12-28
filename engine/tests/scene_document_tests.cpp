@@ -16,7 +16,7 @@ bool near(float a, float b) { return std::fabs(a - b) < 1e-4f; }
 
 int main() {
     const std::string text = R"({
-      "format": "roe-scene-preview", "version": 2,
+      "format": "roe-scene-preview", "version": 3,
       "viewport": {"cameraPosition": [8, 6, 10], "orbitTarget": [0, 0.7, 0],
                    "gridVisible": true},
       "objects": [
@@ -32,7 +32,7 @@ int main() {
       ]})";
     const auto parsed = roe::ParseSceneDocument(text);
     require(parsed.success, "editor scene document parses");
-    require(parsed.document.version == 2, "version read");
+    require(parsed.document.version == 3, "version read");
     require(parsed.document.has_camera, "viewport camera read");
     require(near(parsed.document.camera_position.x, 8.0f), "camera position read");
     require(parsed.document.objects.size() == 3, "three objects");
@@ -56,6 +56,36 @@ int main() {
     const roe::Vec3 world = entities[1].WorldPosition();
     require(near(world.x, 1.0f) && near(world.y, 2.8f) && near(world.z, -2.0f),
             "child world position follows hierarchy");
+
+    // Legacy version 2 stored world-space transforms: loading converts
+    // the child to parent-local while keeping its world placement, and
+    // serializing writes version 3.
+    const auto legacy = roe::ParseSceneDocument(R"({
+      "format": "roe-scene-preview", "version": 2,
+      "objects": [
+        {"name": "Parent", "position": [10, 0, 0], "rotation": [0, 0, 0],
+         "scale": [1, 1, 1], "parent": null, "id": 1},
+        {"name": "Child", "position": [12, 1, 0], "rotation": [0, 0, 0],
+         "scale": [1, 1, 1], "parent": 1, "id": 2}
+      ]})");
+    require(legacy.success && legacy.document.version == 3,
+            "legacy v2 document migrates to version 3");
+    require(near(legacy.document.objects[1].position.x, 2.0f) &&
+                near(legacy.document.objects[1].position.y, 1.0f),
+            "legacy child world position converted to parent-local");
+    {
+        roe::Scene legacy_scene("LegacyTest");
+        const auto legacy_entities =
+            roe::InstantiateSceneDocument(legacy_scene, legacy.document, error);
+        require(legacy_entities.size() == 2, "legacy document instantiates");
+        const roe::Vec3 legacy_world = legacy_entities[1].WorldPosition();
+        require(near(legacy_world.x, 12.0f) && near(legacy_world.y, 1.0f),
+                "legacy child world placement preserved after migration");
+        std::string legacy_out;
+        require(roe::SerializeSceneDocument(legacy.document, legacy_out, error) &&
+                    legacy_out.find("\"version\": 3") != std::string::npos,
+                "migrated document serializes as version 3");
+    }
 
     // Rejections: wrong format, wrong version, missing objects, bad JSON,
     // malformed transform, unknown parent, cycle.
@@ -167,16 +197,17 @@ int main() {
                 near(t_mat->base_color[1], 0.9f) && near(t_mat->base_color[3], 0.5f),
             "textured Material survives save/reload/instantiate");
 
-    // A version 1 document carrying material must serialize as version 2,
-    // so older readers cannot silently drop the material.
+    // A version 1 document carrying material must serialize as version 3,
+    // so older readers cannot silently drop the material or misread
+    // parent-local transforms as world-space.
     const auto v1_mat = roe::ParseSceneDocument(
         R"({"format":"roe-scene-preview","version":1,"objects":[{"name":"Box","material":{"baseColor":[1,0,0],"baseColorTexture":null}}]})");
     require(v1_mat.success, "v1 document with material parses");
     std::string v1_out;
     require(roe::SerializeSceneDocument(v1_mat.document, v1_out, error),
             "serialize v1 document with material");
-    require(v1_out.find("\"version\": 2") != std::string::npos,
-            "material forces serialized version 2");
+    require(v1_out.find("\"version\": 3") != std::string::npos,
+            "material forces serialized version 3");
 
     // Material through the C ABI (editor/Tauri sync path).
     RoeSceneHandle c_scene = RoeScene_Create("MaterialCApi");

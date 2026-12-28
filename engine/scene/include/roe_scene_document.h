@@ -5,10 +5,14 @@
 #include <string>
 #include <vector>
 namespace roe {
-// Editor scene document ("roe-scene-preview", version 1/2) as saved by the
-// editor and validated by the Tauri shell. Rotation is radians in the
-// document (Three.js editor space); entities built into a Scene carry
-// degrees, matching the native Transform convention.
+// Editor scene document ("roe-scene-preview") as saved by the editor and
+// validated by the Tauri shell. Version 3 stores each object's transform
+// in its parent's space (local), matching the native Scene and the editor
+// viewport hierarchy; version 1/2 documents stored world-space transforms
+// and are converted to local on load, preserving world placement.
+// Rotation is radians in the document (Three.js editor space); entities
+// built into a Scene carry degrees, matching the native Transform
+// convention. Serializing always writes version 3.
 // A field this version does not understand, kept verbatim (key plus its
 // JSON value text) so load -> save does not silently erase settings
 // written by a newer editor.

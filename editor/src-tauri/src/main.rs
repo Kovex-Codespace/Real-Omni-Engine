@@ -640,6 +640,153 @@ fn sync_material(
     }
 }
 
+/// Document version 3 stores parent-local transforms, matching the native
+/// scene and the editor hierarchy. Version 1/2 stored world-space
+/// transforms; convert those to local on the way into the native scene
+/// (local = inverse(parent world) * child world) so world placement is
+/// preserved. Mirrors the C++ scene-document migration.
+fn compose_world(position: [f64; 3], rotation: [f64; 3], scale: [f64; 3]) -> [f64; 16] {
+    let (sx, cx) = rotation[0].sin_cos();
+    let (sy, cy) = rotation[1].sin_cos();
+    let (sz, cz) = rotation[2].sin_cos();
+    let mut m = [0.0; 16];
+    m[0] = cz * cy * scale[0];
+    m[1] = sz * cy * scale[0];
+    m[2] = -sy * scale[0];
+    m[4] = (cz * sy * sx - sz * cx) * scale[1];
+    m[5] = (sz * sy * sx + cz * cx) * scale[1];
+    m[6] = cy * sx * scale[1];
+    m[8] = (cz * sy * cx + sz * sx) * scale[2];
+    m[9] = (sz * sy * cx - cz * sx) * scale[2];
+    m[10] = cy * cx * scale[2];
+    m[12] = position[0];
+    m[13] = position[1];
+    m[14] = position[2];
+    m[15] = 1.0;
+    m
+}
+
+fn multiply_mat4(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
+    let mut r = [0.0; 16];
+    for c in 0..4 {
+        for row in 0..4 {
+            for k in 0..4 {
+                r[c * 4 + row] += a[k * 4 + row] * b[c * 4 + k];
+            }
+        }
+    }
+    r
+}
+
+fn invert_affine(m: &[f64; 16]) -> Option<[f64; 16]> {
+    let (a, b, c) = (m[0], m[4], m[8]);
+    let (d, e, f) = (m[1], m[5], m[9]);
+    let (g, h, i) = (m[2], m[6], m[10]);
+    let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let mut out = [0.0; 16];
+    out[0] = (e * i - f * h) * inv;
+    out[4] = (c * h - b * i) * inv;
+    out[8] = (b * f - c * e) * inv;
+    out[1] = (f * g - d * i) * inv;
+    out[5] = (a * i - c * g) * inv;
+    out[9] = (c * d - a * f) * inv;
+    out[2] = (d * h - e * g) * inv;
+    out[6] = (b * g - a * h) * inv;
+    out[10] = (a * e - b * d) * inv;
+    out[12] = -(out[0] * m[12] + out[4] * m[13] + out[8] * m[14]);
+    out[13] = -(out[1] * m[12] + out[5] * m[13] + out[9] * m[14]);
+    out[14] = -(out[2] * m[12] + out[6] * m[13] + out[10] * m[14]);
+    out[15] = 1.0;
+    Some(out)
+}
+
+fn decompose_local(m: &[f64; 16]) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    let position = [m[12], m[13], m[14]];
+    let mut scale = [0.0; 3];
+    let mut r = [[0.0; 3]; 3]; // r[row][col]
+    for col in 0..3 {
+        scale[col] = (m[col * 4].powi(2) + m[col * 4 + 1].powi(2) + m[col * 4 + 2].powi(2)).sqrt();
+        let inv = if scale[col] > 0.0 {
+            1.0 / scale[col]
+        } else {
+            0.0
+        };
+        for row in 0..3 {
+            r[row][col] = m[col * 4 + row] * inv;
+        }
+    }
+    let det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
+        - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+        + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
+    if det < 0.0 {
+        scale[0] = -scale[0];
+        for row in 0..3 {
+            r[row][0] = -r[row][0];
+        }
+    }
+    let y = (-r[2][0]).clamp(-1.0, 1.0).asin();
+    let (x, z) = if y.cos().abs() > 1e-6 {
+        (r[2][1].atan2(r[2][2]), r[1][0].atan2(r[0][0]))
+    } else {
+        (r[1][1].atan2(r[1][2]), 0.0)
+    };
+    (position, [x, y, z], scale)
+}
+
+fn localize_legacy_objects(objects: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let read = |item: &serde_json::Value, key: &str, defaults: [f64; 3]| -> [f64; 3] {
+        let mut out = defaults;
+        if let Some(array) = item.get(key).and_then(|v| v.as_array()) {
+            for i in 0..3.min(array.len()) {
+                if let Some(n) = array[i].as_f64() {
+                    out[i] = n;
+                }
+            }
+        }
+        out
+    };
+    let world: Vec<[f64; 16]> = objects
+        .iter()
+        .map(|item| {
+            compose_world(
+                read(item, "position", [0.0, 0.0, 0.0]),
+                read(item, "rotation", [0.0, 0.0, 0.0]),
+                read(item, "scale", [1.0, 1.0, 1.0]),
+            )
+        })
+        .collect();
+    let mut by_id = std::collections::HashMap::new();
+    for (index, item) in objects.iter().enumerate() {
+        if let Some(id) = item.get("id").and_then(|v| v.as_u64()) {
+            by_id.insert(id, index);
+        }
+    }
+    let mut out = objects.to_vec();
+    for (index, item) in objects.iter().enumerate() {
+        let Some(parent_id) = item.get("parent").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        let Some(&parent_index) = by_id.get(&parent_id) else {
+            continue;
+        };
+        if parent_index == index {
+            continue;
+        }
+        let Some(inverse) = invert_affine(&world[parent_index]) else {
+            continue;
+        };
+        let (position, rotation, scale) = decompose_local(&multiply_mat4(&inverse, &world[index]));
+        out[index]["position"] = serde_json::json!(position);
+        out[index]["rotation"] = serde_json::json!(rotation);
+        out[index]["scale"] = serde_json::json!(scale);
+    }
+    out
+}
+
 /// Synchronize a parsed scene document into the persistent native scene.
 ///
 /// Entities are matched by their stable editor `id` (persisted in the
@@ -651,9 +798,18 @@ fn sync_material(
 /// the session from scratch (the pre-slice-2 behaviour).
 fn sync_document_into_session(
     state: &NativeSceneState,
+    version: u64,
     objects: &[serde_json::Value],
     project_path: Option<&str>,
 ) -> Result<u32, String> {
+    // Version 1/2 transforms are world-space; the native scene is local.
+    let localized;
+    let objects = if version < 3 {
+        localized = localize_legacy_objects(objects);
+        &localized
+    } else {
+        objects
+    };
     let mut session = state
         .inner
         .lock()
@@ -841,7 +997,7 @@ fn create_project(
             // entities shape could not be read back by the editor.
             let scene = serde_json::json!({
                 "format": "roe-scene-preview",
-                "version": 2,
+                "version": 3,
                 "viewport": {
                     "cameraPosition": [8, 6, 10],
                     "orbitTarget": [0, 0.7, 0],
@@ -964,14 +1120,14 @@ fn save_scene(
         .and_then(|v| v.as_array())
         .ok_or("Scene document has no objects array")?;
     if parsed.get("format").and_then(|v| v.as_str()) != Some("roe-scene-preview")
-        || !(version == 1 || version == 2)
+        || !(1..=3).contains(&version)
     {
         return Err("Unsupported scene document".into());
     }
 
     // Sync into the persistent native scene (create/update/prune, with
     // transform and parent round-trip validation) instead of a throwaway scene.
-    let count = sync_document_into_session(&state, objects, Some(&project_path))?;
+    let count = sync_document_into_session(&state, version, objects, Some(&project_path))?;
     let bytes =
         serde_json::to_vec_pretty(&parsed).map_err(|e| format!("Could not encode scene: {e}"))?;
     write_file_atomically(&path, &bytes).map_err(|e| format!("Could not save scene: {e}"))?;
@@ -1023,14 +1179,14 @@ fn load_scene_inner(
         .and_then(|v| v.as_array())
         .ok_or("Saved scene has no objects array")?;
     if parsed.get("format").and_then(|v| v.as_str()) != Some("roe-scene-preview")
-        || !(version == 1 || version == 2)
+        || !(1..=3).contains(&version)
     {
         return Err("Unsupported saved scene document".into());
     }
 
     // Rebuild the persistent native scene from the saved document; the
     // editor keeps using the same session afterwards.
-    let count = sync_document_into_session(state, objects, Some(project_path))?;
+    let count = sync_document_into_session(state, version, objects, Some(project_path))?;
     // Imported models add native node/mesh entities under their editor
     // object, so the native count may exceed the document object count.
     if (count as usize) < objects.len() {
