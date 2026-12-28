@@ -23,13 +23,19 @@ See [System Requirements](docs/SYSTEM_REQUIREMENTS.md) for the runtime profiles.
 
 ## Platforms
 
-ROE targets **Windows, Mac, and Linux**:
+ROE targets **Mac, Windows, Linux, Android, Web, iPhone, and iPad**, in
+this order:
 
-- **Windows** — the obvious main platform.
-- **Mac** — not abandoned; dropping the creator segment would be foolish.
-- **Linux** — the development base, with the CLI.
+1. **Windows, Mac, and Linux first** — Windows is the obvious main
+   platform; Mac is not abandoned (dropping the creator segment would be
+   foolish); Linux is the development base, with the CLI.
+2. **Android and Web next.**
+3. **iPhone and iPad last** — ROE does not produce a finished, signed iOS
+   app; it generates an **Xcode project** that the game's author opens on a
+   Mac and builds themselves. Signing and Apple Developer Program
+   registration are the author's side, not ROE's job.
 
-Current reality, stated plainly: development and verification so far are centered on **Linux/Ubuntu with Vulkan**. Windows and Mac builds and display are **not yet verified**. DirectX is **not planned**: Windows uses Vulkan, so a second Windows rendering backend would only double the work. A **Metal backend is required** for Mac and is not implemented yet; until then Mac rendering is not verified. The core, scene/asset formats, and CLI are kept common across platforms; differences are confined to rendering, windowing, and export.
+Current reality, stated plainly: development and verification so far are centered on **Linux/Ubuntu with Vulkan**. Windows and Mac builds and display are **not yet verified**. DirectX is **not planned**: Windows uses Vulkan, so a second Windows rendering backend would only double the work. A **Metal backend is required** for Mac and is not implemented yet; the plan is to first prove Mac runs through a translation layer, then write the native Metal backend together with the v0.8 graphics strengthening. Until then Mac rendering is not verified. The core, scene/asset formats, and CLI are kept common across platforms; differences are confined to rendering, windowing, and export.
 
 ## How you use it
 
@@ -69,9 +75,9 @@ Version numbering follows the project spec:
 - **v0.5** — assets, models, materials, textures. ✅
 - **v0.6** — physics and game execution. ✅ (real-screen verification remains)
 - **v0.7** — 2D, animation, and **Omni Script** (grammar decided in [docs/OMNI_SCRIPT.md](docs/OMNI_SCRIPT.md); 2D sprite foundation started; Omni Script implementation not started yet, converter prototype only).
-- **v0.8** — graphics strengthening: lighting, shadows, reflections, Omni-GI; Fast Test vs high-quality modes.
-- **v0.9** — production environment: create / run / debug / export workflow.
-- **v1.0** — formal release, proven by making a real game entirely with ROE and shipping that demo to many platforms, Godot-style.
+- **v0.8** — graphics strengthening: lighting, shadows, reflections, Omni-GI (Fast Test / minimum-spec profile always keeps Omni-GI off); native Metal rendering for Mac (translation layer first to prove Mac runs).
+- **v0.9** — production environment: create / run / debug / export workflow, for the targets in order (Windows/Mac/Linux, then Android/Web, then iPhone/iPad as generated Xcode projects).
+- **v1.0** — formal release, proven by making a real game entirely with ROE. The official proof project lives in a separate repository, not mixed into the engine, and is built for each target to prove it, Godot-style.
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for the detailed record.
 
