@@ -310,6 +310,10 @@ if(BUILD_TESTING)
     ROE_SAMPLE_PIN_GAME_PROJECT="${CMAKE_CURRENT_SOURCE_DIR}/examples/pin-push"
     ROE_SAMPLE_PIN_GAME_SCENE="${CMAKE_CURRENT_SOURCE_DIR}/examples/pin-push/Scenes/MainScene.roe.scene.json")
   add_test(NAME roe_play_script_tests COMMAND roe_play_script_tests)
+  # The temp-project cases attach scripts outside the repo tree, so
+  # header discovery must not depend on the test working directory.
+  set_tests_properties(roe_play_script_tests PROPERTIES
+    ENVIRONMENT "ROE_OMNI_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/engine/scripting/include")
  endif()
 
  add_executable(roe_swapchain_selection_tests engine/tests/swapchain_selection_tests.cpp)

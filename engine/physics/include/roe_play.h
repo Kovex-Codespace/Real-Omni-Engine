@@ -93,6 +93,10 @@ public:
     // Current text of a named object as scripts left it (ScoreText).
     std::string ScriptTextOf(const std::string& name) const;
     std::size_t ActiveSoundVoices() const;
+    // Sounds actually started since Play began. A very short clip can
+    // finish before ActiveSoundVoices is polled, so this is the stable
+    // signal that `play sound` reached the audio foundation.
+    std::size_t SoundPlayCount() const { return sound_play_count_; }
 
 private:
     bool LoadScripts(const std::string& project_root, std::string& error);
@@ -104,6 +108,7 @@ private:
     omni::Host host_{};
     std::unique_ptr<AudioEngine> audio_;
     std::map<std::string, SoundId> sounds_;
+    std::size_t sound_play_count_ = 0;
     std::string project_root_;
     std::string script_error_;
     std::string script_temp_dir_;

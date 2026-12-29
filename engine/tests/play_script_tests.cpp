@@ -71,7 +71,9 @@ int main() {
             require(session.Step(1.0f / 60.0f, input), "play step");
             for (const auto& line : session.DrainScriptLogs())
                 if (line.rfind("hit", 0) == 0) saw_hit_log = true;
-            if (session.ActiveSoundVoices() > 0) saw_voice = true;
+            // hit.wav is only a few milliseconds long; polling active
+            // voices races the audio thread, so count started sounds.
+            if (session.SoundPlayCount() > 0) saw_voice = true;
             if (session.ScriptTextOf("ScoreText") == "WIN") break;
         }
         std::cout << "ScoreText: " << session.ScriptTextOf("ScoreText")

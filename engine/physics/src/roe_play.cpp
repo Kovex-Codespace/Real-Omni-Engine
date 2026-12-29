@@ -125,7 +125,16 @@ bool CompileScriptLibrary(const std::string& cpp_path,
                           const std::string& library_path,
                           std::string& error) {
     const char* cxx_env = std::getenv("CXX");
-    const std::string cxx = cxx_env && *cxx_env ? cxx_env : "c++";
+    // CXX may carry arguments ("ccache g++" is common in CI); split on
+    // whitespace instead of exec'ing the whole string as one program.
+    std::vector<std::string> cxx_parts;
+    {
+        std::stringstream stream(cxx_env && *cxx_env ? cxx_env : "c++");
+        std::string part;
+        while (stream >> part) cxx_parts.push_back(part);
+        if (cxx_parts.empty()) cxx_parts.push_back("c++");
+    }
+    const std::string& cxx = cxx_parts.front();
     const std::string log_path = library_path + ".log";
     const pid_t pid = fork();
     if (pid < 0) {
@@ -136,18 +145,17 @@ bool CompileScriptLibrary(const std::string& cpp_path,
         FILE* redirected = std::freopen(log_path.c_str(), "w", stderr); (void)redirected;
         redirected = std::freopen(log_path.c_str(), "a", stdout); (void)redirected;
         const std::string include_arg = "-I" + include_dir;
+        std::vector<const char*> args;
+        for (const std::string& part : cxx_parts) args.push_back(part.c_str());
+        args.insert(args.end(), {"-std=c++20", "-O1", "-fPIC"});
 #if defined(__APPLE__)
-        const char* args[] = {cxx.c_str(), "-std=c++20", "-O1", "-fPIC",
-                              "-dynamiclib", "-undefined", "dynamic_lookup",
-                              include_arg.c_str(), cpp_path.c_str(), "-o",
-                              library_path.c_str(), nullptr};
+        args.insert(args.end(), {"-dynamiclib", "-undefined", "dynamic_lookup"});
 #else
-        const char* args[] = {cxx.c_str(), "-std=c++20", "-O1", "-fPIC",
-                              "-shared", include_arg.c_str(),
-                              cpp_path.c_str(), "-o", library_path.c_str(),
-                              nullptr};
+        args.push_back("-shared");
 #endif
-        execvp(cxx.c_str(), const_cast<char* const*>(args));
+        args.insert(args.end(), {include_arg.c_str(), cpp_path.c_str(), "-o",
+                                 library_path.c_str(), nullptr});
+        execvp(cxx.c_str(), const_cast<char* const*>(args.data()));
         _exit(127);
     }
     int status = 0;
@@ -271,6 +279,7 @@ bool PlaySession::LoadScripts(const std::string& project_root,
     }
     audio_ = std::make_unique<AudioEngine>();
     sounds_.clear();
+    sound_play_count_ = 0;
     host_.SetSoundPlayer([this](const std::string& reference,
                                 std::string& sound_error) {
         const auto cached = sounds_.find(reference);
@@ -282,7 +291,7 @@ bool PlaySession::LoadScripts(const std::string& project_root,
             sounds_[reference] = id;
         }
         // Voice limit full is not a script error; the sound is dropped.
-        audio_->Play(id);
+        if (audio_->Play(id) != 0) ++sound_play_count_;
         return true;
     });
 
