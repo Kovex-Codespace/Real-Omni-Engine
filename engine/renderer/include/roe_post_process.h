@@ -31,13 +31,39 @@ struct HeightFogSettings {
     float max_opacity = 0.8f; // [0, 1]
 };
 
+// GTAO: screen-space ambient occlusion from the scene depth buffer. The
+// Vulkan composite pass reconstructs world positions from depth and darkens
+// contacted surfaces; the CPU helper is an image-space reference for tests.
+// Fast Test always forces GTAO off (minimum-spec baseline).
+struct GtaoSettings {
+    bool enabled = false;
+    float radius = 0.5f; // world-space AO radius, [0.01, 10]
+    float intensity = 1.0f; // [0, 4]
+    float bias = 0.02f; // normal bias, [0, 0.5]
+    int samples = 8; // taps per pixel, [1, 32] (shader caps at 16)
+};
+
+// Contact shadows: short screen-space shadow at depth discontinuities toward
+// the key light, so objects feel grounded. Direction is the key-light
+// direction in world space (finite, in [-1, 1] per channel, non-zero).
+struct ContactShadowSettings {
+    bool enabled = false;
+    float strength = 0.6f; // [0, 1]
+    float length = 0.35f; // ray length in world units, [0, 4]
+    float thickness = 0.08f; // depth-difference tolerance, [0, 1]
+    float bias = 0.02f; // [0, 1]
+    std::array<float, 3> direction{0.4f, 0.8f, 0.3f};
+};
+
 struct PostProcessSettings {
     BloomSettings bloom{};
     HeightFogSettings height_fog{};
+    GtaoSettings gtao{};
+    ContactShadowSettings contact_shadow{};
 };
 
-// Quality profile defaults: Fast Test keeps bloom off and leaves both effects
-// off by default. Recommended enables both with conservative values.
+// Quality profile defaults: Fast Test keeps bloom, GTAO and contact shadows
+// off. Recommended enables them with conservative values.
 PostProcessSettings DefaultPostProcessSettings(RuntimeProfile profile) noexcept;
 
 // Rejects non-finite and out-of-range values. A disabled effect is still
@@ -45,8 +71,8 @@ PostProcessSettings DefaultPostProcessSettings(RuntimeProfile profile) noexcept;
 bool ValidatePostProcessSettings(const PostProcessSettings& settings,
                                  std::string* error = nullptr) noexcept;
 
-// Validates and applies the quality profile. Fast Test forces bloom off.
-// On failure the output is unchanged and false is returned.
+// Validates and applies the quality profile. Fast Test forces bloom and GTAO
+// off. On failure the output is unchanged and false is returned.
 bool ResolvePostProcessSettings(const PostProcessSettings& requested,
                                 RuntimeProfile profile,
                                 PostProcessSettings& resolved,
@@ -75,8 +101,20 @@ float EvaluateHeightFogFactor(float height, float distance,
 // passes. Returns immediately without touching pixels when bloom is disabled.
 bool ApplyBloomToImage(ImageData& image, const BloomSettings& settings) noexcept;
 
-// Applies the CPU reference post-process (bloom); height fog is evaluated per
-// fragment in the renderer shader. Disabled settings leave the image unchanged.
+// CPU reference GTAO over an RGBA8 image. Brightness stands in for nearest
+// depth: darker pixels next to brighter (nearer) neighbors are occluded.
+// Returns immediately without touching pixels when GTAO is disabled.
+bool ApplyGtaoToImage(ImageData& image, const GtaoSettings& settings) noexcept;
+
+// CPU reference contact shadow over an RGBA8 image: a short march along the
+// screen-projected light direction darkens pixels near a nearer surface.
+// Returns immediately without touching pixels when contact shadows are off.
+bool ApplyContactShadowsToImage(ImageData& image,
+                                const ContactShadowSettings& settings) noexcept;
+
+// Applies the CPU reference post-process (contact shadow, GTAO, bloom); height
+// fog is evaluated per fragment in the renderer shader. Disabled settings
+// leave the image unchanged.
 bool ApplyPostProcessToImage(ImageData& image,
                              const PostProcessSettings& settings) noexcept;
 

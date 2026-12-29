@@ -97,6 +97,28 @@ int main() {
     require(backend.IsInitialized(), "Vulkan backend initialized");
     require(backend.DeviceName()[0] != '\0', "physical device name available");
     require(backend.CreateOffscreenTarget(64, 64), "create offscreen render target");
+    // Post-process defaults keep GTAO/contact shadows off; invalid settings are
+    // rejected and leave the previous settings active.
+    {
+        require(!backend.GetPostProcessSettings().gtao.enabled &&
+                    !backend.GetPostProcessSettings().contact_shadow.enabled,
+                "GTAO and contact shadows default off");
+        roe::PostProcessSettings bad{};
+        bad.gtao.enabled = true;
+        bad.gtao.samples = 0;
+        std::string error;
+        require(!backend.SetPostProcessSettings(bad, &error) && !error.empty(),
+                "invalid GTAO settings rejected by backend");
+        require(!backend.GetPostProcessSettings().gtao.enabled,
+                "rejected settings leave GTAO off");
+        bad = {};
+        bad.contact_shadow.enabled = true;
+        bad.contact_shadow.direction = {0.0f, 0.0f, 0.0f};
+        require(!backend.SetPostProcessSettings(bad, &error) && !error.empty(),
+                "invalid contact shadow settings rejected by backend");
+        require(!backend.GetPostProcessSettings().contact_shadow.enabled,
+                "rejected settings leave contact shadows off");
+    }
     require(backend.ClearOffscreenTarget(0.05f, 0.05f, 0.05f, 1.0f), "clear render target");
     std::array<std::uint8_t, 4> pixel{};
     require(backend.ReadPixel(0, 0, pixel), "read background pixel");

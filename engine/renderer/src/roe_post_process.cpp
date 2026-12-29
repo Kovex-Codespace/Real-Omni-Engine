@@ -165,6 +165,18 @@ bool ReadFloat(const Json* value, float& out, const char* name, std::string& err
     return true;
 }
 
+bool ReadInt(const Json* value, int& out, const char* name, std::string& error) {
+    if (!value) return true;
+    if (value->kind != Json::Kind::Number || !std::isfinite(value->number) ||
+        std::floor(value->number) != value->number || value->number < -100000.0 ||
+        value->number > 100000.0) {
+        error = std::string("post-process ") + name + " must be an integer";
+        return false;
+    }
+    out = static_cast<int>(value->number);
+    return true;
+}
+
 std::string FormatFloat(float v) {
     std::ostringstream stream;
     stream.imbue(std::locale::classic());
@@ -189,10 +201,24 @@ PostProcessSettings DefaultPostProcessSettings(RuntimeProfile profile) noexcept 
         settings.height_fog.base_height = 0.0f;
         settings.height_fog.start_distance = 5.0f;
         settings.height_fog.max_opacity = 0.8f;
+        settings.gtao.enabled = true;
+        settings.gtao.radius = 0.5f;
+        settings.gtao.intensity = 1.0f;
+        settings.gtao.bias = 0.02f;
+        settings.gtao.samples = 8;
+        settings.contact_shadow.enabled = true;
+        settings.contact_shadow.strength = 0.6f;
+        settings.contact_shadow.length = 0.35f;
+        settings.contact_shadow.thickness = 0.08f;
+        settings.contact_shadow.bias = 0.02f;
+        settings.contact_shadow.direction = {0.4f, 0.8f, 0.3f};
     } else {
-        // Fast Test is the minimum-spec baseline: bloom stays off.
+        // Fast Test is the minimum-spec baseline: bloom, GTAO and contact
+        // shadows stay off.
         settings.bloom.enabled = false;
         settings.height_fog.enabled = false;
+        settings.gtao.enabled = false;
+        settings.contact_shadow.enabled = false;
     }
     return settings;
 }
@@ -225,6 +251,32 @@ bool ValidatePostProcessSettings(const PostProcessSettings& settings,
         return fail("height fog start distance must be finite and in [0, 100000]");
     if (!Finite(f.max_opacity) || f.max_opacity < 0.0f || f.max_opacity > 1.0f)
         return fail("height fog max opacity must be finite and in [0, 1]");
+    const GtaoSettings& g = settings.gtao;
+    if (!Finite(g.radius) || g.radius < 0.01f || g.radius > 10.0f)
+        return fail("GTAO radius must be finite and in [0.01, 10]");
+    if (!Finite(g.intensity) || g.intensity < 0.0f || g.intensity > 4.0f)
+        return fail("GTAO intensity must be finite and in [0, 4]");
+    if (!Finite(g.bias) || g.bias < 0.0f || g.bias > 0.5f)
+        return fail("GTAO bias must be finite and in [0, 0.5]");
+    if (g.samples < 1 || g.samples > 32)
+        return fail("GTAO samples must be in [1, 32]");
+    const ContactShadowSettings& c = settings.contact_shadow;
+    if (!Finite(c.strength) || c.strength < 0.0f || c.strength > 1.0f)
+        return fail("contact shadow strength must be finite and in [0, 1]");
+    if (!Finite(c.length) || c.length < 0.0f || c.length > 4.0f)
+        return fail("contact shadow length must be finite and in [0, 4]");
+    if (!Finite(c.thickness) || c.thickness < 0.0f || c.thickness > 1.0f)
+        return fail("contact shadow thickness must be finite and in [0, 1]");
+    if (!Finite(c.bias) || c.bias < 0.0f || c.bias > 1.0f)
+        return fail("contact shadow bias must be finite and in [0, 1]");
+    double direction_length_sq = 0.0;
+    for (float channel : c.direction) {
+        if (!Finite(channel) || channel < -1.0f || channel > 1.0f)
+            return fail("contact shadow direction channels must be finite and in [-1, 1]");
+        direction_length_sq += static_cast<double>(channel) * channel;
+    }
+    if (direction_length_sq <= 1e-6)
+        return fail("contact shadow direction must be non-zero");
     if (error) error->clear();
     return true;
 }
@@ -241,6 +293,8 @@ bool ResolvePostProcessSettings(const PostProcessSettings& requested,
     resolved = requested;
     if (profile == RuntimeProfile::FastTest) {
         resolved.bloom.enabled = false;
+        resolved.gtao.enabled = false;
+        resolved.contact_shadow.enabled = false;
     }
     if (error) error->clear();
     return true;
@@ -272,7 +326,25 @@ bool SerializePostProcessSettings(const PostProcessSettings& settings,
     out += ", \"baseHeight\": " + FormatFloat(f.base_height);
     out += ", \"startDistance\": " + FormatFloat(f.start_distance);
     out += ", \"maxOpacity\": " + FormatFloat(f.max_opacity);
-    out += "}\n}\n";
+    out += "},\n";
+    const GtaoSettings& g = settings.gtao;
+    out += "  \"gtao\": {\"enabled\": ";
+    out += g.enabled ? "true" : "false";
+    out += ", \"radius\": " + FormatFloat(g.radius);
+    out += ", \"intensity\": " + FormatFloat(g.intensity);
+    out += ", \"bias\": " + FormatFloat(g.bias);
+    out += ", \"samples\": " + std::to_string(g.samples);
+    out += "},\n";
+    const ContactShadowSettings& c = settings.contact_shadow;
+    out += "  \"contactShadows\": {\"enabled\": ";
+    out += c.enabled ? "true" : "false";
+    out += ", \"strength\": " + FormatFloat(c.strength);
+    out += ", \"length\": " + FormatFloat(c.length);
+    out += ", \"thickness\": " + FormatFloat(c.thickness);
+    out += ", \"bias\": " + FormatFloat(c.bias);
+    out += ", \"direction\": [" + FormatFloat(c.direction[0]) + ", " +
+           FormatFloat(c.direction[1]) + ", " + FormatFloat(c.direction[2]) + "]}\n";
+    out += "}\n";
     if (error) error->clear();
     return true;
 }
@@ -346,6 +418,66 @@ bool ParsePostProcessSettings(const std::string& text,
                     }
                     parsed.height_fog.color[i] =
                         static_cast<float>(color->items[i].number);
+                }
+            }
+        }
+    }
+    if (const Json* gtao = root.Find("gtao")) {
+        if (gtao->kind != Json::Kind::Object && gtao->kind != Json::Kind::Null) {
+            if (error) *error = "post-process gtao must be an object";
+            return false;
+        }
+        if (gtao->kind == Json::Kind::Object) {
+            if (!ReadBool(gtao->Find("enabled"), parsed.gtao.enabled,
+                          "gtao.enabled", read_error) ||
+                !ReadFloat(gtao->Find("radius"), parsed.gtao.radius,
+                           "gtao.radius", read_error) ||
+                !ReadFloat(gtao->Find("intensity"), parsed.gtao.intensity,
+                           "gtao.intensity", read_error) ||
+                !ReadFloat(gtao->Find("bias"), parsed.gtao.bias,
+                           "gtao.bias", read_error) ||
+                !ReadInt(gtao->Find("samples"), parsed.gtao.samples,
+                         "gtao.samples", read_error)) {
+                if (error) *error = read_error;
+                return false;
+            }
+        }
+    }
+    if (const Json* contact = root.Find("contactShadows")) {
+        if (contact->kind != Json::Kind::Object && contact->kind != Json::Kind::Null) {
+            if (error) *error = "post-process contactShadows must be an object";
+            return false;
+        }
+        if (contact->kind == Json::Kind::Object) {
+            if (!ReadBool(contact->Find("enabled"), parsed.contact_shadow.enabled,
+                          "contactShadows.enabled", read_error) ||
+                !ReadFloat(contact->Find("strength"), parsed.contact_shadow.strength,
+                           "contactShadows.strength", read_error) ||
+                !ReadFloat(contact->Find("length"), parsed.contact_shadow.length,
+                           "contactShadows.length", read_error) ||
+                !ReadFloat(contact->Find("thickness"), parsed.contact_shadow.thickness,
+                           "contactShadows.thickness", read_error) ||
+                !ReadFloat(contact->Find("bias"), parsed.contact_shadow.bias,
+                           "contactShadows.bias", read_error)) {
+                if (error) *error = read_error;
+                return false;
+            }
+            if (const Json* direction = contact->Find("direction")) {
+                if (direction->kind != Json::Kind::Array ||
+                    direction->items.size() != 3) {
+                    if (error) *error =
+                        "contactShadows.direction must be an array of 3 numbers";
+                    return false;
+                }
+                for (std::size_t i = 0; i < 3; ++i) {
+                    if (direction->items[i].kind != Json::Kind::Number ||
+                        !std::isfinite(direction->items[i].number)) {
+                        if (error) *error =
+                            "contactShadows.direction entries must be finite numbers";
+                        return false;
+                    }
+                    parsed.contact_shadow.direction[i] =
+                        static_cast<float>(direction->items[i].number);
                 }
             }
         }
@@ -475,10 +607,127 @@ bool ApplyBloomToImage(ImageData& image, const BloomSettings& settings) noexcept
     return true;
 }
 
+bool ApplyGtaoToImage(ImageData& image, const GtaoSettings& settings) noexcept {
+    if (!image.IsValid()) return false;
+    if (!settings.enabled) return true;
+    if (!Finite(settings.radius) || settings.radius < 0.01f || settings.radius > 10.0f ||
+        !Finite(settings.intensity) || settings.intensity < 0.0f ||
+        settings.intensity > 4.0f || !Finite(settings.bias) ||
+        settings.bias < 0.0f || settings.bias > 0.5f || settings.samples < 1 ||
+        settings.samples > 32)
+        return false;
+    if (settings.intensity <= 0.0f) return true;
+    const std::uint32_t w = image.width;
+    const std::uint32_t h = image.height;
+    const int radius = std::clamp(static_cast<int>(std::ceil(settings.radius * 8.0f)),
+                                  1, 16);
+    const int taps = std::clamp(settings.samples, 1, 32);
+    std::vector<std::uint8_t> result = image.pixels;
+    auto luminance = [&](std::uint32_t x, std::uint32_t y) {
+        const std::uint8_t* px = &image.pixels[(static_cast<std::size_t>(y) * w + x) * 4];
+        return 0.2126f * px[0] + 0.7152f * px[1] + 0.0722f * px[2];
+    };
+    for (std::uint32_t y = 0; y < h; ++y) {
+        for (std::uint32_t x = 0; x < w; ++x) {
+            const float center = luminance(x, y) / 255.0f;
+            if (center <= 0.0f || center >= 1.0f) continue;
+            float occlusion = 0.0f;
+            for (int i = 0; i < taps; ++i) {
+                const float angle = static_cast<float>(i) * 2.39996323f;
+                const float r = std::sqrt((static_cast<float>(i) + 0.5f) /
+                                          static_cast<float>(taps)) * radius;
+                const int sx = std::clamp(static_cast<int>(x + std::lround(std::cos(angle) * r)),
+                                          0, static_cast<int>(w) - 1);
+                const int sy = std::clamp(static_cast<int>(y + std::lround(std::sin(angle) * r)),
+                                          0, static_cast<int>(h) - 1);
+                const float neighbor = luminance(static_cast<std::uint32_t>(sx),
+                                                 static_cast<std::uint32_t>(sy)) / 255.0f;
+                const float nearer = neighbor - center - settings.bias;
+                if (nearer > 0.0f)
+                    occlusion += nearer * (1.0f - r / static_cast<float>(radius + 1));
+            }
+            occlusion /= static_cast<float>(taps);
+            const float visibility =
+                std::clamp(1.0f - settings.intensity * occlusion, 0.0f, 1.0f);
+            std::uint8_t* px = &result[(static_cast<std::size_t>(y) * w + x) * 4];
+            for (int c = 0; c < 3; ++c)
+                px[c] = static_cast<std::uint8_t>(std::clamp(
+                    std::lround(px[c] * visibility), 0L, 255L));
+        }
+    }
+    image.pixels.swap(result);
+    return true;
+}
+
+bool ApplyContactShadowsToImage(ImageData& image,
+                                const ContactShadowSettings& settings) noexcept {
+    if (!image.IsValid()) return false;
+    if (!settings.enabled) return true;
+    double direction_length_sq = 0.0;
+    for (float channel : settings.direction) {
+        if (!Finite(channel) || channel < -1.0f || channel > 1.0f) return false;
+        direction_length_sq += static_cast<double>(channel) * channel;
+    }
+    if (direction_length_sq <= 1e-6) return false;
+    if (!Finite(settings.strength) || settings.strength < 0.0f ||
+        settings.strength > 1.0f || !Finite(settings.length) || settings.length < 0.0f ||
+        settings.length > 4.0f || !Finite(settings.thickness) ||
+        settings.thickness < 0.0f || settings.thickness > 1.0f ||
+        !Finite(settings.bias) || settings.bias < 0.0f || settings.bias > 1.0f)
+        return false;
+    if (settings.strength <= 0.0f || settings.length <= 0.0f) return true;
+    const std::uint32_t w = image.width;
+    const std::uint32_t h = image.height;
+    const int steps = 8;
+    const int length_px = std::clamp(static_cast<int>(std::ceil(settings.length * 16.0f)),
+                                     1, 32);
+    const float dx = settings.direction[0];
+    const float dy = settings.direction[1];
+    const float xy_length = std::sqrt(dx * dx + dy * dy);
+    const float step_x = xy_length > 1e-4f ? dx / xy_length : 0.0f;
+    const float step_y = xy_length > 1e-4f ? dy / xy_length : 0.0f;
+    std::vector<std::uint8_t> result = image.pixels;
+    auto luminance = [&](std::uint32_t x, std::uint32_t y) {
+        const std::uint8_t* px = &image.pixels[(static_cast<std::size_t>(y) * w + x) * 4];
+        return (0.2126f * px[0] + 0.7152f * px[1] + 0.0722f * px[2]) / 255.0f;
+    };
+    for (std::uint32_t y = 0; y < h; ++y) {
+        for (std::uint32_t x = 0; x < w; ++x) {
+            const float center = luminance(x, y);
+            if (center <= 0.0f || center >= 1.0f) continue;
+            float occluded = 0.0f;
+            for (int i = 1; i <= steps; ++i) {
+                const float t = static_cast<float>(i) / static_cast<float>(steps);
+                const int sx = std::clamp(
+                    static_cast<int>(x + std::lround(step_x * length_px * t)),
+                    0, static_cast<int>(w) - 1);
+                const int sy = std::clamp(
+                    static_cast<int>(y + std::lround(step_y * length_px * t)),
+                    0, static_cast<int>(h) - 1);
+                const float nearer =
+                    luminance(static_cast<std::uint32_t>(sx),
+                              static_cast<std::uint32_t>(sy)) - center - settings.bias;
+                if (nearer <= 0.0f) continue;
+                occluded = std::max(occluded, 1.0f - t);
+            }
+            const float shade = 1.0f - std::clamp(settings.strength * occluded, 0.0f, 1.0f);
+            if (shade >= 1.0f) continue;
+            std::uint8_t* px = &result[(static_cast<std::size_t>(y) * w + x) * 4];
+            for (int c = 0; c < 3; ++c)
+                px[c] = static_cast<std::uint8_t>(std::clamp(
+                    std::lround(px[c] * shade), 0L, 255L));
+        }
+    }
+    image.pixels.swap(result);
+    return true;
+}
+
 bool ApplyPostProcessToImage(ImageData& image,
                              const PostProcessSettings& settings) noexcept {
     std::string error;
     if (!ValidatePostProcessSettings(settings, &error)) return false;
+    if (!ApplyContactShadowsToImage(image, settings.contact_shadow)) return false;
+    if (!ApplyGtaoToImage(image, settings.gtao)) return false;
     return ApplyBloomToImage(image, settings.bloom);
 }
 
