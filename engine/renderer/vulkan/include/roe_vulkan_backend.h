@@ -1,7 +1,11 @@
 #pragma once
 
+#include "roe_post_process.h"
+#include "roe_tonemap.h"
+
 #include <array>
 #include <cstdint>
+#include <string>
 
 namespace roe {
 
@@ -67,6 +71,20 @@ public:
     void Shutdown() noexcept;
     bool IsInitialized() const noexcept;
     const char* DeviceName() const noexcept;
+    // Post-processing settings (v0.8): bloom and height fog. Invalid settings
+    // are rejected and the previous settings stay active. Defaults leave both
+    // effects off so the Fast Test baseline and existing pixel tests are
+    // unchanged until a caller opts in through its quality profile.
+    bool SetPostProcessSettings(const PostProcessSettings& settings,
+                                std::string* error = nullptr) noexcept;
+    const PostProcessSettings& GetPostProcessSettings() const noexcept;
+    // Final output stage settings. Order is fog -> bloom -> ACES: with bloom
+    // off, ACES runs per 3D draw (2D overlay passes through exact); with
+    // bloom on, the scene pass stays untonemapped and ACES runs once in the
+    // bloom composite pass. Default is Off; invalid settings are rejected
+    // and the previous settings stay in effect.
+    bool SetTonemapSettings(const TonemapSettings& settings) noexcept;
+    TonemapSettings GetTonemapSettings() const noexcept;
 
     bool CreateOffscreenTarget(std::uint32_t width, std::uint32_t height) noexcept;
     bool ClearOffscreenTarget(float r, float g, float b, float a = 1.0f) noexcept;
@@ -114,6 +132,7 @@ public:
 private:
     struct Impl;
     Impl* impl_ = nullptr;
+    TonemapSettings tonemap_settings_{}; // Off until SetTonemapSettings
 };
 
 } // namespace roe

@@ -43,6 +43,26 @@ The automated tests clear a 64x64 target, draw indexed meshes, verify transforme
 - `MeshDraw::overlay2d` marks a draw for the backend's overlay pipeline (depth test/write off, straight alpha blending). `RenderIndexedMeshes` and `PresentMeshes` bind that pipeline per draw in the same render pass, so later draws in the sorted list paint over earlier ones while existing 3D draws keep depth testing.
 - `roe_sprite_vulkan.h` is a header-only bridge (no new third-party dependency, no build-file change): it uploads the shared sprite quad, caches sprite textures, and appends sorted sprite draws to a scene's `MeshDraw` list. The native viewport uses it and switches to an orthographic camera for pure-2D scenes.
 
+## Post-processing (v0.8 slice)
+
+`engine/renderer/include/roe_post_process.h` defines `BloomSettings` and `HeightFogSettings` under `PostProcessSettings`, with validation, quality-profile resolution and JSON settings read/write. Defaults follow the existing runtime profile: Fast Test resolves with bloom disabled; Recommended may enable bloom and height fog. Invalid or broken settings (bad JSON, wrong types, non-finite or out-of-range values) are rejected.
+
+- Height fog is evaluated per fragment in the existing mesh pipeline. Set 1 of the pipeline layout is a small uniform buffer with the inverse view-projection (to reconstruct world height) and fog parameters; the fog density falls exponentially with height above `base_height` and grows with distance past `start_distance`, clamped by `max_opacity`. The fog color and density are configurable and 2D overlay draws skip fog.
+- Bloom is a full-screen composite pass that samples the rendered scene color and adds a small rotated-tap glow of pixels above `threshold`. The Vulkan backend renders into an intermediate scene color image and composites into the target only when bloom is enabled; when disabled the original direct render path runs unchanged. `ApplyBloomToImage` is a CPU reference for tests and offline image passes.
+- The native viewport opts into the Recommended defaults; tests and the Fast Test baseline keep both effects off unless requested.
+
+Order of operations is fog -> bloom -> ACES. Height fog runs in the scene
+pass. With bloom off, ACES runs per 3D draw after fog and 2D overlay draws
+pass through exact. With bloom on, the scene pass stays untonemapped and
+ACES runs once in the bloom composite pass as the final output stage, with
+no clamp before it (clamping first would double-crush highlights); in that
+mode the composite also tonemaps the clear color and any 2D overlay already
+in the scene image. The intermediate scene image is 8-bit UNORM (swapchain
+format on the present path), so values above 1.0 are already clamped by
+storage before bloom; a half-float scene target is future work.
+
+Not included here: volumetric fog/light shafts, PBR shading, GTAO, contact shadows and Omni-GI.
+
 ## Current limitations
 
 - Vulkan rendering is off-screen; no native window, surface, swapchain or present loop.
@@ -57,3 +77,35 @@ The automated tests clear a 64x64 target, draw indexed meshes, verify transforme
 ## Next integration milestone
 
 Add native window/surface/swapchain presentation, then connect the editor viewport to the native renderer. The editor shell should use the same runtime scene/asset APIs rather than a separate mock scene model.
+
+## Tonemapping and PBR state (v0.8 first slice)
+
+- ACES filmic tonemapping (Narkowicz fit) is the final output stage of
+  `triangle.frag`, driven by push constants (`tonemapParams`: exposure +
+  mode). The CPU reference curve and settings live in
+  `engine/renderer/include/roe_tonemap.h`; the Vulkan pixel test checks the
+  shader output against it. Curve anchors: 0 -> 0, 0.18 -> ~0.267,
+  1.0 -> ~0.804, 4.0 -> ~0.973 (bright values roll off instead of clipping).
+- Quality switch: `DefaultTonemapSettings(fast_test)` returns Off for the
+  Fast Test / minimum-spec profile (exact passthrough, cheapest path) and
+  ACES at exposure 1.0 otherwise. `VulkanBackend::SetTonemapSettings`
+  rejects invalid settings (unknown mode, non-finite / non-positive /
+  above-cap exposure) and keeps the previous ones. The native viewport
+  enables ACES; `ROE_TONEMAP=off` and `ROE_EXPOSURE=<value>` override it.
+- 2D overlay draws (sprites/text) are never tonemapped, so their authored
+  colors stay exact. The clear color bypasses the shader and is not
+  tonemapped either. On the swapchain the sRGB format still encodes after
+  tonemapping; the off-screen UNORM target stores the tonemapped value.
+- PBR check (honest state): there is no PBR shading yet. The fragment
+  shader is flat `vertexColor * baseColor * texture` with no lighting, and
+  the GPU vertex format carries no normals. Metallic/roughness factors are
+  imported and retained on `ModelMaterial` (glTF defaults metallic 0 /
+  roughness 1) but nothing consumes them: the scene `Material` component
+  has no metallic/roughness fields, and the editor preview uses a fixed
+  Three.js roughness. One clear bug was fixed in this slice: imported
+  metallic/roughness/base-color values are now clamped to finite [0, 1] on
+  import, so one out-of-range material value in a file can no longer get
+  the whole draw rejected by the backend's color validation. Real PBR
+  (normals in the vertex format, a light model, metallic/roughness in the
+  scene material and shader) is a later v0.8 slice; ACES is the output
+  stage that slice will shade into.
