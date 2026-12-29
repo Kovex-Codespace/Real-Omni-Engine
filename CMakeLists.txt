@@ -33,6 +33,15 @@ target_include_directories(roe_physics PUBLIC engine/physics/include)
 target_link_libraries(roe_physics PUBLIC ROE::Scene)
 target_compile_features(roe_physics PUBLIC cxx_std_20)
 
+add_library(roe_scripting STATIC engine/scripting/src/roe_omni_host.cpp engine/scripting/src/roe_omni_transpiler.cpp)
+add_library(ROE::Scripting ALIAS roe_scripting)
+target_include_directories(roe_scripting PUBLIC engine/scripting/include)
+target_compile_features(roe_scripting PUBLIC cxx_std_20)
+
+add_executable(roe_omnic engine/scripting/src/roe_omnic_main.cpp)
+target_link_libraries(roe_omnic PRIVATE ROE::Scripting)
+target_compile_features(roe_omnic PRIVATE cxx_std_20)
+
 add_library(roe_renderer STATIC engine/renderer/src/roe_renderer.cpp engine/renderer/src/roe_camera.cpp engine/renderer/src/roe_image.cpp)
 add_library(ROE::Renderer ALIAS roe_renderer)
 target_include_directories(roe_renderer PUBLIC engine/renderer/include)
@@ -166,7 +175,7 @@ endif()
 add_library(roe_cli_core STATIC apps/roe_cli/roe_cli.cpp)
 add_library(ROE::Cli ALIAS roe_cli_core)
 target_include_directories(roe_cli_core PUBLIC apps/roe_cli)
-target_link_libraries(roe_cli_core PUBLIC ROE::Renderer)
+target_link_libraries(roe_cli_core PUBLIC ROE::Renderer ROE::Scripting)
 target_compile_definitions(roe_cli_core PRIVATE ROE_CLI_VERSION="${PROJECT_VERSION}-dev")
 target_compile_features(roe_cli_core PUBLIC cxx_std_20)
 if(TARGET roe_assets)
@@ -177,7 +186,7 @@ add_executable(roe apps/roe_cli/main.cpp)
 target_link_libraries(roe PRIVATE ROE::Cli)
 target_compile_features(roe PRIVATE cxx_std_20)
 
-set(ROE_WARNING_TARGETS roe_core roe_scene roe_physics roe_renderer roe_cli_core roe)
+set(ROE_WARNING_TARGETS roe_core roe_scene roe_physics roe_scripting roe_omnic roe_renderer roe_cli_core roe)
 if(TARGET roe_assets)
  list(APPEND ROE_WARNING_TARGETS roe_assets)
 endif()
@@ -240,6 +249,29 @@ if(BUILD_TESTING)
  target_compile_definitions(roe_sample_pin_game_tests PRIVATE
    ROE_SAMPLE_PIN_GAME_SCENE="${CMAKE_CURRENT_SOURCE_DIR}/examples/pin-push/Scenes/MainScene.roe.scene.json")
  add_test(NAME roe_sample_pin_game_tests COMMAND roe_sample_pin_game_tests)
+
+ add_executable(roe_omni_tests engine/tests/omni_tests.cpp)
+ target_link_libraries(roe_omni_tests PRIVATE ROE::Scripting)
+ target_compile_features(roe_omni_tests PRIVATE cxx_std_20)
+ add_test(NAME roe_omni_tests COMMAND roe_omni_tests)
+
+ # Proof game: game.omni is transpiled to C++ at build time by roe_omnic
+ # and compiled into the test, so the script that ships is the script
+ # that runs.
+ add_custom_command(
+   OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/game.omni.cpp
+   COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/generated
+   COMMAND roe_omnic ${CMAKE_CURRENT_SOURCE_DIR}/examples/pin-push/Scripts/game.omni
+           ${CMAKE_CURRENT_BINARY_DIR}/generated/game.omni.cpp Game
+   DEPENDS roe_omnic ${CMAKE_CURRENT_SOURCE_DIR}/examples/pin-push/Scripts/game.omni
+   COMMENT "Transpiling Omni Script proof game")
+ add_executable(roe_omni_pin_game_tests engine/tests/omni_pin_game_tests.cpp
+   ${CMAKE_CURRENT_BINARY_DIR}/generated/game.omni.cpp)
+ target_link_libraries(roe_omni_pin_game_tests PRIVATE ROE::Physics ROE::Scripting)
+ target_compile_features(roe_omni_pin_game_tests PRIVATE cxx_std_20)
+ target_compile_definitions(roe_omni_pin_game_tests PRIVATE
+   ROE_SAMPLE_PIN_GAME_SCENE="${CMAKE_CURRENT_SOURCE_DIR}/examples/pin-push/Scenes/MainScene.roe.scene.json")
+ add_test(NAME roe_omni_pin_game_tests COMMAND roe_omni_pin_game_tests)
 
  add_executable(roe_cli_tests engine/tests/cli_tests.cpp)
  target_link_libraries(roe_cli_tests PRIVATE ROE::Cli)
