@@ -5,9 +5,9 @@
 //
 // Win rule (also in examples/pin-push/README.md): every pin counts as
 // knocked down when it has moved at least 1m horizontally from where it
-// started or dropped at least 0.75m. There is no on-screen win display
-// yet (scripts are not connected), so this test is where the rule is
-// checked numerically.
+// started or dropped at least 0.75m. The same rule now lives in
+// Scripts/game.omni (see omni_pin_game_tests.cpp); this test keeps the
+// raw physics proof.
 #include "roe_play.h"
 #include "roe_scene_document.h"
 
@@ -19,6 +19,9 @@
 #ifndef ROE_SAMPLE_PIN_GAME_SCENE
 #define ROE_SAMPLE_PIN_GAME_SCENE \
     "examples/pin-push/Scenes/MainScene.roe.scene.json"
+#endif
+#ifndef ROE_SAMPLE_PIN_GAME_PROJECT
+#define ROE_SAMPLE_PIN_GAME_PROJECT "examples/pin-push"
 #endif
 
 namespace {
@@ -45,7 +48,7 @@ int main() {
         return 1;
     }
     const roe::SceneDocument document = loaded.document;
-    require(document.objects.size() == 12, "sample has 12 objects");
+    require(document.objects.size() == 14, "sample has 14 objects");
     const auto* player = Find(document, "Player");
     require(player != nullptr && player->has_physics &&
                 !player->physics.is_static,
@@ -75,7 +78,11 @@ int main() {
 
     // Play: hold D (+X) and drive into the pin stack.
     roe::PlaySession session;
-    require(session.Start(document, 0, error), "play starts");
+    // The scene attaches Scripts/game.omni, so Play needs the project
+    // folder to transpile and run it (v0.7 Play wiring).
+    require(session.Start(document, 0, ROE_SAMPLE_PIN_GAME_PROJECT, error),
+            "play starts");
+    if (!error.empty()) std::cerr << error << "\n";
     require(session.InputTargetId() == player->id,
             "player is the input target");
     roe::PlayInput input;
@@ -114,3 +121,4 @@ int main() {
     std::cout << "sample pin game tests passed\n";
     return 0;
 }
+

@@ -1,0 +1,41 @@
+// pin-push proof game: knock all 6 pins down
+// the script sits on the Player object, so on hit means Player contact; Player faces +X (set by the engine side)
+
+show speed = 5
+score = 0
+pins = nothing
+starts = nothing
+
+on start:
+    pins = group "pins"
+    starts = nothing
+    for each pin in pins:
+        add position of pin to starts
+
+on update:
+    if key D is down:
+        push Player forward by speed * time passed
+
+    count = 0
+    index = 0
+    for each pin in pins:
+        add 1 to index
+        start = item index in starts
+        now = position of pin
+        dx = now.x - start.x
+        dz = now.z - start.z
+        if dx * dx + dz * dz is 1 or more:
+            add 1 to count
+        else:
+            if start.y - now.y is 0.75 or more:
+                add 1 to count
+
+    score = count
+    Game.score = count
+    ScoreText.text = "Score {count} / 6"
+    if count is 6 or more:
+        ScoreText.text = "WIN"
+
+on hit other:
+    log "hit"
+    play sound "hit.wav"

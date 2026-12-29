@@ -261,7 +261,8 @@
           0.75,
           0.75
         ]
-      }
+      },
+      "script": "Scripts/game.omni"
     },
     {
       "name": "Pin1",
@@ -300,7 +301,8 @@
         "friction": 0.25,
         "shape": "sphere",
         "radius": 0.5
-      }
+      },
+      "group": "pins"
     },
     {
       "name": "Pin2",
@@ -339,7 +341,8 @@
         "friction": 0.25,
         "shape": "sphere",
         "radius": 0.5
-      }
+      },
+      "group": "pins"
     },
     {
       "name": "Pin3",
@@ -378,7 +381,8 @@
         "friction": 0.25,
         "shape": "sphere",
         "radius": 0.5
-      }
+      },
+      "group": "pins"
     },
     {
       "name": "Pin4",
@@ -417,7 +421,8 @@
         "friction": 0.25,
         "shape": "sphere",
         "radius": 0.5
-      }
+      },
+      "group": "pins"
     },
     {
       "name": "Pin5",
@@ -456,7 +461,8 @@
         "friction": 0.25,
         "shape": "sphere",
         "radius": 0.5
-      }
+      },
+      "group": "pins"
     },
     {
       "name": "Pin6",
@@ -495,6 +501,64 @@
         "friction": 0.25,
         "shape": "sphere",
         "radius": 0.5
+      },
+      "group": "pins"
+    },
+    {
+      "name": "Game",
+      "type": "Empty",
+      "primitiveType": null,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "source": null,
+      "parent": null,
+      "id": 20
+    },
+    {
+      "name": "ScoreText",
+      "type": "Text",
+      "primitiveType": null,
+      "position": [
+        0,
+        4.5,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "source": null,
+      "parent": null,
+      "id": 21,
+      "text": {
+        "text": "Score 0 / 6",
+        "size": 1.0,
+        "color": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "order": 10
       }
     }
   ]

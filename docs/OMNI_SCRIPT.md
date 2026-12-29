@@ -9,14 +9,27 @@ Omni Script is Real Omni Engine's main scripting language.
 - C# is not the main path. It is a bridge candidate for attracting people
   from Unity; Omni Script stays the main language.
 
-**Status: grammar decided, implementation not started yet.** The grammar
-below was decided on 2026-12-28 and is part of **v0.7 (2D, animation,
-and Omni Script)**. The 2D work has landed (editor sprite placement,
-minimal 2D physics, minimal ASCII text); animation is parallel work.
-Omni Script itself is still only this specification plus the rescued
-prototype under `engine/scripting/` (simple text substitution), which
-does not implement this grammar and will be rewritten. Nothing here runs
-in a game scene yet.
+**Status: minimal implementation landed in this slice.** The grammar
+below was decided on 2026-12-28, with the additions of 2026-12-29
+further down, and is part of **v0.7 (2D, animation, and Omni Script)**.
+What now exists: a transpiler from Omni Script to C++
+(`engine/scripting/`), the host it talks to (object table, fields, text,
+input, events, hit/leave), CLI check/build (`roe script check
+<file.omni>`, `roe script build <file.omni>`), and a proof game script
+(`examples/pin-push/Scripts/game.omni`) that runs the pin-push score
+and win rule through the host. Pressing Play in the editor now
+transpiles each attached `.omni` script to C++, compiles it with the
+system C++ compiler, loads it, and runs it against the play physics;
+script errors show the original `.omni` line, script `log` lines reach
+the editor console, and Stop destroys the scripts and stops all sound.
+Dynamic Play compilation needs a POSIX host (Linux/macOS) with a C++
+compiler and the engine scripting header reachable
+(`ROE_OMNI_INCLUDE`); Windows Play scripts are not wired yet and fail
+with a clear error instead of silently doing nothing. A script running
+on a real game screen and real speakers are still unverified.
+Two honest limits of this slice are written where they belong below:
+`wait` is recorded but does not block, and hit detection is a centre
+distance approximation, not physics contact.
 
 Files: a project is `project.roe`, a scene is `*.rsc` (for example
 `Scenes/Main.rsc`), and a script is `*.omni`. Older project/scene names
@@ -117,9 +130,13 @@ when state is:
         stand()
     "jump":
         rise()
-    otherwise:
+    else:
         fall()
 ```
+
+The fallback word is `else:` everywhere — in `when` and after `if`
+alike. (`otherwise:` was the earlier word; it was unified to `else:` on
+2026-12-29 and is no longer part of the grammar.)
 
 ## Objects, self, parent, children
 
@@ -169,7 +186,10 @@ on died:
     send "game over"
 ```
 
-- `wait 1 second` — wait, in words.
+- `wait 1 second` — wait, in words. **Limitation in this slice:** the
+  wait is recorded but does not block or pause the script; the lines
+  after it run in the same frame. Real pausing needs the script to be
+  able to suspend and resume, which is later work.
 - `on start:` / `on update:` / `on died:` — receive an event with `on`.
 - `send "died"` — emit a signal with `send`.
 
@@ -279,18 +299,150 @@ import "enemy.omni"
 
 `import`, not `use` or `using`.
 
+## Additions decided 2026-12-29
+
+These were decided the day after the grammar above and are part of the
+same minimal implementation. The `else:` unification above is one of
+them.
+
+### Add and take
+
+```
+add 1 to score
+take 1 from health
+add position of pin to starts
+```
+
+`add N to X` / `take N from X` change a number in place. When the
+target is a list, `add Y to list` appends Y to it instead.
+
+### Remainder, and dividing by zero
+
+```
+left = remainder of score divided by 10
+```
+
+Dividing by zero — including the remainder of a division by zero — is
+an error, and the error names the Omni Script line it happened on,
+never a generated C++ line.
+
+### Position, moving to a place, turning, distance
+
+```
+pos = position of Player
+x = pos.x
+move Player to x 1, y 2, z 3
+turn Player by 90 degrees
+gap = distance from Player to Door
+```
+
+`position of X` answers named values with `x`, `y`, and `z`, read by
+dot name like any other named values. `distance from A to B` is the
+straight centre-to-centre distance.
+
+### Hit and leave
+
+```
+on hit other:
+    log "hit"
+
+on leave other:
+    log "left"
+```
+
+`on hit other:` fires when another object starts touching this
+script's object; `on leave other:` fires when it stops. **Approximation
+in this slice:** touching means the two centres are closer than 1.2
+metres. That is not real physics contact — shapes and colliders are
+not consulted yet — so a large object can be touching before it
+reports, and a small one can report before it looks touching.
+
+### Text, animation, pushing, visibility, log
+
+```
+ScoreText.text = "Score {score} / 6"
+play animation "run" on Player
+play sound "hit.wav"
+push Player forward by speed * time passed
+make Player visible
+make Player invisible
+log "hit"
+```
+
+Assigning to an object's `.text` changes the text it shows. `push X
+forward by N` moves X along the way it faces. `log` writes a line to
+the log. `play sound "hit.wav"` plays a WAV from the project `Assets/`
+folder (added with the v0.7 Play wiring, pending the author's review
+of the wording); a missing or broken file is an error at that script
+line, and a machine with no audio device stays silent instead of
+crashing.
+
+### Leaving a loop early
+
+```
+repeat:
+    if health is 0 or less:
+        stop repeating
+    if stunned:
+        skip this time
+    chase()
+```
+
+`stop repeating` leaves the loop; `skip this time` jumps to the next
+turn of it. Both work in every loop form.
+
+### Sending a value with an event
+
+```
+send "scored" with 10
+
+on scored(amount):
+    score = score + amount
+```
+
+`send "name" with value` delivers the value to every `on name(arg):`
+handler. `send "name"` with no value still works, as before.
+
+### Where values live (scope)
+
+Variables made inside a `do` function belong to that function; they
+are gone when it returns, and another function cannot see them.
+Top-level variables belong to the script. State that other scripts or
+the whole game must share goes on a scene object:
+
+```
+Game.score = count
+```
+
+`Game.score` can then be read from any script as `Game.score`. The
+pin-push proof game keeps its score exactly there.
+
+### Finding objects and groups
+
+```
+door = find "Door"
+pins = group "pins"
+
+for each pin in group "pins":
+    log "a pin"
+```
+
+`find "Name"` answers the object with that editor name, or `nothing`
+when there is no such object. `group "name"` answers the list of
+objects in that group, in the order they were added; an object joins a
+group by its group setting in the scene.
+
 ## Not decided yet (transpiler-side work)
 
 These are not grammar questions and are left to the transpiler and
 editor implementation:
 
 - How types are decided (inference rules).
-- How mistakes are reported. Errors must point at the original Omni
-  Script line, not at the transpiled line.
-- How `show` values bind to the editor.
-- The details of signal delivery (`send` / `on`).
+- How `show` values bind to the editor (the host records them; the
+  editor side is not wired yet).
 - Reserved-word list, beyond the decisions above.
-- Exact argument forms for `create ... at ...` and friends.
+- Real `wait` (suspend and resume), real physics contact for
+  `on hit` / `on leave`, and Windows dynamic Play compilation.
 
 ## Sample
 
@@ -325,7 +477,7 @@ on update:
             stand()
         "run":
             label = "score is {score}"
-        otherwise:
+        else:
             fall()
 
 do damage(amount):
