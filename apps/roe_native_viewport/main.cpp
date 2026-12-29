@@ -7,6 +7,7 @@
 // Run with --frames N to exit after N presented frames (smoke check).
 #include "roe_camera.h"
 #include "roe_image.h"
+#include "roe_post_process.h"
 #include "roe_api.h"
 #include "roe_play.h"
 #include "roe_scene_document.h"
@@ -484,6 +485,16 @@ int main(int argc, char** argv) {
     glfwSetFramebufferSizeCallback(window, OnFramebufferResize);
     std::printf("Real Omni Engine native viewport: %s, %ux%u\n", backend.DeviceName(),
                 backend.PresentationWidth(), backend.PresentationHeight());
+    // Recommended quality profile defaults: bloom and height fog on. Fast Test
+    // callers resolve their settings through ResolvePostProcessSettings, which
+    // forces bloom off.
+    std::string post_error;
+    if (!backend.SetPostProcessSettings(
+            roe::DefaultPostProcessSettings(roe::RuntimeProfile::Recommended),
+            &post_error)) {
+        std::fprintf(stderr, "native viewport: post-process settings rejected: %s\n",
+                     post_error.c_str());
+    }
 
     const auto cube = CreateCube(backend);
     const auto ground = CreateGround(backend);

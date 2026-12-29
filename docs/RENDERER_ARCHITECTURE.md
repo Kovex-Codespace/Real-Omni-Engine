@@ -43,6 +43,16 @@ The automated tests clear a 64x64 target, draw indexed meshes, verify transforme
 - `MeshDraw::overlay2d` marks a draw for the backend's overlay pipeline (depth test/write off, straight alpha blending). `RenderIndexedMeshes` and `PresentMeshes` bind that pipeline per draw in the same render pass, so later draws in the sorted list paint over earlier ones while existing 3D draws keep depth testing.
 - `roe_sprite_vulkan.h` is a header-only bridge (no new third-party dependency, no build-file change): it uploads the shared sprite quad, caches sprite textures, and appends sorted sprite draws to a scene's `MeshDraw` list. The native viewport uses it and switches to an orthographic camera for pure-2D scenes.
 
+## Post-processing (v0.8 slice)
+
+`engine/renderer/include/roe_post_process.h` defines `BloomSettings` and `HeightFogSettings` under `PostProcessSettings`, with validation, quality-profile resolution and JSON settings read/write. Defaults follow the existing runtime profile: Fast Test resolves with bloom disabled; Recommended may enable bloom and height fog. Invalid or broken settings (bad JSON, wrong types, non-finite or out-of-range values) are rejected.
+
+- Height fog is evaluated per fragment in the existing mesh pipeline. Set 1 of the pipeline layout is a small uniform buffer with the inverse view-projection (to reconstruct world height) and fog parameters; the fog density falls exponentially with height above `base_height` and grows with distance past `start_distance`, clamped by `max_opacity`. The fog color and density are configurable and 2D overlay draws skip fog.
+- Bloom is a full-screen composite pass that samples the rendered scene color and adds a small rotated-tap glow of pixels above `threshold`. The Vulkan backend renders into an intermediate scene color image and composites into the target only when bloom is enabled; when disabled the original direct render path runs unchanged. `ApplyBloomToImage` is a CPU reference for tests and offline image passes.
+- The native viewport opts into the Recommended defaults; tests and the Fast Test baseline keep both effects off unless requested.
+
+Not included here: volumetric fog/light shafts, ACES tone mapping, PBR shading, GTAO, contact shadows and Omni-GI.
+
 ## Current limitations
 
 - Vulkan rendering is off-screen; no native window, surface, swapchain or present loop.

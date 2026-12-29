@@ -54,9 +54,9 @@ add_executable(roe_omnic engine/scripting/src/roe_omnic_main.cpp)
 target_link_libraries(roe_omnic PRIVATE ROE::Scripting)
 target_compile_features(roe_omnic PRIVATE cxx_std_20)
 
-add_library(roe_renderer STATIC engine/renderer/src/roe_renderer.cpp engine/renderer/src/roe_camera.cpp engine/renderer/src/roe_image.cpp)
+add_library(roe_renderer STATIC engine/renderer/src/roe_renderer.cpp engine/renderer/src/roe_camera.cpp engine/renderer/src/roe_image.cpp engine/renderer/src/roe_post_process.cpp)
 add_library(ROE::Renderer ALIAS roe_renderer)
-target_include_directories(roe_renderer PUBLIC engine/renderer/include)
+target_include_directories(roe_renderer PUBLIC engine/renderer/include engine/config/include)
 target_link_libraries(roe_renderer PUBLIC ROE::Scene)
 target_compile_features(roe_renderer PUBLIC cxx_std_20)
 
@@ -92,7 +92,7 @@ if(Vulkan_FOUND AND ROE_GLSLC_EXECUTABLE)
  # build folder (previously an absolute build-machine path was baked in).
  set(ROE_SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
  file(MAKE_DIRECTORY "${ROE_SHADER_OUTPUT_DIR}")
- foreach(shader triangle.vert triangle.frag)
+ foreach(shader triangle.vert triangle.frag fullscreen.vert bloom_composite.frag)
   string(REPLACE "." "_" shader_name "${shader}")
   add_custom_command(
    OUTPUT "${ROE_SHADER_OUTPUT_DIR}/${shader}.spv"
@@ -355,4 +355,9 @@ if(BUILD_TESTING)
   add_test(NAME roe_vulkan_asset_tests COMMAND roe_vulkan_asset_tests)
   set_tests_properties(roe_vulkan_asset_tests PROPERTIES SKIP_RETURN_CODE 77)
  endif()
+
+ add_executable(roe_post_process_tests engine/tests/post_process_tests.cpp)
+ target_link_libraries(roe_post_process_tests PRIVATE ROE::Renderer)
+ target_compile_features(roe_post_process_tests PRIVATE cxx_std_20)
+ add_test(NAME roe_post_process_tests COMMAND roe_post_process_tests)
 endif()

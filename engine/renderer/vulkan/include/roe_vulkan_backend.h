@@ -1,7 +1,10 @@
 #pragma once
 
+#include "roe_post_process.h"
+
 #include <array>
 #include <cstdint>
+#include <string>
 
 namespace roe {
 
@@ -67,6 +70,13 @@ public:
     void Shutdown() noexcept;
     bool IsInitialized() const noexcept;
     const char* DeviceName() const noexcept;
+    // Post-processing settings (v0.8): bloom and height fog. Invalid settings
+    // are rejected and the previous settings stay active. Defaults leave both
+    // effects off so the Fast Test baseline and existing pixel tests are
+    // unchanged until a caller opts in through its quality profile.
+    bool SetPostProcessSettings(const PostProcessSettings& settings,
+                                std::string* error = nullptr) noexcept;
+    const PostProcessSettings& GetPostProcessSettings() const noexcept;
 
     bool CreateOffscreenTarget(std::uint32_t width, std::uint32_t height) noexcept;
     bool ClearOffscreenTarget(float r, float g, float b, float a = 1.0f) noexcept;
