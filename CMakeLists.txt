@@ -186,7 +186,7 @@ endif()
 # CLI entry point: GUI editor is main, but the same engine core and scene
 # format are reachable from a terminal (roe new/check/import/run). The CLI
 # itself needs no Vulkan/GLFW; `roe run` launches roe_native_viewport.
-add_library(roe_cli_core STATIC apps/roe_cli/roe_cli.cpp)
+add_library(roe_cli_core STATIC apps/roe_cli/roe_cli.cpp apps/roe_cli/roe_build_targets.cpp)
 add_library(ROE::Cli ALIAS roe_cli_core)
 target_include_directories(roe_cli_core PUBLIC apps/roe_cli)
 target_link_libraries(roe_cli_core PUBLIC ROE::Renderer ROE::Scripting)
@@ -365,4 +365,10 @@ if(BUILD_TESTING)
  target_link_libraries(roe_post_process_tests PRIVATE ROE::Renderer)
  target_compile_features(roe_post_process_tests PRIVATE cxx_std_20)
  add_test(NAME roe_post_process_tests COMMAND roe_post_process_tests)
+
+ # Build targets (linux/windows/mac/android/web/iphone/ipad generation).
+ add_executable(roe_build_target_tests engine/tests/build_target_tests.cpp)
+ target_link_libraries(roe_build_target_tests PRIVATE ROE::Cli)
+ target_compile_features(roe_build_target_tests PRIVATE cxx_std_20)
+ add_test(NAME roe_build_target_tests COMMAND roe_build_target_tests)
 endif()
