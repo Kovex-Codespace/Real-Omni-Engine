@@ -3,6 +3,7 @@
 // `roe import`, `roe check` and `roe run` cover the smallest honest
 // game-making loop without opening the editor.
 #include "roe_cli.h"
+#include "roe_build_targets.h"
 
 #include "roe_image.h"
 #include "roe_scene.h"
@@ -46,6 +47,7 @@ constexpr const char* kUsage =
     "  roe import <model-file> --project <dir>\n"
     "  roe script check <file.omni>\n"
     "  roe script build <file.omni> [-o <out.cpp>]\n"
+    "  roe build --target <linux|windows|mac|android|web|iphone|ipad> --project <dir> [--out <dir>]\n"
     "  roe --help\n"
     "\n"
     "The GUI editor is the main way to build a game; this CLI shares the\n"
@@ -701,6 +703,33 @@ int CommandScript(const std::vector<std::string>& args, std::ostream& out,
     return 0;
 }
 
+int CommandBuild(const std::vector<std::string>& args, std::ostream& out,
+                 std::ostream& err) {
+    std::string target_name, project, out_dir = "build-targets";
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        if (args[i] == "--target" && i + 1 < args.size()) target_name = args[++i];
+        else if (args[i] == "--project" && i + 1 < args.size()) project = args[++i];
+        else if (args[i] == "--out" && i + 1 < args.size()) out_dir = args[++i];
+        else return UsageError(err, "unknown build option: " + args[i]);
+    }
+    if (target_name.empty() || project.empty())
+        return UsageError(err, "build needs --target and --project");
+    BuildTarget target;
+    if (!ParseBuildTarget(target_name, target)) {
+        err << "roe: unknown target: " << target_name << " (use";
+        for (const auto& n : BuildTargetNames()) err << " " << n;
+        err << ")\n";
+        return 2;
+    }
+    std::string error, summary;
+    if (!GenerateBuildTarget(target, project, out_dir, error, summary)) {
+        err << "roe: " << error << "\n";
+        return 1;
+    }
+    out << "generated " << summary << "\n";
+    return 0;
+}
+
 } // namespace
 
 const char* Version() noexcept { return ROE_CLI_VERSION; }
@@ -722,6 +751,7 @@ int RunCli(const std::vector<std::string>& args, std::ostream& out, std::ostream
     if (command == "check") return CommandCheck(args, out, err);
     if (command == "import") return CommandImport(args, out, err);
     if (command == "script") return CommandScript(args, out, err);
+    if (command == "build") return CommandBuild(args, out, err);
     if (command == "run") {
         const char* self = std::getenv("ROE_CLI_SELF_PATH");
         return CommandRun(args, self ? self : "", out, err);
