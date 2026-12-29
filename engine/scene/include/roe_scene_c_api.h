@@ -39,6 +39,37 @@ int RoeScene_ClearSprite(RoeSceneHandle scene,RoeSceneEntity entity);
    otherwise. */
 int RoeScene_GetSprite(RoeSceneHandle scene,RoeSceneEntity entity,
  char* texture_out,uint32_t texture_capacity,float* width,float* height,int32_t* sort_order);
+/* 2D flipbook sprite animation (v0.7): an ordered list of portable texture
+   references inside Assets/, frames per second in (0, 1000], loop and
+   playing flags (nonzero = true). The entity must already have a sprite.
+   Set returns 0 on invalid values, a reference outside Assets/, too many
+   frames (maximum 1000) or a missing sprite; a failed Set keeps the
+   previous animation. Get returns 1 when the entity has an animation
+   (filling non-NULL outputs), 0 otherwise. GetFrame copies frame index
+   into frame_out (truncated to capacity-1 plus NUL) and returns 1 on
+   success. Play/Pause stop and resume playback on the current frame;
+   Advance advances every animated entity in the scene by delta seconds
+   and returns 1 on success, 0 on invalid data or delta. */
+int RoeScene_SetSpriteAnimation(RoeSceneHandle scene,RoeSceneEntity entity,
+ const char* const* frames,uint32_t frame_count,float fps,int loop,int playing);
+int RoeScene_ClearSpriteAnimation(RoeSceneHandle scene,RoeSceneEntity entity);
+int RoeScene_GetSpriteAnimation(RoeSceneHandle scene,RoeSceneEntity entity,
+ uint32_t* frame_count,float* fps,int* loop,int* playing,uint32_t* current_frame);
+int RoeScene_GetSpriteAnimationFrame(RoeSceneHandle scene,RoeSceneEntity entity,
+ uint32_t index,char* frame_out,uint32_t capacity);
+int RoeScene_PlaySpriteAnimation(RoeSceneHandle scene,RoeSceneEntity entity);
+int RoeScene_PauseSpriteAnimation(RoeSceneHandle scene,RoeSceneEntity entity);
+int RoeScene_AdvanceSpriteAnimations(RoeSceneHandle scene,float delta_seconds);
+/* 2D text component (v0.7): printable ASCII label, glyph height size,
+   draw order, RGBA color. Set returns 0 on invalid values (including
+   non-ASCII text, which is not supported yet). */
+int RoeScene_SetText(RoeSceneHandle scene,RoeSceneEntity entity,
+ const char* text,float size,int32_t sort_order,
+ float r,float g,float b,float a);
+int RoeScene_ClearText(RoeSceneHandle scene,RoeSceneEntity entity);
+int RoeScene_GetText(RoeSceneHandle scene,RoeSceneEntity entity,
+ char* text_out,uint32_t text_capacity,float* size,int32_t* sort_order,
+ float* r,float* g,float* b,float* a);
 #ifdef __cplusplus
 }
 #endif

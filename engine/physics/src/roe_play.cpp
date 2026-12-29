@@ -43,8 +43,9 @@ bool PlaySession::Step(float dt, const PlayInput& input) noexcept {
     if (input_index_.has_value() && dt > 0.0f && std::isfinite(dt)) {
         const PhysicsBody& body = world_.Bodies()[*input_index_];
         Vec3 wish{};
-        if (input.forward) wish.z -= 1.0f;
-        if (input.back) wish.z += 1.0f;
+        // 2D target: A/D + Space only; W/S must not move it in depth.
+        if (!body.plane2d && input.forward) wish.z -= 1.0f;
+        if (!body.plane2d && input.back) wish.z += 1.0f;
         if (input.left) wish.x -= 1.0f;
         if (input.right) wish.x += 1.0f;
         const float length = std::sqrt(wish.x * wish.x + wish.z * wish.z);

@@ -1,23 +1,15 @@
-var speed = 3.0;
+// Player movement, written only with the decided Omni Script grammar.
+// See docs/OMNI_SCRIPT.md. This does not run yet: the Omni Script
+// implementation has not started, and the prototype transpiler in
+// ../omnic/ only understands the old prototype syntax.
 
-init() {
-    pos.x = 0.0;
-    pos.y = 0.0;
-    pos.z = 0.0;
-}
+show speed = 5
 
-update(dt) {
-    # C言語APIを呼び出してキー入力を取得！
-    if (is_key_down('W')) {
-        pos.y -= speed * dt;
-    }
-    if (is_key_down('S')) {
-        pos.y += speed * dt;
-    }
-    if (is_key_down('A')) {
-        pos.x -= speed * dt;
-    }
-    if (is_key_down('D')) {
-        pos.x += speed * dt;
-    }
-}
+on update:
+    if key W is down:
+        move forward by speed * time passed
+    if key Space is pressed:
+        jump()
+
+do jump:
+    move up by speed

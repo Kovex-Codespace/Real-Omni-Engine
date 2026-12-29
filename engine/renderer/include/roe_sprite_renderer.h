@@ -1,5 +1,6 @@
 #pragma once
 
+#include "roe_animation.h"
 #include "roe_image.h"
 #include "roe_renderer.h"
 #include "roe_scene.h"
@@ -48,7 +49,43 @@ struct SpriteDrawItem {
     std::int32_t sort_order = 0;
     std::array<float, 16> model{};
     std::uint32_t source_index = 0;
+    // Text draws carry a generated glyph image instead of a texture
+    // reference; base_color tints it. Sprites leave these at defaults.
+    bool is_text = false;
+    ImageData generated_image{};
+    std::array<float, 4> base_color{1.0f, 1.0f, 1.0f, 1.0f};
+    std::string text_content;
 };
+
+// Pure 2D framing math (v0.7 slice 2). A rotated sprite's half extents in
+// screen space; the union bounds of many sprites; and the orthographic
+// height that fits those bounds for a viewport aspect (width / height),
+// so wide or rotated sprites are not cropped. All plain functions so the
+// framing is unit-testable without a window.
+struct SpriteBounds2D {
+    float min_x = 0.0f, max_x = 0.0f, min_y = 0.0f, max_y = 0.0f;
+    bool empty = true;
+    void Include(float x, float y, float half_width, float half_height,
+                 float rotation_z_radians) noexcept;
+    float Width() const noexcept { return empty ? 0.0f : max_x - min_x; }
+    float Height() const noexcept { return empty ? 0.0f : max_y - min_y; }
+    float CenterX() const noexcept { return empty ? 0.0f : (min_x + max_x) * 0.5f; }
+    float CenterY() const noexcept { return empty ? 0.0f : (min_y + max_y) * 0.5f; }
+};
+// Orthographic height fitting bounds at aspect, with margin (>1 pads).
+// Returns a positive finite height even for empty/degenerate input.
+float OrthographicHeightForBounds(const SpriteBounds2D& bounds, float aspect,
+                                  float margin = 1.25f) noexcept;
+
+// Minimal text rendering: rasterizes printable ASCII with a built-in 3x5
+// glyph table (lowercase uses the uppercase glyphs; Japanese is rejected
+// by IsValidText2D). White glyphs on transparency; tint via base_color.
+// Glyph height in pixels is kTextGlyphPixelHeight * scale.
+inline constexpr std::uint32_t kTextGlyphPixelHeight = 5;
+bool RenderTextImage(const std::string& text, ImageData& out,
+                     std::string* error = nullptr);
+// World width of a text label whose glyph height is `size` world units.
+float TextWorldWidth(const std::string& text, float size) noexcept;
 
 // Collects every Sprite2D entity, validates its component and transform, and
 // returns draws sorted back-to-front (ascending sort_order; equal orders keep

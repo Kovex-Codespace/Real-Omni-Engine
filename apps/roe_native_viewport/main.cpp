@@ -257,8 +257,10 @@ std::vector<roe::MeshDraw> BuildSceneDraws(
     std::vector<roe::MeshDraw> draws;
     for (std::size_t i = 0; i < document.objects.size(); ++i) {
         const roe::SceneDocumentObject& object = document.objects[i];
-        // 2D sprites are appended after the 3D draws, sorted back-to-front.
-        if (entities[i].GetComponent<roe::Sprite2D>()) continue;
+        // 2D sprites/text are appended after the 3D draws, sorted
+        // back-to-front by order.
+        if (entities[i].GetComponent<roe::Sprite2D>() ||
+            entities[i].GetComponent<roe::Text2D>()) continue;
         const roe::Mat4 world = entities[i].WorldMatrix();
         const roe::Material* material = entities[i].GetComponent<roe::Material>();
         if (object.primitive_type == "cube" || object.primitive_type == "sphere" ||
@@ -508,6 +510,7 @@ int main(int argc, char** argv) {
     std::vector<std::array<float, 16>> base_models;
     roe::PlaySession play;
     bool play_active = false;
+    bool has_sprite_animation = false;
     if (scene_mode) {
         scene_draws = BuildSceneDraws(backend, document, scene_entities, project_root,
                                       cube, sphere, plane, mat_cube, mat_sphere, mat_plane,
@@ -524,38 +527,48 @@ int main(int argc, char** argv) {
                          play_error.c_str());
         bool all_sprites = !scene_entities.empty();
         for (const roe::Entity& entity : scene_entities) {
-            if (!entity.GetComponent<roe::Sprite2D>()) all_sprites = false;
+            if (!entity.GetComponent<roe::Sprite2D>() &&
+                !entity.GetComponent<roe::Text2D>()) all_sprites = false;
+            if (entity.GetComponent<roe::SpriteAnimation>()) has_sprite_animation = true;
         }
         if (document.has_camera) {
             camera.position = document.camera_position;
             camera.target = document.camera_target;
         } else if (all_sprites) {
-            // Pure 2D scene: straight-on orthographic camera framing the sprites.
-            float min_x = 0.0f, max_x = 0.0f, min_y = 0.0f, max_y = 0.0f;
-            bool first = true;
-            for (const roe::Entity& entity : scene_entities) {
-                const auto* sprite = entity.GetComponent<roe::Sprite2D>();
+            // Pure 2D scene: straight-on orthographic camera framing every
+            // sprite/text, accounting for width, viewport aspect and
+            // rotation so wide or rotated art is not cropped.
+            roe::SpriteBounds2D bounds;
+            for (std::size_t i = 0; i < scene_entities.size(); ++i) {
+                const roe::Entity& entity = scene_entities[i];
                 const roe::Vec3 p = entity.WorldPosition();
                 const roe::Transform* transform = entity.LocalTransform();
                 const float sx = transform ? std::fabs(transform->scale.x) : 1.0f;
                 const float sy = transform ? std::fabs(transform->scale.y) : 1.0f;
-                const float hx = sprite->width * sx * 0.5f;
-                const float hy = sprite->height * sy * 0.5f;
-                if (first) {
-                    min_x = p.x - hx; max_x = p.x + hx;
-                    min_y = p.y - hy; max_y = p.y + hy;
-                    first = false;
-                } else {
-                    min_x = std::min(min_x, p.x - hx); max_x = std::max(max_x, p.x + hx);
-                    min_y = std::min(min_y, p.y - hy); max_y = std::max(max_y, p.y + hy);
+                float half_w = 0.5f, half_h = 0.5f;
+                if (const auto* sprite = entity.GetComponent<roe::Sprite2D>()) {
+                    half_w = sprite->width * sx * 0.5f;
+                    half_h = sprite->height * sy * 0.5f;
+                } else if (const auto* text = entity.GetComponent<roe::Text2D>()) {
+                    half_w = roe::TextWorldWidth(text->text, text->size) * sx * 0.5f;
+                    half_h = text->size * sy * 0.5f;
                 }
+                const float rotation_z =
+                    i < document.objects.size()
+                        ? document.objects[i].rotation_radians.z : 0.0f;
+                bounds.Include(p.x, p.y, half_w, half_h, rotation_z);
             }
+            int fb_w = 0, fb_h = 0;
+            glfwGetFramebufferSize(window, &fb_w, &fb_h);
+            const float aspect = fb_h > 0
+                ? static_cast<float>(fb_w) / static_cast<float>(fb_h) : 16.0f / 9.0f;
             camera.projection = roe::CameraProjection::Orthographic;
-            camera.orthographic_height = std::max(max_y - min_y, 1.0f) * 1.25f;
+            camera.orthographic_height =
+                roe::OrthographicHeightForBounds(bounds, aspect, 1.25f);
             camera.near_plane = 0.1f;
             camera.far_plane = 1000.0f;
-            camera.position = {(min_x + max_x) * 0.5f, (min_y + max_y) * 0.5f, 10.0f};
-            camera.target = {(min_x + max_x) * 0.5f, (min_y + max_y) * 0.5f, 0.0f};
+            camera.position = {bounds.CenterX(), bounds.CenterY(), 10.0f};
+            camera.target = {bounds.CenterX(), bounds.CenterY(), 0.0f};
         } else if (!scene_entities.empty()) {
             roe::Vec3 center{};
             float radius = 1.0f;
@@ -586,6 +599,38 @@ int main(int argc, char** argv) {
         const double now = glfwGetTime();
         const float dt = static_cast<float>(now - last_time);
         last_time = now;
+        if (scene_mode && has_sprite_animation && dt > 0.0f) {
+            // Flipbook animation: advance playback and point each animated
+            // sprite draw at its current frame texture (cached by path).
+            std::string animation_error;
+            if (!roe::AdvanceSceneSpriteAnimations(native_scene, std::min(dt, 0.05f),
+                                                   &animation_error)) {
+                std::fprintf(stderr, "native viewport: sprite animation rejected: %s\n",
+                             animation_error.c_str());
+                has_sprite_animation = false;
+            } else {
+                for (std::size_t d = 0; d < scene_draws.size(); ++d) {
+                    if (!scene_draws[d].overlay2d || d >= draw_object_index.size()) continue;
+                    const std::size_t i = draw_object_index[d];
+                    if (i >= scene_entities.size()) continue;
+                    const auto* animation =
+                        scene_entities[i].GetComponent<roe::SpriteAnimation>();
+                    if (!animation) continue;
+                    const std::string* frame = roe::CurrentSpriteAnimationFrame(*animation);
+                    if (!frame) continue;
+                    std::string texture_error;
+                    const roe::TextureHandle texture = roe::LoadSpriteTexture(
+                        backend, project_root, *frame, texture_cache, &texture_error);
+                    if (!texture.IsValid()) {
+                        std::fprintf(stderr,
+                                     "native viewport: sprite animation frame rejected: %s\n",
+                                     texture_error.c_str());
+                    } else {
+                        scene_draws[d].texture = texture;
+                    }
+                }
+            }
+        }
         if (play_active && dt > 0.0f) {
             roe_set_key_state(ROE_KEY_W, glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS);
             roe_set_key_state(ROE_KEY_S, glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS);

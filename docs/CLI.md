@@ -42,6 +42,10 @@ Exit codes: `0` success, `1` runtime/validation failure, `2` usage error.
   validated the same way. 2D sprite textures (`sprite.texture`,
   `.png`/`.jpg`/`.jpeg`/`.bmp`/`.ppm`) must also resolve inside
   `<project>/Assets/` and decode; escaping references always fail.
+  The same applies to every frame of a `spriteAnimation` (`frames`,
+  `fps`, `loop`, `playing`): each frame reference must stay inside
+  `<project>/Assets/` and decode, and the hierarchy printout shows
+  the animation's frame count, fps, loop mode and stopped state.
 - `roe import <model-file> --project <dir>` copies a `.glb`, `.gltf`
   or `.fbx` model into `<project>/Assets/` (identical bytes are
   reused, name collisions get a `-2`, `-3`, ... suffix) and prints

@@ -1,5 +1,9 @@
 package com.realomni.engine
 
+// Bridge prototype by design, not part of the build and not verified on
+// a real device. Omni Script (*.omni) is the main scripting language;
+// see docs/OMNI_SCRIPT.md. Android comes after Windows/Mac/Linux.
+
 class RoeEngine {
     companion object {
         init {

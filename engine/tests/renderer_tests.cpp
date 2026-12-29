@@ -453,6 +453,94 @@ void sprites2d() {
     fs::remove_all(temp);
 }
 
+
+void sprite_framing_and_text() {
+    // Wide sprite: height must grow so width fits the aspect.
+    roe::SpriteBounds2D wide;
+    wide.Include(0.0f, 0.0f, 10.0f, 0.5f, 0.0f); // 20 x 1
+    require(std::fabs(wide.Width() - 20.0f) < 1e-5f, "wide bounds width");
+    const float wide_height =
+        roe::OrthographicHeightForBounds(wide, 16.0f / 9.0f, 1.25f);
+    require(wide_height * (16.0f / 9.0f) >= 20.0f,
+            "wide sprite fits horizontally (not cropped)");
+    // Rotated 90 degrees: extents swap.
+    roe::SpriteBounds2D rotated;
+    rotated.Include(0.0f, 0.0f, 10.0f, 0.5f, 1.5707963f);
+    require(std::fabs(rotated.Width() - 1.0f) < 1e-4f &&
+                std::fabs(rotated.Height() - 20.0f) < 1e-4f,
+            "rotated sprite extents swap");
+    // Rotated 45 degrees: both axes grow.
+    roe::SpriteBounds2D diagonal;
+    diagonal.Include(0.0f, 0.0f, 1.0f, 1.0f, 0.7853981f);
+    require(diagonal.Width() > 2.8f && diagonal.Height() > 2.8f,
+            "diagonal sprite bounds grow");
+    // Union + center.
+    roe::SpriteBounds2D two;
+    two.Include(-5.0f, 0.0f, 1.0f, 1.0f, 0.0f);
+    two.Include(5.0f, 2.0f, 1.0f, 1.0f, 0.0f);
+    require(std::fabs(two.CenterX()) < 1e-5f &&
+                std::fabs(two.CenterY() - 1.0f) < 1e-5f,
+            "bounds union center");
+    // Degenerate input stays positive/finite.
+    roe::SpriteBounds2D empty;
+    const float fallback = roe::OrthographicHeightForBounds(empty, 0.0f);
+    require(std::isfinite(fallback) && fallback > 0.0f,
+            "empty bounds framing fallback");
+
+    // Text image generation from the built-in glyph table.
+    roe::ImageData image;
+    std::string error;
+    require(roe::RenderTextImage("WIN 100!", image, &error) && image.IsValid(),
+            "text image generated");
+    require(image.height == roe::kTextGlyphPixelHeight * 4,
+            "text image height");
+    std::size_t lit = 0;
+    for (std::size_t i = 3; i < image.pixels.size(); i += 4) {
+        if (image.pixels[i] == 255) ++lit;
+    }
+    require(lit > 100, "text glyphs have filled pixels");
+    require(std::fabs(roe::TextWorldWidth("WIN", 1.0f) - 11.0f / 5.0f) < 1e-5f,
+            "text world width");
+    error.clear();
+    require(!roe::RenderTextImage("", image, &error) && !error.empty(),
+            "empty text rejected");
+    // Japanese text is not supported yet and must say so.
+    error.clear();
+    require(!roe::RenderTextImage("\xe3\x81\x82", image, &error) &&
+                error.find("Japanese") != std::string::npos,
+            "Japanese text rejected with honest error");
+
+    // Text collects through the same sorted draw path as sprites.
+    roe::Scene scene("TextDraws");
+    roe::Entity label = scene.CreateEntity("Label");
+    roe::Text2D text;
+    text.text = "SCORE 10";
+    text.size = 0.5f;
+    text.sort_order = 10;
+    text.color = {1.0f, 0.9f, 0.2f, 1.0f};
+    label.AddComponent<roe::Text2D>(text);
+    roe::Entity picture = scene.CreateEntity("Picture");
+    roe::Sprite2D sprite;
+    sprite.texture = "Assets/pic.png";
+    sprite.width = 2.0f;
+    sprite.height = 1.0f;
+    sprite.sort_order = 1;
+    picture.AddComponent<roe::Sprite2D>(sprite);
+    std::vector<roe::Entity> entities{label, picture};
+    std::vector<roe::SpriteDrawItem> draws;
+    error.clear();
+    require(roe::CollectSpriteDraws(entities, draws, &error) &&
+                draws.size() == 2,
+            "sprite+text draws collected");
+    require(!draws[0].is_text && draws[1].is_text,
+            "text sorts after lower-order sprite");
+    require(draws[1].generated_image.IsValid() &&
+                draws[1].text_content == "SCORE 10",
+            "text draw carries generated image");
+    require(std::fabs(draws[1].base_color[1] - 0.9f) < 1e-6f,
+            "text draw color");
+}
+
 int main() {
     png_decoding();
     jpg_decoding();
@@ -461,5 +549,6 @@ int main() {
     invalid_descriptors();
     command_recording();
     sprites2d();
+    sprite_framing_and_text();
     std::cout << "All ROE renderer foundation tests passed.\n";
 }

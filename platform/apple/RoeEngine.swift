@@ -1,9 +1,16 @@
 import Foundation
 
+// Bridge prototype by design (Mac/iPhone/iPad side), not part of the
+// build and not verified on a real device. Omni Script (*.omni) is the
+// main scripting language; see docs/OMNI_SCRIPT.md. For iPhone/iPad ROE
+// will only generate an Xcode project, which the game's author builds
+// and signs on a Mac. A Metal backend is required for Mac and is not
+// implemented yet.
+
 // C言語API (roe_api.h) をSwiftから直接叩くクラス
 public class RoeEngine {
     public init() {
-        print("[Swift Bridge] Initializing Real Omni Engine for Apple Platform (Metal/Cocoa)...")
+        print("[Swift Bridge prototype] Real Omni Engine bridge; not verified, Metal not implemented yet")
     }
 
     // iOS/macOSのタッチやキー入力をC言語APIに渡す
