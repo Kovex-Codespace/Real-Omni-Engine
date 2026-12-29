@@ -1,0 +1,76 @@
+Real Omni Engine License (draft terms)
+
+Copyright (c) Kovex
+
+This is Kovex's own license for the Real Omni Engine ("ROE"). It is not
+the MIT license, and it is not a free-for-all open source license.
+
+Status: draft. This file states the intended terms in plain language so
+people can start using ROE with a clear picture. It is not the final
+legal text, it has not been reviewed or approved by a lawyer, and the
+numbers in it are provisional. Final terms need proper legal review
+before Kovex charges anyone and before ROE v1.0.
+
+1. Free to start
+
+Anyone may download ROE, learn it, build it, and make games with it
+without paying up front.
+
+2. Revenue share after success (provisional numbers)
+
+If a game made with ROE earns a lot, Kovex gets a share of the success.
+
+- Provisional threshold: the first US$1,000,000 of lifetime gross
+  revenue per game is royalty-free.
+- Provisional rate: 5% of gross revenue above that threshold is paid
+  to Kovex.
+- Below the threshold, nothing is owed.
+
+These numbers are provisional and may change before the final terms are
+published. The intent is grandfathering: the version of the terms that
+applied when you started your game is the version that should keep
+applying to that game, so the terms do not get worse for a game already
+in progress.
+
+What exactly counts as revenue, the reporting period, and the payment
+method will be stated in the final terms.
+
+3. Kovex members use ROE for free
+
+Kovex members may use ROE casually and for free, with no revenue share,
+for as long as they are Kovex members. Membership is as recognized by
+Kovex; joining Kovex is Kovex's decision, and this license does not
+promise that anyone can join freely.
+
+This is one of the benefits of being part of Kovex.
+
+4. Your game is yours
+
+Games and assets you create belong to you. ROE and Kovex claim no
+ownership of your game. The revenue share above is the only payment
+obligation in this model.
+
+5. Source is visible, not free-for-all
+
+The ROE source code is public for trust and learning. You may read it,
+build it, and modify it for your own games.
+
+You may not redistribute ROE itself, rebrand it, or present a modified
+version as your own engine. Making the source visible does not grant
+those rights.
+
+6. Names and logos
+
+The names "Real Omni Engine", "ROE", and "Kovex", and their logos,
+belong to Kovex. Forks and modified versions must not present
+themselves as ROE or as Kovex.
+
+7. No warranty
+
+ROE is provided "as is", without warranty of any kind. Use it at your
+own risk.
+
+8. Third-party components
+
+Third-party components keep their own licenses; see
+THIRD_PARTY_NOTICES.md. Nothing in this license changes those terms.
