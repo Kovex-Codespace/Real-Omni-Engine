@@ -1,0 +1,3 @@
+{
+  "volumetricFog": {"enabled": true, "color": [0.62, 0.7, 0.8], "density": 0.02, "heightFalloff": 0.35, "baseHeight": 0, "anisotropy": 0.6, "intensity": 0.35, "startDistance": 2, "maxDistance": 80, "maxOpacity": 0.75, "steps": 16, "lightDirection": [0.4, 0.8, 0.3]}
+}

@@ -61,7 +61,8 @@ in the scene image. The intermediate scene image is 8-bit UNORM (swapchain
 format on the present path), so values above 1.0 are already clamped by
 storage before bloom; a half-float scene target is future work.
 
-Not included here: volumetric fog/light shafts and Omni-GI.
+Not included in this slice: Omni-GI. Volumetric fog/light shafts are covered
+in the GTAO and contact shadows section below.
 
 ## Current limitations
 
@@ -121,14 +122,15 @@ Add native window/surface/swapchain presentation, then connect the editor viewpo
 
 ## GTAO and contact shadows (v0.8)
 
-`engine/renderer/include/roe_post_process.h` defines `BloomSettings`, `HeightFogSettings`, `GtaoSettings` and `ContactShadowSettings` under `PostProcessSettings`, with validation, quality-profile resolution and JSON settings read/write. Defaults follow the existing runtime profile: Fast Test resolves with bloom and GTAO disabled; Recommended may enable bloom, height fog, GTAO and contact shadows. Invalid or broken settings (bad JSON, wrong types, non-integer samples, non-finite or out-of-range values, zero contact light direction) are rejected.
+`engine/renderer/include/roe_post_process.h` defines `BloomSettings`, `HeightFogSettings`, `VolumetricFogSettings`, `GtaoSettings` and `ContactShadowSettings` under `PostProcessSettings`, with validation, quality-profile resolution and JSON settings read/write. Defaults follow the existing runtime profile: Fast Test resolves with bloom and GTAO disabled; Recommended may enable bloom, volumetric fog, GTAO and contact shadows (height fog stays off there so the two fogs never stack). Invalid or broken settings (bad JSON, wrong types, non-integer samples, non-finite or out-of-range values, zero contact light direction) are rejected.
 - GTAO is a screen-space ambient occlusion pass in the composite shader. It reads scene depth (the scene pass stores depth in a read-only layout), reconstructs world positions with the inverse view-projection, estimates a normal from screen derivatives, and attenuates pixels near closer geometry within `radius` using `intensity`, `bias` and `samples`. `ApplyGtaoToImage` is the image-space CPU reference for tests and offline passes.
 - Contact shadows are a short screen-space depth march toward the key light in the same composite shader, darkening receivers near a closer surface within `length` using `strength`, `thickness` and `bias`. `ApplyContactShadowsToImage` is the CPU reference.
-- The native viewport opts into the Recommended defaults; tests and the Fast Test baseline keep bloom, GTAO and contact shadows off unless requested (Fast Test also forces GTAO off during resolution).
-Order of operations is fog -> contact shadow -> GTAO -> bloom -> ACES. Height fog
-and a full light system (contact shadows use one fixed key-light direction).
-
-Order is fog -> contact shadow -> GTAO -> bloom -> ACES. Fast Test forcibly disables GTAO and contact shadows.
+- Volumetric fog is a short raymarch through height-attenuated air between the camera and the scene depth in the same composite shader, with Henyey-Greenstein forward scattering toward the key light; inscatter is capped so the frame does not wash white. `EvaluateVolumetricFog` is the CPU reference with the same formula. Shadow-map occlusion of the light shafts is not implemented yet. When composite effects are on, 2D overlay draws render after the composite pass, so fog, bloom and ACES never touch sprites/HUD.
+- The native viewport opts into the Recommended defaults; tests and the Fast Test baseline keep bloom, GTAO and contact shadows off unless requested (Fast Test also forces GTAO and volumetric fog off during resolution).
+Order of operations is contact shadow -> GTAO -> volumetric fog -> bloom -> ACES,
+with bloom sampling the fogged image. Height fog runs in the scene pass only
+when explicitly enabled. A full light system is still later work (contact
+shadows and volumetric fog use one fixed key-light direction).
 
 ## Metal backend (v0.8, foundation slice)
 

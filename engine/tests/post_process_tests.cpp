@@ -1,5 +1,6 @@
 #include "roe_post_process.h"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -31,12 +32,16 @@ void QualityProfileDefaults() {
         roe::DefaultPostProcessSettings(roe::RuntimeProfile::FastTest);
     require(!fast.bloom.enabled, "Fast Test defaults bloom off");
     require(!fast.height_fog.enabled, "Fast Test defaults height fog off");
+    require(!fast.volumetric_fog.enabled, "Fast Test defaults volumetric fog off");
     require(!fast.gtao.enabled, "Fast Test defaults GTAO off");
     require(!fast.contact_shadow.enabled, "Fast Test defaults contact shadows off");
     const roe::PostProcessSettings recommended =
         roe::DefaultPostProcessSettings(roe::RuntimeProfile::Recommended);
     require(recommended.bloom.enabled, "Recommended defaults bloom on");
-    require(recommended.height_fog.enabled, "Recommended defaults height fog on");
+    require(!recommended.height_fog.enabled,
+            "Recommended defaults height fog off (volumetric replaces it)");
+    require(recommended.volumetric_fog.enabled,
+            "Recommended defaults volumetric fog on");
     require(recommended.gtao.enabled, "Recommended defaults GTAO on");
     require(recommended.contact_shadow.enabled,
             "Recommended defaults contact shadows on");
@@ -63,6 +68,8 @@ void QualityResolution() {
     require(!resolved.gtao.enabled, "Fast Test forcibly disables GTAO");
     require(!resolved.contact_shadow.enabled,
             "Fast Test forcibly disables contact shadows");
+    require(!resolved.volumetric_fog.enabled,
+            "Fast Test forcibly disables volumetric fog");
     require(resolved.height_fog.enabled && resolved.height_fog.density ==
                 requested.height_fog.density,
             "Fast Test keeps height fog settings when requested");
@@ -110,6 +117,18 @@ void SettingsRoundTrip() {
     settings.height_fog.base_height = -2.5f;
     settings.height_fog.start_distance = 12.0f;
     settings.height_fog.max_opacity = 0.65f;
+    settings.volumetric_fog.enabled = true;
+    settings.volumetric_fog.color = {0.3f, 0.45f, 0.6f};
+    settings.volumetric_fog.density = 0.05f;
+    settings.volumetric_fog.height_falloff = 0.7f;
+    settings.volumetric_fog.base_height = -1.5f;
+    settings.volumetric_fog.anisotropy = 0.65f;
+    settings.volumetric_fog.intensity = 0.9f;
+    settings.volumetric_fog.start_distance = 3.0f;
+    settings.volumetric_fog.max_distance = 120.0f;
+    settings.volumetric_fog.max_opacity = 0.7f;
+    settings.volumetric_fog.steps = 24;
+    settings.volumetric_fog.light_direction = {0.2f, 0.9f, 0.1f};
     settings.gtao.enabled = true;
     settings.gtao.radius = 0.75f;
     settings.gtao.intensity = 1.5f;
@@ -142,6 +161,19 @@ void SettingsRoundTrip() {
                 near(parsed.height_fog.start_distance, settings.height_fog.start_distance) &&
                 near(parsed.height_fog.max_opacity, settings.height_fog.max_opacity),
             "height fog settings round-trip");
+    require(parsed.volumetric_fog.enabled == settings.volumetric_fog.enabled &&
+                near(parsed.volumetric_fog.color[0], settings.volumetric_fog.color[0]) &&
+                near(parsed.volumetric_fog.density, settings.volumetric_fog.density) &&
+                near(parsed.volumetric_fog.anisotropy,
+                     settings.volumetric_fog.anisotropy) &&
+                near(parsed.volumetric_fog.intensity,
+                     settings.volumetric_fog.intensity) &&
+                near(parsed.volumetric_fog.max_distance,
+                     settings.volumetric_fog.max_distance) &&
+                parsed.volumetric_fog.steps == settings.volumetric_fog.steps &&
+                near(parsed.volumetric_fog.light_direction[1],
+                     settings.volumetric_fog.light_direction[1]),
+            "volumetric fog settings round-trip");
     require(parsed.gtao.enabled == settings.gtao.enabled &&
                 near(parsed.gtao.radius, settings.gtao.radius) &&
                 near(parsed.gtao.intensity, settings.gtao.intensity) &&
@@ -220,6 +252,12 @@ void CorruptedSettingsRejected() {
         R"({"heightFog": {"startDistance": -4}})",
         R"({"heightFog": {"maxOpacity": 2}})",
         R"({"heightFog": {"color": [0.1, 0.2]}})",
+        R"({"volumetricFog": 3})",
+        R"({"volumetricFog": {"density": -0.2}})",
+        R"({"volumetricFog": {"anisotropy": 2}})",
+        R"({"volumetricFog": {"steps": 100}})",
+        R"({"volumetricFog": {"lightDirection": [0, 0, 0]}})",
+        R"({"volumetricFog": {"color": [0.1, 0.2]}})",
         R"({"heightFog": {"color": [0.1, 0.2, 2.0]}})",
         R"({"heightFog": {"color": [0.1, "blue", 0.2]}})",
         R"({"gtao": []})",
@@ -446,6 +484,64 @@ void GtaoAndContactShadowBehavior() {
             "contact shadows leave a uniform image unchanged");
 }
 
+void VolumetricFogBehavior() {
+    roe::VolumetricFogSettings fog{};
+    fog.enabled = true;
+    fog.density = 0.04f;
+    fog.height_falloff = 0.35f;
+    fog.base_height = 0.0f;
+    fog.anisotropy = 0.6f;
+    fog.intensity = 0.35f;
+    fog.start_distance = 2.0f;
+    fog.max_distance = 80.0f;
+    fog.max_opacity = 0.75f;
+    fog.steps = 16;
+    fog.light_direction = {0.0f, 0.0f, -1.0f};
+    const std::array<float, 3> camera{0.0f, 1.0f, 0.0f};
+
+    roe::VolumetricFogSettings disabled = fog;
+    disabled.enabled = false;
+    const auto off = roe::EvaluateVolumetricFog(camera, {0, 0, -1}, 40.0f, disabled);
+    require(off.transmittance == 1.0f && off.inscatter[0] == 0.0f,
+            "disabled volumetric fog is identity");
+
+    // Looking toward the light scatters much more than looking away: shafts.
+    const auto toward = roe::EvaluateVolumetricFog(camera, {0, 0, -1}, 40.0f, fog);
+    const auto away = roe::EvaluateVolumetricFog(camera, {0, 0, 1}, 40.0f, fog);
+    require(toward.inscatter[2] > away.inscatter[2] * 2.0f,
+            "volumetric fog forward-scatters toward the light");
+    require(toward.transmittance < 1.0f && toward.transmittance >= 0.25f,
+            "volumetric fog transmittance respects max opacity");
+    // Inscatter is capped: even staring at the light through dense fog the
+    // added light stays bounded instead of washing the frame white.
+    roe::VolumetricFogSettings dense = fog;
+    dense.density = 0.5f;
+    const auto dense_sample =
+        roe::EvaluateVolumetricFog(camera, {0, 0, -1}, 80.0f, dense);
+    require(dense_sample.transmittance >= 0.25f - 1e-6f,
+            "dense volumetric fog keeps contrast (opacity cap)");
+    require(dense_sample.inscatter[2] < 1.0f,
+            "dense volumetric fog inscatter is soft-capped");
+
+    // Higher camera / ray above the fog layer sees thinner air.
+    const auto high = roe::EvaluateVolumetricFog({0, 30, 0}, {0, 0, -1}, 40.0f, fog);
+    require(high.transmittance > toward.transmittance,
+            "volumetric fog thins with height");
+    // Longer paths accumulate more fog; before start distance there is none.
+    const auto near_sample =
+        roe::EvaluateVolumetricFog(camera, {0, 0, -1}, 5.0f, fog);
+    require(near_sample.transmittance > toward.transmittance,
+            "volumetric fog accumulates with distance");
+    const auto before_start =
+        roe::EvaluateVolumetricFog(camera, {0, 0, -1}, 1.0f, fog);
+    require(before_start.transmittance == 1.0f,
+            "volumetric fog starts at the configured distance");
+    const auto invalid =
+        roe::EvaluateVolumetricFog(camera, {0, 0, 0}, 40.0f, fog);
+    require(invalid.transmittance == 1.0f && invalid.inscatter[0] == 0.0f,
+            "zero ray direction contributes no volumetric fog");
+}
+
 int main() {
     QualityProfileDefaults();
     QualityResolution();
@@ -454,5 +550,6 @@ int main() {
     DisabledDoesNothing();
     BloomAndHeightFogBehavior();
     GtaoAndContactShadowBehavior();
-    std::cout << "All ROE post-process (bloom + height fog + GTAO + contact shadows) tests passed.\n";
+    VolumetricFogBehavior();
+    std::cout << "All ROE post-process (bloom + height fog + volumetric fog + GTAO + contact shadows) tests passed.\n";
 }

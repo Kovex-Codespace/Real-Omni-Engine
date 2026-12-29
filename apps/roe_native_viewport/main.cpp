@@ -494,8 +494,8 @@ int main(int argc, char** argv) {
     std::printf("Real Omni Engine native viewport: %s, %ux%u\n", backend.DeviceName(),
                 backend.PresentationWidth(), backend.PresentationHeight());
     // v0.8 final output stage: ACES filmic tonemapping (2D sprites/text keep
-    // authored colors when bloom is off; with bloom on, ACES runs in the
-    // composite pass after fog and bloom). ROE_TONEMAP=off restores the exact
+    // authored colors; 2D sprites/text are drawn after the composite pass,
+    // so fog/bloom/ACES never touch them. ROE_TONEMAP=off restores the exact
     // passthrough (the Fast Test quality default); ROE_EXPOSURE sets the
     // linear exposure multiplier.
     {
@@ -508,7 +508,8 @@ int main(int argc, char** argv) {
         if (!backend.SetTonemapSettings(tonemap))
             std::fprintf(stderr, "invalid tonemap settings; keeping passthrough\n");
     }
-    // Recommended quality profile defaults: bloom and height fog on. Fast Test
+    // Recommended quality profile defaults: bloom and volumetric fog on
+    // (height fog off, so fogs do not stack). Fast Test
     // callers resolve their settings through ResolvePostProcessSettings, which
     // forces bloom off.
     // v0.8 metallic/roughness PBR shading: full GGX at the Recommended

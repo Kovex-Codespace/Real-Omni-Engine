@@ -85,10 +85,13 @@ public:
     bool SetPostProcessSettings(const PostProcessSettings& settings,
                                 std::string* error = nullptr) noexcept;
     const PostProcessSettings& GetPostProcessSettings() const noexcept;
-    // Final output stage settings. Order is fog -> contact shadow -> GTAO ->
-    // bloom -> ACES: with all composite effects off, ACES runs per 3D draw (2D overlay passes through exact); with
-    // bloom on, the scene pass stays untonemapped and ACES runs once in the
-    // bloom composite pass. Default is Off; invalid settings are rejected
+    // Final output stage settings. Composite order is contact shadow ->
+    // GTAO -> volumetric fog -> bloom (sampling the fogged image) -> ACES.
+    // With all composite effects off, ACES runs per 3D draw; with composite
+    // effects on, the scene pass stays untonemapped and ACES runs once in
+    // the composite pass. 2D overlay draws are rendered after the composite
+    // pass, so fog/bloom/ACES never touch sprites/HUD. Default is Off;
+    // invalid settings are rejected
     // and the previous settings stay in effect.
     bool SetTonemapSettings(const TonemapSettings& settings) noexcept;
     TonemapSettings GetTonemapSettings() const noexcept;

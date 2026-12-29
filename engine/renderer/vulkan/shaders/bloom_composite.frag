@@ -3,6 +3,22 @@ layout(location = 0) in vec2 uv;
 layout(set = 0, binding = 0) uniform sampler2D sceneColor;
 layout(set = 0, binding = 1) uniform sampler2D depthTexture;
 
+// Volumetric fog uniforms (same buffer as the scene-pass post uniforms):
+// volColorDensity: rgb = fog color, a = density (0 = off)
+// volParams: x = height falloff, y = base height, z = anisotropy g,
+//            w = intensity
+// volLight: xyz = direction TO the key light, w = max raymarch distance
+// volMisc: x = steps, y = start distance, z = max opacity, w = enabled
+layout(set = 0, binding = 2) uniform PostProcessUniforms {
+    mat4 invViewProjection;
+    vec4 fogColorDensity;
+    vec4 fogParams;
+    vec4 volColorDensity;
+    vec4 volParams;
+    vec4 volLight;
+    vec4 volMisc;
+} post;
+
 // bloom: x = intensity, y = threshold, z = radius in pixels, w = enabled
 // tonemap: x = exposure, y = mode (0 = off, 1 = ACES)
 // gtao: x = radius world, y = intensity, z = bias, w = samples (0 = off)
@@ -28,6 +44,96 @@ vec3 worldAt(vec2 sampleUv, float depth) {
     return world.xyz / max(abs(world.w), 1e-6);
 }
 
+vec3 unprojectNdc(vec3 ndc) {
+    vec4 world = compositeData.invViewProjection * vec4(ndc, 1.0);
+    return world.xyz / world.w;
+}
+
+// Camera position recovered from the inverse view-projection (near->far
+// rays through opposite frustum corners intersect at the camera), the same
+// trick triangle.frag uses. Returns false for orthographic projections.
+bool cameraPosition(out vec3 camera) {
+    vec3 a = unprojectNdc(vec3(-1.0, -1.0, 0.0));
+    vec3 b = unprojectNdc(vec3(-1.0, -1.0, 1.0));
+    vec3 c = unprojectNdc(vec3(1.0, 1.0, 0.0));
+    vec3 d = unprojectNdc(vec3(1.0, 1.0, 1.0));
+    vec3 r1 = b - a;
+    vec3 r2 = d - c;
+    float a11 = dot(r1, r1);
+    float a12 = dot(r1, r2);
+    float a22 = dot(r2, r2);
+    float det = a11 * a22 - a12 * a12;
+    if (abs(det) < 1e-6 * max(a11 * a22, 1e-12)) return false;
+    vec3 w = a - c;
+    float b1 = dot(r1, w);
+    float b2 = dot(r2, w);
+    float t = (a12 * b2 - a22 * b1) / det;
+    camera = a + r1 * t;
+    return true;
+}
+
+// Volumetric fog raymarch, mirroring EvaluateVolumetricFog on the CPU:
+// height-attenuated density, Henyey-Greenstein forward scattering toward
+// the key light (light shafts), soft-capped phase and capped opacity so
+// the frame keeps contrast instead of washing white.
+vec3 applyVolumetricFog(vec3 base, vec3 worldPos, float centerDepth,
+                        vec2 sampleUv, int maxSteps) {
+    if (post.volMisc.w < 0.5 || post.volColorDensity.a <= 0.0 ||
+        post.volParams.w <= 0.0)
+        return base;
+    vec3 camera;
+    if (!cameraPosition(camera)) return base;
+    vec3 toSurface = worldPos - camera;
+    float surfaceDistance = length(toSurface);
+    vec3 rayDir;
+    float farDistance;
+    if (centerDepth < 0.9999 && surfaceDistance > 1e-4) {
+        rayDir = toSurface / surfaceDistance;
+        farDistance = min(surfaceDistance, post.volLight.w);
+    } else {
+        // Sky: march to the far limit along the view ray.
+        vec3 farPoint = unprojectNdc(vec3(sampleUv * 2.0 - 1.0, 1.0));
+        rayDir = normalize(farPoint - camera);
+        farDistance = post.volLight.w;
+    }
+    float nearDistance = min(post.volMisc.y, farDistance);
+    if (farDistance <= nearDistance) return base;
+    vec3 lightDir = normalize(post.volLight.xyz);
+    float cosTheta = clamp(dot(rayDir, lightDir), -1.0, 1.0);
+    float g = clamp(post.volParams.z, -0.9, 0.9);
+    float denom = 1.0 + g * g - 2.0 * g * cosTheta;
+    float phase = (1.0 - g * g) / max(denom * sqrt(max(denom, 1e-6)), 1e-6);
+    float phaseCapped = phase / (1.0 + 0.35 * phase);
+    int steps = clamp(min(int(post.volMisc.x + 0.5), maxSteps), 4, 32);
+    float stepLength = (farDistance - nearDistance) / float(steps);
+    // Per-pixel jitter hides raymarch banding.
+    float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) *
+                         43758.5453);
+    float transmittance = 1.0;
+    vec3 inscatter = vec3(0.0);
+    for (int i = 0; i < steps; ++i) {
+        float t = nearDistance + (float(i) + jitter) * stepLength;
+        vec3 pos = camera + rayDir * t;
+        float aboveBase = max(pos.y - post.volParams.y, 0.0);
+        float density = post.volColorDensity.a *
+                        exp(-post.volParams.x * aboveBase);
+        if (density <= 0.0) continue;
+        float stepTransmittance = exp(-density * stepLength);
+        inscatter += post.volColorDensity.rgb *
+                     (1.0 - stepTransmittance) * transmittance;
+        transmittance *= stepTransmittance;
+        if (transmittance < 0.01) break;
+    }
+    float minTransmittance = 1.0 - clamp(post.volMisc.z, 0.0, 1.0);
+    if (transmittance < minTransmittance) {
+        inscatter *= (1.0 - minTransmittance) /
+                     max(1.0 - transmittance, 1e-6);
+        transmittance = minTransmittance;
+    }
+    return base * transmittance +
+           inscatter * post.volParams.w * phaseCapped;
+}
+
 layout(location = 0) out vec4 outColor;
 
 void main() {
@@ -47,6 +153,7 @@ void main() {
         if (dot(normal, nearPoint - worldPos) < 0.0) normal = -normal;
     }
 
+    // Order: contact shadow -> GTAO -> volumetric fog -> bloom -> ACES.
     // Contact shadow first: short screen-space march toward the key light.
     if (compositeData.contact.w > 0.5 && compositeData.contact.x > 0.0 &&
         centerDepth < 0.9999) {
@@ -98,7 +205,12 @@ void main() {
         base *= visibility;
     }
 
-    // Bloom after fog/AO and before ACES.
+    // Volumetric fog after contact/GTAO, before bloom.
+    base = applyVolumetricFog(base, worldPos, centerDepth, uv, 32);
+
+    // Bloom after fog and before ACES. Taps sample the fogged image: each
+    // tap runs the same fog (capped at 4 steps) over its scene sample, so
+    // glow comes from the post-fog picture, not the raw scene.
     if (compositeData.bloom.w > 0.5 && compositeData.bloom.x > 0.0) {
         float radius = max(compositeData.bloom.z, 0.0);
         const int kTaps = 12;
@@ -108,8 +220,12 @@ void main() {
             float angle = float(i) * 2.39996323; // golden angle spiral
             float r = sqrt((float(i) + 0.5) / float(kTaps)) * radius;
             vec2 offset = vec2(cos(angle), sin(angle)) * texel * r;
-            vec3 sample_color =
-                texture(sceneColor, clamp(uv + offset, vec2(0.0), vec2(1.0))).rgb;
+            vec2 tap_uv = clamp(uv + offset, vec2(0.0), vec2(1.0));
+            vec3 sample_color = texture(sceneColor, tap_uv).rgb;
+            float tap_depth = texture(depthTexture, tap_uv).r;
+            sample_color = applyVolumetricFog(sample_color,
+                                              worldAt(tap_uv, tap_depth),
+                                              tap_depth, tap_uv, 4);
             float luminance = dot(sample_color, vec3(0.2126, 0.7152, 0.0722));
             float contribution = max(luminance - compositeData.bloom.y, 0.0) /
                                  max(luminance, 1e-4);
@@ -120,7 +236,7 @@ void main() {
         glow /= max(weight_sum, 1e-4);
         base += glow * compositeData.bloom.x;
     }
-    // ACES is the final output stage, after fog, AO/contact shadows and bloom.
+    // ACES is the final output stage, after contact/GTAO, fog and bloom.
     // No clamp before it: clamping here first would double-crush highlights.
     if (compositeData.tonemap.y > 0.5) {
         base = acesFilm(base * compositeData.tonemap.x);
