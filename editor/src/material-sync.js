@@ -4,10 +4,16 @@
 //
 // A scene document object may carry:
 //   "material": {"baseColor": [r, g, b] or [r, g, b, a],
-//                "baseColorTexture": "Assets/<name>" or null}
-// The editor has no material editing UI yet, but it must preserve the
-// material through load -> save and into the native viewport document
-// instead of silently dropping it (GUI is the main way to build).
+//                "baseColorTexture": "Assets/<name>" or null,
+//                "roughness": number in [0, 1] (default 1)}
+// The editor must preserve the material through load -> save and into the
+// native viewport document instead of silently dropping it.
+
+export const DEFAULT_MATERIAL_ROUGHNESS = 1;
+
+export function isValidRoughness(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
+}
 
 export function normalizeMaterial(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -19,7 +25,12 @@ export function normalizeMaterial(value) {
   }
   const texture = value.baseColorTexture ?? null;
   if (texture !== null && typeof texture !== 'string') return null;
-  return { baseColor: rgba, baseColorTexture: texture || null };
+  const roughness =
+    value.roughness === undefined || value.roughness === null
+      ? DEFAULT_MATERIAL_ROUGHNESS
+      : value.roughness;
+  if (!isValidRoughness(roughness)) return null;
+  return { baseColor: rgba, baseColorTexture: texture || null, roughness };
 }
 
 // Copy for the saved / native-viewport document; null when absent/invalid.
@@ -46,15 +57,40 @@ export function hexToRgba(hex, alpha = 1) {
   return [((value >> 16) & 255) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255, a];
 }
 
+function baseMaterialOrDefault(material) {
+  return (
+    normalizeMaterial(material) || {
+      baseColor: [1, 1, 1, 1],
+      baseColorTexture: null,
+      roughness: DEFAULT_MATERIAL_ROUGHNESS,
+    }
+  );
+}
+
 export function materialWithColor(material, rgba) {
-  const base = normalizeMaterial(material) || { baseColor: [1, 1, 1, 1], baseColorTexture: null };
-  return normalizeMaterial({ baseColor: rgba, baseColorTexture: base.baseColorTexture });
+  const base = baseMaterialOrDefault(material);
+  return normalizeMaterial({
+    baseColor: rgba,
+    baseColorTexture: base.baseColorTexture,
+    roughness: base.roughness,
+  });
 }
 
 export function materialWithTexture(material, textureReference) {
-  const base = normalizeMaterial(material) || { baseColor: [1, 1, 1, 1], baseColorTexture: null };
+  const base = baseMaterialOrDefault(material);
   return normalizeMaterial({
     baseColor: base.baseColor,
     baseColorTexture: textureReference || null,
+    roughness: base.roughness,
+  });
+}
+
+export function materialWithRoughness(material, roughness) {
+  if (!isValidRoughness(roughness)) return null;
+  const base = baseMaterialOrDefault(material);
+  return normalizeMaterial({
+    baseColor: base.baseColor,
+    baseColorTexture: base.baseColorTexture,
+    roughness,
   });
 }

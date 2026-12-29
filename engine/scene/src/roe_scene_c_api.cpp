@@ -82,6 +82,19 @@ int RoeScene_GetMaterial(RoeSceneHandle h,RoeSceneEntity id,float* r,float* g,fl
  }
  return 1;
 }
+int RoeScene_SetMaterialRoughness(RoeSceneHandle h,RoeSceneEntity id,float roughness){
+ auto e=entity(get(h),id);if(!e)return 0;
+ auto* material=e.GetComponent<roe::Material>();if(!material)return 0;
+ if(!roe::IsValidMaterialRoughness(roughness))return 0;
+ material->roughness=roughness;
+ return 1;
+}
+int RoeScene_GetMaterialRoughness(RoeSceneHandle h,RoeSceneEntity id,float* roughness_out){
+ auto e=entity(get(h),id);if(!e)return 0;
+ const auto* material=e.GetComponent<roe::Material>();if(!material)return 0;
+ if(roughness_out)*roughness_out=material->roughness;
+ return 1;
+}
 int RoeScene_SetSprite(RoeSceneHandle h,RoeSceneEntity id,const char* texture,float width,float height,int32_t sort_order){
  auto e=entity(get(h),id);if(!e)return 0;
  roe::Sprite2D sprite;sprite.width=width;sprite.height=height;sprite.sort_order=sort_order;

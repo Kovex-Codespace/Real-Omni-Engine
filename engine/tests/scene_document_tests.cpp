@@ -130,7 +130,7 @@ int main() {
          "id": 10, "material": {"baseColor": [0.25, 0.5, 0.75], "baseColorTexture": null}},
         {"name": "Textured", "type": "Mesh", "primitiveType": "plane",
          "position": [2, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1],
-         "id": 11, "material": {"baseColor": [1, 0.9, 0.8, 0.5], "baseColorTexture": "Assets/checker.ppm"}}
+         "id": 11, "material": {"baseColor": [1, 0.9, 0.8, 0.5], "baseColorTexture": "Assets/checker.ppm", "roughness": 0.35}}
       ]})";
     const auto mat_parsed = roe::ParseSceneDocument(mat_json);
     require(mat_parsed.success, "material scene parses");
@@ -138,13 +138,15 @@ int main() {
                 !mat_parsed.document.objects[0].material.HasTexture(),
             "color-only material parsed");
     require(near(mat_parsed.document.objects[0].material.base_color[0], 0.25f) &&
-                near(mat_parsed.document.objects[0].material.base_color[3], 1.0f),
-            "3-component baseColor defaults alpha to 1");
+                near(mat_parsed.document.objects[0].material.base_color[3], 1.0f) &&
+                near(mat_parsed.document.objects[0].material.roughness, 1.0f),
+            "3-component baseColor defaults alpha to 1 and roughness to 1");
     require(mat_parsed.document.objects[1].has_material &&
                 mat_parsed.document.objects[1].material.base_color_texture == "Assets/checker.ppm",
             "textured material parsed");
-    require(near(mat_parsed.document.objects[1].material.base_color[3], 0.5f),
-            "4-component baseColor preserves alpha");
+    require(near(mat_parsed.document.objects[1].material.base_color[3], 0.5f) &&
+                near(mat_parsed.document.objects[1].material.roughness, 0.35f),
+            "4-component baseColor preserves alpha and explicit roughness");
 
     namespace fs = std::filesystem;
     const fs::path temp_dir = fs::temp_directory_path() / "roe-scene-doc-mat-tests";
@@ -191,11 +193,13 @@ int main() {
     const auto* t_mat = mat_entities[1].GetComponent<roe::Material>();
     require(c_mat != nullptr && !c_mat->HasTexture() &&
                 near(c_mat->base_color[0], 0.25f) && near(c_mat->base_color[1], 0.5f) &&
-                near(c_mat->base_color[2], 0.75f) && near(c_mat->base_color[3], 1.0f),
+                near(c_mat->base_color[2], 0.75f) && near(c_mat->base_color[3], 1.0f) &&
+                near(c_mat->roughness, 1.0f),
             "color-only Material survives save/reload/instantiate");
     require(t_mat != nullptr && t_mat->base_color_texture == "Assets/checker.ppm" &&
-                near(t_mat->base_color[1], 0.9f) && near(t_mat->base_color[3], 0.5f),
-            "textured Material survives save/reload/instantiate");
+                near(t_mat->base_color[1], 0.9f) && near(t_mat->base_color[3], 0.5f) &&
+                near(t_mat->roughness, 0.35f),
+            "textured Material and roughness survive save/reload/instantiate");
 
     // A version 1 document carrying material must serialize as version 3,
     // so older readers cannot silently drop the material or misread
@@ -214,11 +218,13 @@ int main() {
     require(c_scene != nullptr, "C ABI scene created");
     const RoeSceneEntity c_entity = RoeScene_CreateEntity(c_scene, "Box");
     require(c_entity != 0, "C ABI entity created");
-    float cr = 0, cg = 0, cb = 0, ca = 0;
+    float cr = 0, cg = 0, cb = 0, ca = 0, c_rough = -1.0f;
     char c_texture[256] = {};
     require(RoeScene_GetMaterial(c_scene, c_entity, &cr, &cg, &cb, &ca, c_texture,
                                  sizeof(c_texture)) == 0,
             "C ABI entity starts without material");
+    require(RoeScene_SetMaterialRoughness(c_scene, c_entity, 0.5f) == 0,
+            "C ABI rejects roughness before material exists");
     require(RoeScene_SetMaterial(c_scene, c_entity, 0.2f, 0.4f, 0.8f, 1.0f,
                                  "Assets/checker.ppm") == 1,
             "C ABI set material");
@@ -227,6 +233,18 @@ int main() {
                 near(cr, 0.2f) && near(cg, 0.4f) && near(cb, 0.8f) && near(ca, 1.0f) &&
                 std::string(c_texture) == "Assets/checker.ppm",
             "C ABI material round-trips");
+    require(RoeScene_GetMaterialRoughness(c_scene, c_entity, &c_rough) == 1 &&
+                near(c_rough, 1.0f),
+            "C ABI material roughness defaults to 1");
+    require(RoeScene_SetMaterialRoughness(c_scene, c_entity, 0.25f) == 1 &&
+                RoeScene_GetMaterialRoughness(c_scene, c_entity, &c_rough) == 1 &&
+                near(c_rough, 0.25f),
+            "C ABI material roughness round-trips");
+    require(RoeScene_SetMaterialRoughness(c_scene, c_entity, -0.1f) == 0 &&
+                RoeScene_SetMaterialRoughness(c_scene, c_entity, 1.5f) == 0 &&
+                RoeScene_GetMaterialRoughness(c_scene, c_entity, &c_rough) == 1 &&
+                near(c_rough, 0.25f),
+            "C ABI rejects out-of-range roughness without overwriting");
     require(RoeScene_SetMaterial(c_scene, c_entity, 2.0f, 0.0f, 0.0f, 1.0f, nullptr) == 0,
             "C ABI rejects out-of-range material color");
     require(RoeScene_SetMaterial(c_scene, c_entity, 1.0f, 1.0f, 1.0f, 1.0f,
@@ -255,6 +273,25 @@ int main() {
                  R"({"format":"roe-scene-preview","version":2,"objects":[{"material":{"baseColorTexture":123}}]})")
                  .success,
             "non-string baseColorTexture rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"material":{"roughness":-0.1}}]})")
+                 .success,
+            "negative roughness rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"material":{"roughness":1.5}}]})")
+                 .success,
+            "roughness above 1 rejected");
+    require(!roe::ParseSceneDocument(
+                 R"({"format":"roe-scene-preview","version":2,"objects":[{"material":{"roughness":"bad"}}]})")
+                 .success,
+            "non-number roughness rejected");
+    {
+        roe::SceneDocument bad_rough_doc = mat_parsed.document;
+        bad_rough_doc.objects[0].material.roughness = 1.25f;
+        std::string bad_out;
+        require(!roe::SerializeSceneDocument(bad_rough_doc, bad_out, error),
+                "serialize rejects out-of-range roughness");
+    }
 
     // Texture reference containment checks.
     const fs::path tex_file = temp_dir / "Assets" / "checker.ppm";

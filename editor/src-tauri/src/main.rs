@@ -60,6 +60,16 @@ unsafe extern "C" {
         texture_out: *mut c_char,
         texture_capacity: u32,
     ) -> i32;
+    fn RoeScene_SetMaterialRoughness(
+        scene: *mut std::ffi::c_void,
+        entity: u64,
+        roughness: f32,
+    ) -> i32;
+    fn RoeScene_GetMaterialRoughness(
+        scene: *mut std::ffi::c_void,
+        entity: u64,
+        roughness_out: *mut f32,
+    ) -> i32;
     fn RoeScene_SetSprite(
         scene: *mut std::ffi::c_void,
         entity: u64,
@@ -600,7 +610,9 @@ fn readback_transform(handle: *mut std::ffi::c_void, native: u64) -> Result<[f32
 /// base color RGBA (alpha defaults to 1) and the optional portable texture
 /// reference. Mirrors the C++ scene-document rules so a malformed material
 /// fails the save instead of being silently dropped.
-fn parse_material(item: &serde_json::Value) -> Result<Option<([f32; 4], Option<String>)>, String> {
+fn parse_material(
+    item: &serde_json::Value,
+) -> Result<Option<([f32; 4], Option<String>, f32)>, String> {
     let name = item
         .get("name")
         .and_then(|v| v.as_str())
@@ -650,7 +662,21 @@ fn parse_material(item: &serde_json::Value) -> Result<Option<([f32; 4], Option<S
             ))
         }
     };
-    Ok(Some((rgba, texture)))
+    let roughness = match object.get("roughness") {
+        None | Some(serde_json::Value::Null) => 1.0f32,
+        Some(value) => {
+            let number = value.as_f64().ok_or_else(|| {
+                format!("Entity {name:?} material roughness must be a number")
+            })?;
+            if !number.is_finite() || !(0.0..=1.0).contains(&number) {
+                return Err(format!(
+                    "Entity {name:?} material roughness must be finite and in [0, 1]"
+                ));
+            }
+            number as f32
+        }
+    };
+    Ok(Some((rgba, texture, roughness)))
 }
 
 /// Push one object's material (or its absence) into the native scene and
@@ -682,7 +708,7 @@ fn sync_material(
             }
             Ok(())
         }
-        Some((rgba, texture)) => {
+        Some((rgba, texture, roughness)) => {
             let c_texture = match &texture {
                 Some(text) => Some(
                     CString::new(text.as_str())
@@ -711,7 +737,13 @@ fn sync_material(
                         .into(),
                 );
             }
+            if unsafe { RoeScene_SetMaterialRoughness(handle, native, roughness) } == 0 {
+                return Err(
+                    "Native material roughness synchronization failed (must be in [0, 1])".into(),
+                );
+            }
             let mut back = [0.0f32; 4];
+            let mut back_roughness = -1.0f32;
             let mut texture_buf = vec![0u8; 4096];
             let has = unsafe {
                 RoeScene_GetMaterial(
@@ -725,7 +757,10 @@ fn sync_material(
                     texture_buf.len() as u32,
                 )
             };
-            if has == 0 {
+            if has == 0
+                || unsafe { RoeScene_GetMaterialRoughness(handle, native, &mut back_roughness) }
+                    == 0
+            {
                 return Err("Native material round-trip validation failed".into());
             }
             let back_texture =
@@ -734,6 +769,7 @@ fn sync_material(
                     .into_owned();
             let close = |a: f32, b: f32| (a - b).abs() <= 1.0e-6;
             if !(0..4).all(|i| close(rgba[i], back[i]))
+                || !close(roughness, back_roughness)
                 || back_texture != texture.clone().unwrap_or_default()
             {
                 return Err("Native material round-trip validation failed".into());

@@ -313,8 +313,22 @@ bool ReadMaterial(const Json* value, Material& out, bool& has_material, std::str
         }
         out.base_color_texture = texture->text;
     }
+    if (const Json* roughness = value->Find("roughness");
+        roughness && roughness->kind != Json::Kind::Null) {
+        if (roughness->kind != Json::Kind::Number) {
+            error = "material roughness must be a number";
+            return false;
+        }
+        const float r = static_cast<float>(roughness->number);
+        if (!IsValidMaterialRoughness(r)) {
+            error = "material roughness must be finite and in [0, 1]";
+            return false;
+        }
+        out.roughness = r;
+    }
     if (extra_fields) {
-        *extra_fields = CollectExtraFields(*value, {"baseColor", "baseColorTexture"});
+        *extra_fields =
+            CollectExtraFields(*value, {"baseColor", "baseColorTexture", "roughness"});
     }
     has_material = true;
     return true;
@@ -1101,6 +1115,10 @@ bool SerializeSceneDocument(const SceneDocument& document, std::string& out,
             error = "material baseColor values must be finite and in [0, 1] on object " + obj.name;
             return false;
         }
+        if (obj.has_material && !IsValidMaterialRoughness(obj.material.roughness)) {
+            error = "material roughness must be finite and in [0, 1] on object " + obj.name;
+            return false;
+        }
         stream << "    {\n"
                << "      \"name\": \"" << EscapeJson(obj.name.empty() ? "Entity" : obj.name)
                << "\",\n"
@@ -1131,6 +1149,7 @@ bool SerializeSceneDocument(const SceneDocument& document, std::string& out,
                    << "        \"baseColorTexture\": ";
             if (obj.material.base_color_texture.empty()) stream << "null";
             else stream << '"' << EscapeJson(obj.material.base_color_texture) << '"';
+            stream << ",\n        \"roughness\": " << obj.material.roughness;
             bool material_first = false;
             WriteExtraFields(stream, obj.material_extra_fields, "        ",
                              material_first);
@@ -1344,6 +1363,11 @@ std::vector<Entity> InstantiateSceneDocument(Scene& scene, const SceneDocument& 
         if (object.has_material) {
             if (!IsValidMaterialColor(object.material.base_color)) {
                 error = "invalid material baseColor on object " + object.name;
+                cleanup();
+                return {};
+            }
+            if (!IsValidMaterialRoughness(object.material.roughness)) {
+                error = "invalid material roughness on object " + object.name;
                 cleanup();
                 return {};
             }
