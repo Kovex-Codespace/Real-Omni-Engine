@@ -91,3 +91,81 @@ jobs:
           path: artifacts/editor-ui/*.png
           if-no-files-found: warn
           retention-days: 14
+
+  # Build proof per engine change: proof project (examples/pin-push)
+  # generated/built for every target that can run in CI.
+  desktop-targets:
+    name: Build proof (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, target: windows }
+          - { os: macos-14, target: mac }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build engine CLI (core, no Vulkan/Assimp/viewport)
+        shell: bash
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+            -DROE_ENABLE_VULKAN=OFF -DROE_ENABLE_ASSIMP=OFF -DROE_ENABLE_NATIVE_VIEWPORT=OFF
+          cmake --build build --config Release --target roe roe_build_target_tests --parallel 2
+      - name: Generate proof project build
+        shell: bash
+        run: |
+          ROE=$(find build -name roe -o -name roe.exe | head -1)
+          "$ROE" build --target ${{ matrix.target }} --project examples/pin-push --out build-targets
+          test -f build-targets/${{ matrix.target }}/roe-build-manifest.json
+  android-target:
+    name: Build proof (android)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build host CLI and generate Android skeleton
+        run: |
+          cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DROE_ENABLE_VULKAN=OFF -DROE_ENABLE_ASSIMP=OFF -DROE_ENABLE_NATIVE_VIEWPORT=OFF
+          cmake --build build-host --target roe --parallel 2
+          ./build-host/roe build --target android --project examples/pin-push --out build-targets
+      - name: Cross-compile native engine libs with NDK
+        run: |
+          cmake -S build-targets/android/app/src/main/cpp -B build-android \
+            -DROE_ENGINE_DIR="$GITHUB_WORKSPACE" \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26
+          cmake --build build-android --parallel 2
+  web-target:
+    name: Build proof (web)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mymindstorm/setup-emsdk@v14
+      - name: Build host CLI and generate Web skeleton
+        run: |
+          cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DROE_ENABLE_VULKAN=OFF -DROE_ENABLE_ASSIMP=OFF -DROE_ENABLE_NATIVE_VIEWPORT=OFF
+          cmake --build build-host --target roe --parallel 2
+          ./build-host/roe build --target web --project examples/pin-push --out build-targets
+      - name: Compile engine core to WebAssembly
+        run: |
+          emcmake cmake -S build-targets/web -B build-web -DROE_ENGINE_DIR="$GITHUB_WORKSPACE"
+          cmake --build build-web --parallel 2
+  apple-targets:
+    name: Generate proof (iphone/ipad)
+    runs-on: macos-14
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build host CLI and generate Xcode projects
+        run: |
+          cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DROE_ENABLE_VULKAN=OFF -DROE_ENABLE_ASSIMP=OFF -DROE_ENABLE_NATIVE_VIEWPORT=OFF
+          cmake --build build-host --target roe --parallel 2
+          ./build-host/roe build --target iphone --project examples/pin-push --out build-targets
+          ./build-host/roe build --target ipad --project examples/pin-push --out build-targets
+          xcodebuild -list -project build-targets/iphone/*.xcodeproj
+          xcodebuild -list -project build-targets/ipad/*.xcodeproj
