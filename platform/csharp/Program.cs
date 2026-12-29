@@ -1,3 +1,7 @@
+// C# bridge candidate by design (for people coming from Unity), not
+// part of the build and not verified. The main scripting language is
+// Omni Script (*.omni): grammar decided, implementation not started
+// yet; see docs/OMNI_SCRIPT.md.
 using System;
 using System.Runtime.InteropServices;
 using System.Threading;

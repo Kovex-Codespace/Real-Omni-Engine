@@ -1,4 +1,7 @@
 #pragma once
+// Prototype runtime header for the old omnic prototype. The decided
+// Omni Script grammar (docs/OMNI_SCRIPT.md) is not implemented yet;
+// this header is not part of the build.
 #include <iostream>
 #include <cmath>
 #include <stdint.h>
