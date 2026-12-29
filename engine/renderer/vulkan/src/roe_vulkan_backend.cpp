@@ -316,7 +316,7 @@ struct VulkanBackend::Impl {
     }
 
     bool CreatePostResources() noexcept {
-        constexpr VkDeviceSize kUniformSize = sizeof(float) * 40; // invVP(16) + fog(8) + volumetric fog(16)
+        constexpr VkDeviceSize kUniformSize = sizeof(float) * 44; // invVP(16) + fog(8) + volumetric fog(20)
         VkBufferCreateInfo buffer_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         buffer_info.size = kUniformSize;
         buffer_info.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
@@ -932,7 +932,7 @@ struct VulkanBackend::Impl {
             depth_image_info.imageView = present_depth_views[i];
             depth_image_info.sampler = depth_sampler;
             VkDescriptorBufferInfo vol_buffer_info{
-                post_ubo_buffer, 0, sizeof(float) * 40};
+                post_ubo_buffer, 0, sizeof(float) * 44};
             VkWriteDescriptorSet scene_writes[3]{};
             for (int b = 0; b < 3; ++b)
                 scene_writes[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -1197,8 +1197,9 @@ struct PostProcessUniforms {
     float vol_params[4];
     float vol_light[4];
     float vol_misc[4];
+    float vol_shadow[4];
 };
-static_assert(sizeof(PostProcessUniforms) == sizeof(float) * 40);
+static_assert(sizeof(PostProcessUniforms) == sizeof(float) * 44);
 struct CompositePushConstants {
     float params[4];
     float tonemap_params[4];
@@ -1543,6 +1544,10 @@ void VulkanBackend::Impl::UpdatePostUniforms(const float* view_projection) noexc
     uniforms.vol_misc[1] = vol.start_distance;
     uniforms.vol_misc[2] = vol.max_opacity;
     uniforms.vol_misc[3] = vol.enabled ? 1.0f : 0.0f;
+    uniforms.vol_shadow[0] = vol.enabled ? vol.shadow_strength : 0.0f;
+    uniforms.vol_shadow[1] = vol.shadow_length;
+    uniforms.vol_shadow[2] = static_cast<float>(vol.shadow_steps);
+    uniforms.vol_shadow[3] = vol.shadow_bias;
     std::memcpy(post_ubo_mapped, &uniforms, sizeof(uniforms));
 }
 
@@ -2166,7 +2171,7 @@ bool VulkanBackend::CreateOffscreenTarget(std::uint32_t width, std::uint32_t hei
     depth_image_info.imageView = s.depth_view;
     depth_image_info.sampler = s.depth_sampler;
     VkDescriptorBufferInfo vol_buffer_info{s.post_ubo_buffer, 0,
-                                           sizeof(float) * 40};
+                                           sizeof(float) * 44};
     VkWriteDescriptorSet scene_writes[3]{};
     for (int b = 0; b < 3; ++b)
         scene_writes[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;

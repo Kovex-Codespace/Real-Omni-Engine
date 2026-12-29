@@ -218,6 +218,12 @@ PostProcessSettings DefaultPostProcessSettings(RuntimeProfile profile) noexcept 
         settings.volumetric_fog.max_opacity = 0.75f;
         settings.volumetric_fog.steps = 16;
         settings.volumetric_fog.light_direction = {0.4f, 0.8f, 0.3f};
+        // Shadow occlusion on: shafts break behind geometry. Strength
+        // below 1 keeps a little ambient inscatter in shadowed air.
+        settings.volumetric_fog.shadow_strength = 0.85f;
+        settings.volumetric_fog.shadow_length = 12.0f;
+        settings.volumetric_fog.shadow_steps = 6;
+        settings.volumetric_fog.shadow_bias = 0.25f;
         settings.gtao.enabled = true;
         settings.gtao.radius = 0.5f;
         settings.gtao.intensity = 1.0f;
@@ -300,6 +306,16 @@ bool ValidatePostProcessSettings(const PostProcessSettings& settings,
     }
     if (light_length_sq <= 1e-6)
         return fail("volumetric fog light direction must be non-zero");
+    if (!Finite(v.shadow_strength) || v.shadow_strength < 0.0f ||
+        v.shadow_strength > 1.0f)
+        return fail("volumetric fog shadow strength must be finite and in [0, 1]");
+    if (!Finite(v.shadow_length) || v.shadow_length < 0.0f ||
+        v.shadow_length > 1000.0f)
+        return fail("volumetric fog shadow length must be finite and in [0, 1000]");
+    if (v.shadow_steps < 1 || v.shadow_steps > 16)
+        return fail("volumetric fog shadow steps must be in [1, 16]");
+    if (!Finite(v.shadow_bias) || v.shadow_bias < 0.0f || v.shadow_bias > 4.0f)
+        return fail("volumetric fog shadow bias must be finite and in [0, 4]");
     const GtaoSettings& g = settings.gtao;
     if (!Finite(g.radius) || g.radius < 0.01f || g.radius > 10.0f)
         return fail("GTAO radius must be finite and in [0.01, 10]");
@@ -393,7 +409,11 @@ bool SerializePostProcessSettings(const PostProcessSettings& settings,
     out += ", \"steps\": " + std::to_string(v.steps);
     out += ", \"lightDirection\": [" + FormatFloat(v.light_direction[0]) + ", " +
            FormatFloat(v.light_direction[1]) + ", " +
-           FormatFloat(v.light_direction[2]) + "]},\n";
+           FormatFloat(v.light_direction[2]) + "]";
+    out += ", \"shadowStrength\": " + FormatFloat(v.shadow_strength);
+    out += ", \"shadowLength\": " + FormatFloat(v.shadow_length);
+    out += ", \"shadowSteps\": " + std::to_string(v.shadow_steps);
+    out += ", \"shadowBias\": " + FormatFloat(v.shadow_bias) + "},\n";
     const GtaoSettings& g = settings.gtao;
     out += "  \"gtao\": {\"enabled\": ";
     out += g.enabled ? "true" : "false";
@@ -515,7 +535,15 @@ bool ParsePostProcessSettings(const std::string& text,
                 !ReadFloat(fog->Find("maxOpacity"), v.max_opacity,
                            "volumetricFog.maxOpacity", read_error) ||
                 !ReadInt(fog->Find("steps"), v.steps,
-                         "volumetricFog.steps", read_error)) {
+                         "volumetricFog.steps", read_error) ||
+                !ReadFloat(fog->Find("shadowStrength"), v.shadow_strength,
+                           "volumetricFog.shadowStrength", read_error) ||
+                !ReadFloat(fog->Find("shadowLength"), v.shadow_length,
+                           "volumetricFog.shadowLength", read_error) ||
+                !ReadInt(fog->Find("shadowSteps"), v.shadow_steps,
+                         "volumetricFog.shadowSteps", read_error) ||
+                !ReadFloat(fog->Find("shadowBias"), v.shadow_bias,
+                           "volumetricFog.shadowBias", read_error)) {
                 if (error) *error = read_error;
                 return false;
             }
@@ -668,6 +696,16 @@ VolumetricFogSample EvaluateVolumetricFog(
     const std::array<float, 3>& camera_position,
     const std::array<float, 3>& ray_direction, float distance,
     const VolumetricFogSettings& settings) noexcept {
+    return EvaluateVolumetricFog(camera_position, ray_direction, distance,
+                                 settings, nullptr, 0);
+}
+
+VolumetricFogSample EvaluateVolumetricFog(
+    const std::array<float, 3>& camera_position,
+    const std::array<float, 3>& ray_direction, float distance,
+    const VolumetricFogSettings& settings,
+    const VolumetricFogOccluder* occluders,
+    std::size_t occluder_count) noexcept {
     VolumetricFogSample sample{};
     if (!settings.enabled || settings.density <= 0.0f ||
         settings.intensity <= 0.0f || settings.max_opacity <= 0.0f)
@@ -720,7 +758,48 @@ VolumetricFogSample EvaluateVolumetricFog(
                               std::exp(-settings.height_falloff * above_base);
         if (density <= 0.0f) continue;
         const float step_transmittance = std::exp(-density * step_length);
-        const float scattered = (1.0f - step_transmittance) * transmittance;
+        // Shadow occlusion: a sphere crossing the segment from this
+        // sample toward the key light blocks its direct inscatter.
+        // Extinction (transmittance) is unchanged. No occluders or
+        // shadow_strength 0 reproduces the legacy unoccluded fog.
+        float visibility = 1.0f;
+        if (occluders != nullptr && settings.shadow_strength > 0.0f &&
+            settings.shadow_length > 0.0f) {
+            const std::array<float, 3> pos{
+                camera_position[0] + dir[0] * t,
+                camera_position[1] + dir[1] * t,
+                camera_position[2] + dir[2] * t};
+            float occlusion = 0.0f;
+            for (std::size_t o = 0; o < occluder_count; ++o) {
+                const VolumetricFogOccluder& sphere = occluders[o];
+                if (!Finite(sphere.radius) || sphere.radius <= 0.0f) continue;
+                bool finite_center = true;
+                for (float c : sphere.center) finite_center &= Finite(c);
+                if (!finite_center) continue;
+                std::array<float, 3> to_center{};
+                for (int i = 0; i < 3; ++i)
+                    to_center[i] = sphere.center[i] - pos[i];
+                const float along = to_center[0] * light[0] +
+                                    to_center[1] * light[1] +
+                                    to_center[2] * light[2];
+                if (along < -sphere.radius ||
+                    along > settings.shadow_length + sphere.radius)
+                    continue;
+                const float perp_sq =
+                    to_center[0] * to_center[0] +
+                    to_center[1] * to_center[1] +
+                    to_center[2] * to_center[2] - along * along;
+                const float perp = std::sqrt(std::max(perp_sq, 0.0f));
+                const float soft = std::max(settings.shadow_bias, 1e-4f);
+                const float hit =
+                    std::clamp((sphere.radius + soft - perp) / soft, 0.0f, 1.0f);
+                occlusion = std::max(occlusion, hit);
+            }
+            visibility =
+                1.0f - std::clamp(settings.shadow_strength, 0.0f, 1.0f) * occlusion;
+        }
+        const float scattered =
+            (1.0f - step_transmittance) * transmittance * visibility;
         for (int c = 0; c < 3; ++c)
             inscatter[c] += settings.color[c] * scattered;
         transmittance *= step_transmittance;

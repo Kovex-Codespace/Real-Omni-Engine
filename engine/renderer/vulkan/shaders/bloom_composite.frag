@@ -9,6 +9,9 @@ layout(set = 0, binding = 1) uniform sampler2D depthTexture;
 //            w = intensity
 // volLight: xyz = direction TO the key light, w = max raymarch distance
 // volMisc: x = steps, y = start distance, z = max opacity, w = enabled
+// volShadow: x = shadow strength (0 = off), y = march length toward the
+//            light in world units, z = depth taps per fog sample,
+//            w = soft-edge / tolerance width in world units
 layout(set = 0, binding = 2) uniform PostProcessUniforms {
     mat4 invViewProjection;
     vec4 fogColorDensity;
@@ -17,6 +20,7 @@ layout(set = 0, binding = 2) uniform PostProcessUniforms {
     vec4 volParams;
     vec4 volLight;
     vec4 volMisc;
+    vec4 volShadow;
 } post;
 
 // bloom: x = intensity, y = threshold, z = radius in pixels, w = enabled
@@ -72,12 +76,59 @@ bool cameraPosition(out vec3 camera) {
     return true;
 }
 
+// Shadow occlusion for one fog sample: march from the sample toward the
+// key light and test the scene depth buffer (there is no shadow map yet;
+// this is the same screen-space basis as contact shadows/GTAO). A depth
+// surface lying near the light segment blocks the direct inscatter, so
+// shafts break up behind geometry. Screen-space limits apply: occluders
+// outside the frame or hidden behind other surfaces cannot block, and
+// thin geometry can leak. Returns visibility in [1 - strength, 1];
+// strength 0 returns 1 (legacy unoccluded fog).
+float fogShadowVisibility(vec3 pos, vec3 lightDir, mat4 viewProjection,
+                          int maxShadowSteps) {
+    float strength = clamp(post.volShadow.x, 0.0, 1.0);
+    float lengthWorld = post.volShadow.y;
+    if (strength <= 0.0 || lengthWorld <= 0.0 || maxShadowSteps <= 0)
+        return 1.0;
+    int taps = clamp(min(int(post.volShadow.z + 0.5), maxShadowSteps), 1, 16);
+    float bias = max(post.volShadow.w, 0.0);
+    float occlusion = 0.0;
+    for (int k = 1; k <= taps; ++k) {
+        float s = lengthWorld * float(k) / float(taps);
+        vec3 probe = pos + lightDir * s;
+        vec4 clip = viewProjection * vec4(probe, 1.0);
+        if (clip.w <= 1e-6) continue;
+        vec3 ndc = clip.xyz / clip.w;
+        if (ndc.x < -1.0 || ndc.x > 1.0 || ndc.y < -1.0 || ndc.y > 1.0 ||
+            ndc.z < 0.0 || ndc.z > 1.0)
+            continue;
+        vec2 probeUv = ndc.xy * 0.5 + 0.5;
+        float sceneDepth = texture(depthTexture, probeUv).r;
+        if (sceneDepth >= 0.9999) continue;
+        // The probe must be behind the visible surface at that pixel,
+        // and that surface must lie near the light segment.
+        if (ndc.z <= sceneDepth) continue;
+        vec3 occluder = worldAt(probeUv, sceneDepth);
+        vec3 toOccluder = occluder - pos;
+        float along = dot(toOccluder, lightDir);
+        if (along <= bias || along > lengthWorld) continue;
+        float perp = length(toOccluder - lightDir * along);
+        float thickness = max(0.08, s * 0.05) + bias;
+        float hit = clamp(1.0 - perp / thickness, 0.0, 1.0);
+        occlusion = max(occlusion, hit);
+        if (occlusion >= 0.999) break;
+    }
+    return 1.0 - strength * occlusion;
+}
+
 // Volumetric fog raymarch, mirroring EvaluateVolumetricFog on the CPU:
 // height-attenuated density, Henyey-Greenstein forward scattering toward
 // the key light (light shafts), soft-capped phase and capped opacity so
-// the frame keeps contrast instead of washing white.
+// the frame keeps contrast instead of washing white. Each sample's
+// inscatter is reduced by fogShadowVisibility; extinction is unchanged.
 vec3 applyVolumetricFog(vec3 base, vec3 worldPos, float centerDepth,
-                        vec2 sampleUv, int maxSteps) {
+                        vec2 sampleUv, int maxSteps, int maxShadowSteps,
+                        mat4 viewProjection) {
     if (post.volMisc.w < 0.5 || post.volColorDensity.a <= 0.0 ||
         post.volParams.w <= 0.0)
         return base;
@@ -119,8 +170,10 @@ vec3 applyVolumetricFog(vec3 base, vec3 worldPos, float centerDepth,
                         exp(-post.volParams.x * aboveBase);
         if (density <= 0.0) continue;
         float stepTransmittance = exp(-density * stepLength);
+        float visibility =
+            fogShadowVisibility(pos, lightDir, viewProjection, maxShadowSteps);
         inscatter += post.volColorDensity.rgb *
-                     (1.0 - stepTransmittance) * transmittance;
+                     (1.0 - stepTransmittance) * transmittance * visibility;
         transmittance *= stepTransmittance;
         if (transmittance < 0.01) break;
     }
@@ -205,8 +258,15 @@ void main() {
         base *= visibility;
     }
 
-    // Volumetric fog after contact/GTAO, before bloom.
-    base = applyVolumetricFog(base, worldPos, centerDepth, uv, 32);
+    // Volumetric fog after contact/GTAO, before bloom. The
+    // view-projection for shadow occlusion is recovered once per pixel
+    // here and shared by the main fog pass and every bloom tap, instead
+    // of inverting per fog call.
+    mat4 fogViewProjection = mat4(1.0);
+    if (post.volShadow.x > 0.0 && post.volShadow.y > 0.0)
+        fogViewProjection = inverse(post.invViewProjection);
+    base = applyVolumetricFog(base, worldPos, centerDepth, uv, 32, 16,
+                              fogViewProjection);
 
     // Bloom after fog and before ACES. Taps sample the fogged image: each
     // tap runs the same fog (capped at 4 steps) over its scene sample, so
@@ -223,9 +283,12 @@ void main() {
             vec2 tap_uv = clamp(uv + offset, vec2(0.0), vec2(1.0));
             vec3 sample_color = texture(sceneColor, tap_uv).rgb;
             float tap_depth = texture(depthTexture, tap_uv).r;
+            // Bloom taps use fewer fog steps and shadow taps: glow only
+            // needs the approximate post-fog color.
             sample_color = applyVolumetricFog(sample_color,
                                               worldAt(tap_uv, tap_depth),
-                                              tap_depth, tap_uv, 4);
+                                              tap_depth, tap_uv, 4, 2,
+                                              fogViewProjection);
             float luminance = dot(sample_color, vec3(0.2126, 0.7152, 0.0722));
             float contribution = max(luminance - compositeData.bloom.y, 0.0) /
                                  max(luminance, 1e-4);
