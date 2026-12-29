@@ -8,7 +8,7 @@
 
 namespace roe {
 
-enum class RenderBackend : std::uint8_t { Vulkan, DirectX12 };
+enum class RenderBackend : std::uint8_t { Vulkan, DirectX12, Metal };
 enum class RenderResourceKind : std::uint8_t { Buffer, Texture };
 enum class TextureFormat : std::uint8_t { Unknown, R8, RGBA8, BGRA8, RGBA16F, Depth32F };
 
