@@ -125,7 +125,9 @@ real-screen verification (editor Play look/feel, Windows, Mac).
 **Release gate:** a small game can be authored, played with physics and input,
 and stopped without destroying the authored scene.
 
-## v0.7 — 2D, Animation, and Omni Script
+## v0.7 — 2D, Audio, Animation, and Omni Script
+
+**Implementation status, audio foundation slice (2026-12-29):** minimal sound foundation in `engine/audio/` with no new external library. `roe::DecodeWavBytes`/`LoadWavFile` read uncompressed 16-bit PCM WAV (mono and stereo, 4-192 kHz); files over 32 MiB or 4,000,000 frames, truncated/corrupt chunks, compressed encodings, 8/24/32-bit depth and more than two channels are rejected with clear errors. References resolve only inside the project `Assets/` folder (`ResolveAudioAssetPath`: absolute paths, drive prefixes, `..` traversal, symlinks escaping `Assets/`, non-`.wav` and missing files rejected; `Assets/<name>.wav` and bare names resolved under `Assets/`). `roe::AudioEngine` loads sounds, plays overlapping voices (up to 64), stops a voice or all voices, sets master volume and per-voice volume, and mixes stereo float frames at 48 kHz; the C ABI is in `roe_audio_c_api.h`. On Linux ALSA is loaded with `dlopen` (`libasound.so.2`) so no build dependency is needed; if the library or device is missing (or the device is lost) the engine stays silent and playback state keeps running. Partial device writes are completed by writing the remainder (`WriteAllAudioFrames`); recovery runs only on negative errors. Added `roe_audio_tests` to CTest (WAV decode, rejection cases, `Assets/` reference rules, volume, overlapping voices, stop, partial-write/recover). NOT verified: real sound on a physical audio device, Windows/Mac audio output (silent fallback only), MP3/OGG and music looping (explicitly out of scope). Editor/Omni Script connection is a later slice.
 
 **Implementation status, 2D foundation slice 1 (2026-12-28):** native 2D sprite foundation. `roe::Sprite2D` (`engine/scene/include/roe_sprite.h`) stores a portable `Assets/` image reference, width/height and `sort_order` (ascending draws back to front); position and 2D rotation come from the entity `Transform` (rotation.z, degrees, matching the scene convention). Scene documents gain an optional per-object `"sprite"` object (`texture`, `size`, `order`); document version stays 3, old files without it load unchanged, unknown sprite fields survive load -> save, and legacy v1/v2 world-space transforms still migrate. References outside the project `Assets/` folder (absolute paths, drive prefixes, `..`, symlinks escaping `Assets/`) and unsupported formats are rejected with clear errors in the parser, serializer, C API and `roe check`; actual decoding reuses the existing PNG/JPEG/BMP/PPM loader (`LoadSpriteImage` / `LoadSpriteTexture`). Broken values are rejected using the existing cap style: size in (0, 1000], position <= 1e6, scale <= 1000, rotation <= 10000 radians, whole-number order within +/-1e6, plus finite checks. Drawing is connected to the existing Vulkan entry: `MeshDraw::overlay2d` selects an overlay pipeline (depth test/write off, alpha blending), `RenderIndexedMeshes`/`PresentMeshes` accept sprite draws in the same render pass, `roe_sprite_renderer.h` collects and sorts sprites, and `roe_sprite_vulkan.h` builds them from the existing quad/texture upload path (no new third-party library). The native viewport draws scene sprites and uses an orthographic camera for pure-2D scenes; `RoeScene_SetSprite`/`ClearSprite`/`GetSprite` expose sprites through the C ABI. Verified locally (CMake build + CTest, 9/9 non-Vulkan tests; `roe_vulkan_tests` on Mesa llvmpipe including pixel checks that higher order covers lower order and size/position map to pixels; `roe_native_viewport` compiled with Vulkan + GLFW/X11 from a local prefix). NOT done in this slice: editor 2D authoring UI/tools, animation, Omni Script, and real-screen viewport display (no display in this environment, so the viewport was compiled, not run).
 
@@ -137,13 +139,14 @@ and stopped without destroying the authored scene.
 - Animation clips and controller.
 - **Omni Script:** ROE's own script language, written and running in a game
   scene. The grammar is decided and specified in
-  [OMNI_SCRIPT.md](OMNI_SCRIPT.md); implementation has **not** started yet —
-  only a converter prototype exists in `engine/scripting/`, not wired into the
-  build. Omni Script will be **transpiled** to an existing language (C++ first)
-  — not interpreted and not compiled straight to machine code. Errors must be
-  reported against the original Omni Script line, and edit-to-play must stay
-  fast. `show` values, signals (`on`/`send`) and object references bind to the
-  editor/scene.
+  [OMNI_SCRIPT.md](OMNI_SCRIPT.md). The minimal implementation is in:
+  `.omni` is **transpiled** to C++ (not interpreted, not compiled straight
+  to machine code), errors are reported against the original Omni Script
+  line, `roe script check` / `roe script build` exist, and the pin-push
+  proof game is rewritten in Omni Script. Still to come: editor Play
+  transpiling attached scripts on the spot, `wait` actually pausing
+  (recorded only for now), exact hit detection (center-distance
+  approximation for now), and real-screen play verification.
 
 **Release gate:** a user-authored Omni Script controls a running game scene
 (start/update events, input, moving objects), and a small 2D scene can be
