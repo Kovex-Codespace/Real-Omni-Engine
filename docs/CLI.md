@@ -21,6 +21,9 @@ roe new <dir>
 roe check <scene-file> [--project <dir>]
 roe run <scene-file> [--project <dir>] [--frames N]
 roe import <model-file> --project <dir>
+roe script check <file.omni>
+roe script build <file.omni> [-o <out.cpp>]
+roe build --target <linux|windows|mac|android|web|iphone|ipad> --project <dir> [--out <dir>]
 roe --help
 ```
 
@@ -71,3 +74,5 @@ roe run MyGame/Scenes/Main.rsc --project MyGame
 ```
 
 Older projects using `project.roe.json` and `Scenes/MainScene.roe.scene.json` still open and check; new projects use `project.roe` and `Scenes/Main.rsc`. Scripts keep the `.omni` extension.
+
+- `roe build --target ...` generates the per-target build tree (see docs/PLATFORM_BUILD.md for honest per-target status: Linux verified, Windows/Mac CI matrix, Android/Web skeleton, iPhone/iPad Xcode generation only).

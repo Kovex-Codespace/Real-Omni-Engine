@@ -1,3 +1,4 @@
+#include "roe_tonemap.h"
 #include "roe_vulkan_backend.h"
 #include "roe_camera.h"
 #include "roe_image.h"
@@ -226,6 +227,38 @@ int main() {
     require(near_u8(c_tl[0], 51) && near_u8(c_tl[1], 102) && near_u8(c_tl[2], 204) &&
                 near_u8(c_tr[0], 51) && near_u8(c_bl[2], 204) && near_u8(c_br[1], 102),
             "color-only quad writes uniform baseColor");
+
+    // 1b) ACES tonemapping final stage: same quad, curve applied in shader.
+    require(backend.GetTonemapSettings().mode == roe::TonemapMode::Off,
+            "tonemapping defaults to off (passthrough)");
+    require(!backend.SetTonemapSettings({roe::TonemapMode::Aces, 0.0f}),
+            "invalid tonemap exposure rejected by backend");
+    require(backend.SetTonemapSettings({roe::TonemapMode::Aces, 1.0f}),
+            "enable ACES tonemapping");
+    require(backend.ClearOffscreenTarget(0.0f, 0.0f, 0.0f, 1.0f), "clear before ACES draw");
+    require(backend.RenderIndexedMeshes(&color_draw, 1, roe::Mat4::Identity().values),
+            "render ACES-tonemapped quad");
+    std::array<std::uint8_t, 4> a_tl{};
+    require(backend.ReadPixel(16, 16, a_tl), "read ACES quadrant pixel");
+    const auto expected = roe::ApplyTonemap({0.2f, 0.4f, 0.8f},
+                                            {roe::TonemapMode::Aces, 1.0f});
+    std::cout << "ACES (0.2,0.4,0.8): TL=" << rgba_str(a_tl) << '\n';
+    require(near_u8(a_tl[0], static_cast<int>(expected[0] * 255.0f + 0.5f)) &&
+            near_u8(a_tl[1], static_cast<int>(expected[1] * 255.0f + 0.5f)) &&
+            near_u8(a_tl[2], static_cast<int>(expected[2] * 255.0f + 0.5f)),
+            "shader ACES output matches the CPU reference curve");
+    // 2D overlay draws keep authored colors even with ACES enabled.
+    roe::MeshDraw overlay_draw = color_draw;
+    overlay_draw.overlay2d = true;
+    require(backend.ClearOffscreenTarget(0.0f, 0.0f, 0.0f, 1.0f), "clear before overlay draw");
+    require(backend.RenderIndexedMeshes(&overlay_draw, 1, roe::Mat4::Identity().values),
+            "render overlay quad with ACES enabled");
+    std::array<std::uint8_t, 4> o_tl{};
+    require(backend.ReadPixel(16, 16, o_tl), "read overlay quadrant pixel");
+    require(near_u8(o_tl[0], 51) && near_u8(o_tl[1], 102) && near_u8(o_tl[2], 204),
+            "overlay draw is not tonemapped");
+    require(backend.SetTonemapSettings({roe::TonemapMode::Off, 1.0f}),
+            "disable tonemapping again");
 
     // 2) PPM textured material (base_color = white).
     roe::MeshDraw tex_draw{};

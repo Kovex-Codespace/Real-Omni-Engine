@@ -1,0 +1,39 @@
+name: 🏁 Windows Builds
+
+on:
+  # Feature branches are checked once, by their pull request. Push runs are
+  # only for the branches that must stay green on their own, so the same
+  # commit never builds twice.
+  push:
+    branches:
+      - main
+      - agent/cpp-engine-revival
+  workflow_dispatch:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: 🏁 Windows / build proof
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build engine CLI (core, no Vulkan/Assimp/viewport)
+        shell: bash
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+            -DROE_ENABLE_VULKAN=OFF -DROE_ENABLE_ASSIMP=OFF -DROE_ENABLE_NATIVE_VIEWPORT=OFF
+          cmake --build build --config Release --target roe roe_build_target_tests --parallel 2
+      - name: Generate proof project build
+        shell: bash
+        run: |
+          ROE=$(find build -name roe.exe | head -1)
+          "$ROE" build --target windows --project examples/pin-push --out build-targets
+          test -f build-targets/windows/roe-build-manifest.json

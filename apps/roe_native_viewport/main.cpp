@@ -7,6 +7,8 @@
 // Run with --frames N to exit after N presented frames (smoke check).
 #include "roe_camera.h"
 #include "roe_image.h"
+#include "roe_post_process.h"
+#include "roe_tonemap.h"
 #include "roe_api.h"
 #include "roe_play.h"
 #include "roe_scene_document.h"
@@ -484,6 +486,31 @@ int main(int argc, char** argv) {
     glfwSetFramebufferSizeCallback(window, OnFramebufferResize);
     std::printf("Real Omni Engine native viewport: %s, %ux%u\n", backend.DeviceName(),
                 backend.PresentationWidth(), backend.PresentationHeight());
+    // v0.8 final output stage: ACES filmic tonemapping (2D sprites/text keep
+    // authored colors when bloom is off; with bloom on, ACES runs in the
+    // composite pass after fog and bloom). ROE_TONEMAP=off restores the exact
+    // passthrough (the Fast Test quality default); ROE_EXPOSURE sets the
+    // linear exposure multiplier.
+    {
+        roe::TonemapSettings tonemap = roe::DefaultTonemapSettings(false);
+        if (const char* mode = std::getenv("ROE_TONEMAP");
+            mode && std::strcmp(mode, "off") == 0)
+            tonemap.mode = roe::TonemapMode::Off;
+        if (const char* exposure = std::getenv("ROE_EXPOSURE"))
+            tonemap.exposure = std::strtof(exposure, nullptr);
+        if (!backend.SetTonemapSettings(tonemap))
+            std::fprintf(stderr, "invalid tonemap settings; keeping passthrough\n");
+    }
+    // Recommended quality profile defaults: bloom and height fog on. Fast Test
+    // callers resolve their settings through ResolvePostProcessSettings, which
+    // forces bloom off.
+    std::string post_error;
+    if (!backend.SetPostProcessSettings(
+            roe::DefaultPostProcessSettings(roe::RuntimeProfile::Recommended),
+            &post_error)) {
+        std::fprintf(stderr, "native viewport: post-process settings rejected: %s\n",
+                     post_error.c_str());
+    }
 
     const auto cube = CreateCube(backend);
     const auto ground = CreateGround(backend);

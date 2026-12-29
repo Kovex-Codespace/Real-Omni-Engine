@@ -1,18 +1,26 @@
-name: C++20 Engine Build and UI Preview
+name: 🐧 Linux Builds
 
 on:
+  # Feature branches are checked once, by their pull request. Push runs are
+  # only for the branches that must stay green on their own, so the same
+  # commit never builds twice.
   push:
     branches:
-      - "agent/**"
+      - main
+      - agent/cpp-engine-revival
   workflow_dispatch:
   pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  build-and-test:
-    name: Configure, build, and test C++20 engine
+  build-linux:
+    name: 🐧 Linux / build + test + editor
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -23,19 +31,36 @@ jobs:
           node --input-type=module --check < editor/src/editor.js
           node --input-type=module --check < editor/src/home.js
           node --check editor/scripts/capture-ui.mjs
+      - name: Cache apt packages and compiler output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/apt-archives
+            ~/.ccache
+          key: apt-ccache-ubuntu-24.04-v1-${{ hashFiles('.github/workflows/linux_builds.yml') }}
+          restore-keys: |
+            apt-ccache-ubuntu-24.04-v1-
       - name: Install C++ and renderer/import dependencies
         run: |
+          mkdir -p "$HOME/.cache/apt-archives/partial"
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build g++ libvulkan-dev mesa-vulkan-drivers glslc libassimp-dev
+          sudo apt-get install -y -o Dir::Cache::Archives="$HOME/.cache/apt-archives" cmake ninja-build g++ ccache libvulkan-dev mesa-vulkan-drivers glslc libassimp-dev
+          sudo chown -R "$USER" "$HOME/.cache/apt-archives"
+          rm -f "$HOME/.cache/apt-archives/lock"
+          rm -rf "$HOME/.cache/apt-archives/partial"
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DROE_ENABLE_VULKAN=ON -DROE_ENABLE_ASSIMP=ON
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DROE_ENABLE_VULKAN=ON -DROE_ENABLE_ASSIMP=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
         run: cmake --build build --parallel 2
       - name: Run tests
         run: ctest --test-dir build --output-on-failure
       - name: Install Tauri Linux build dependencies
         run: |
-          sudo apt-get install -y build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev patchelf libwebkit2gtk-4.1-dev
+          mkdir -p "$HOME/.cache/apt-archives/partial"
+          sudo apt-get install -y -o Dir::Cache::Archives="$HOME/.cache/apt-archives" build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev patchelf libwebkit2gtk-4.1-dev
+          sudo chown -R "$USER" "$HOME/.cache/apt-archives"
+          rm -f "$HOME/.cache/apt-archives/lock"
+          rm -rf "$HOME/.cache/apt-archives/partial"
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:

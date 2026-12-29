@@ -1,0 +1,485 @@
+#include "roe_post_process.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <locale>
+#include <sstream>
+#include <vector>
+
+namespace roe {
+namespace {
+
+bool Finite(float v) noexcept { return std::isfinite(v); }
+
+// Minimal JSON reader for the settings object. The format is small and owned
+// by this module, matching the scene document's in-house parser approach.
+struct Json {
+    enum class Kind { Null, Bool, Number, String, Array, Object } kind = Kind::Null;
+    bool boolean = false;
+    double number = 0.0;
+    std::string text;
+    std::vector<Json> items;
+    std::vector<std::pair<std::string, Json>> fields;
+    const Json* Find(const char* key) const {
+        if (kind != Kind::Object) return nullptr;
+        for (const auto& field : fields)
+            if (field.first == key) return &field.second;
+        return nullptr;
+    }
+};
+
+struct Parser {
+    const char* p;
+    const char* end;
+    std::string error;
+    bool Fail(const char* message) {
+        if (error.empty()) error = message;
+        return false;
+    }
+    void SkipSpace() {
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) ++p;
+    }
+    bool Consume(char c) {
+        SkipSpace();
+        if (p < end && *p == c) { ++p; return true; }
+        return false;
+    }
+    bool Literal(const char* word) {
+        const std::size_t n = std::char_traits<char>::length(word);
+        if (static_cast<std::size_t>(end - p) >= n &&
+            std::char_traits<char>::compare(p, word, n) == 0) {
+            p += n;
+            return true;
+        }
+        return Fail("invalid JSON literal");
+    }
+    bool String(std::string& out) {
+        if (!Consume('"')) return Fail("expected JSON string");
+        out.clear();
+        while (p < end && *p != '"') {
+            char c = *p++;
+            if (c == '\\') {
+                if (p >= end) return Fail("unterminated JSON escape");
+                const char e = *p++;
+                switch (e) {
+                    case '"': out += '"'; break;
+                    case '\\': out += '\\'; break;
+                    case '/': out += '/'; break;
+                    case 'b': out += '\b'; break;
+                    case 'f': out += '\f'; break;
+                    case 'n': out += '\n'; break;
+                    case 'r': out += '\r'; break;
+                    case 't': out += '\t'; break;
+                    case 'u': {
+                        if (end - p < 4) return Fail("bad JSON escape");
+                        for (int i = 0; i < 4; ++i) {
+                            const char h = *p++;
+                            if (!((h >= '0' && h <= '9') ||
+                                  (h >= 'a' && h <= 'f') ||
+                                  (h >= 'A' && h <= 'F')))
+                                return Fail("bad JSON escape");
+                        }
+                        out += '?';
+                        break;
+                    }
+                    default: return Fail("bad JSON escape");
+                }
+            } else {
+                out += c;
+            }
+        }
+        if (p >= end) return Fail("unterminated JSON string");
+        ++p;
+        return true;
+    }
+    bool Value(Json& out, int depth) {
+        if (depth > 32) return Fail("JSON nesting too deep");
+        SkipSpace();
+        if (p >= end) return Fail("unexpected end of JSON");
+        if (*p == '{') {
+            ++p;
+            out.kind = Json::Kind::Object;
+            if (Consume('}')) return true;
+            for (;;) {
+                std::string key;
+                Json value;
+                if (!String(key) || !Consume(':') || !Value(value, depth + 1))
+                    return Fail("malformed JSON object");
+                out.fields.emplace_back(std::move(key), std::move(value));
+                if (Consume('}')) return true;
+                if (!Consume(',')) return Fail("malformed JSON object");
+            }
+        }
+        if (*p == '[') {
+            ++p;
+            out.kind = Json::Kind::Array;
+            if (Consume(']')) return true;
+            for (;;) {
+                Json value;
+                if (!Value(value, depth + 1)) return false;
+                out.items.push_back(std::move(value));
+                if (Consume(']')) return true;
+                if (!Consume(',')) return Fail("malformed JSON array");
+            }
+        }
+        if (*p == '"') {
+            out.kind = Json::Kind::String;
+            return String(out.text);
+        }
+        if (*p == 't') { out.kind = Json::Kind::Bool; out.boolean = true; return Literal("true"); }
+        if (*p == 'f') { out.kind = Json::Kind::Bool; out.boolean = false; return Literal("false"); }
+        if (*p == 'n') { out.kind = Json::Kind::Null; return Literal("null"); }
+        char* stop = nullptr;
+        out.number = std::strtod(p, &stop);
+        if (stop == p || !std::isfinite(out.number)) return Fail("invalid JSON number");
+        out.kind = Json::Kind::Number;
+        p = stop;
+        return true;
+    }
+};
+
+bool ReadBool(const Json* value, bool& out, const char* name, std::string& error) {
+    if (!value) return true; // absent keeps the default
+    if (value->kind != Json::Kind::Bool) {
+        error = std::string("post-process ") + name + " must be a boolean";
+        return false;
+    }
+    out = value->boolean;
+    return true;
+}
+
+bool ReadFloat(const Json* value, float& out, const char* name, std::string& error) {
+    if (!value) return true;
+    if (value->kind != Json::Kind::Number) {
+        error = std::string("post-process ") + name + " must be a number";
+        return false;
+    }
+    const float narrowed = static_cast<float>(value->number);
+    if (!std::isfinite(narrowed)) {
+        error = std::string("post-process ") + name + " must be finite";
+        return false;
+    }
+    out = narrowed;
+    return true;
+}
+
+std::string FormatFloat(float v) {
+    std::ostringstream stream;
+    stream.imbue(std::locale::classic());
+    stream.precision(9);
+    stream << v;
+    return stream.str();
+}
+
+} // namespace
+
+PostProcessSettings DefaultPostProcessSettings(RuntimeProfile profile) noexcept {
+    PostProcessSettings settings{};
+    if (profile == RuntimeProfile::Recommended) {
+        settings.bloom.enabled = true;
+        settings.bloom.intensity = 0.7f;
+        settings.bloom.threshold = 0.75f;
+        settings.bloom.radius = 6.0f;
+        settings.height_fog.enabled = true;
+        settings.height_fog.color = {0.62f, 0.70f, 0.80f};
+        settings.height_fog.density = 0.015f;
+        settings.height_fog.height_falloff = 0.35f;
+        settings.height_fog.base_height = 0.0f;
+        settings.height_fog.start_distance = 5.0f;
+        settings.height_fog.max_opacity = 0.8f;
+    } else {
+        // Fast Test is the minimum-spec baseline: bloom stays off.
+        settings.bloom.enabled = false;
+        settings.height_fog.enabled = false;
+    }
+    return settings;
+}
+
+bool ValidatePostProcessSettings(const PostProcessSettings& settings,
+                                 std::string* error) noexcept {
+    auto fail = [&](const char* message) {
+        if (error) *error = message;
+        return false;
+    };
+    const BloomSettings& b = settings.bloom;
+    if (!Finite(b.intensity) || b.intensity < 0.0f || b.intensity > 4.0f)
+        return fail("bloom intensity must be finite and in [0, 4]");
+    if (!Finite(b.threshold) || b.threshold < 0.0f || b.threshold > 1.0f)
+        return fail("bloom threshold must be finite and in [0, 1]");
+    if (!Finite(b.radius) || b.radius < 0.0f || b.radius > 16.0f)
+        return fail("bloom radius must be finite and in [0, 16]");
+    const HeightFogSettings& f = settings.height_fog;
+    for (float channel : f.color) {
+        if (!Finite(channel) || channel < 0.0f || channel > 1.0f)
+            return fail("height fog color channels must be finite and in [0, 1]");
+    }
+    if (!Finite(f.density) || f.density < 0.0f || f.density > 1.0f)
+        return fail("height fog density must be finite and in [0, 1]");
+    if (!Finite(f.height_falloff) || f.height_falloff < 0.0f || f.height_falloff > 10.0f)
+        return fail("height fog height falloff must be finite and in [0, 10]");
+    if (!Finite(f.base_height) || f.base_height < -10000.0f || f.base_height > 10000.0f)
+        return fail("height fog base height must be finite and in [-10000, 10000]");
+    if (!Finite(f.start_distance) || f.start_distance < 0.0f || f.start_distance > 100000.0f)
+        return fail("height fog start distance must be finite and in [0, 100000]");
+    if (!Finite(f.max_opacity) || f.max_opacity < 0.0f || f.max_opacity > 1.0f)
+        return fail("height fog max opacity must be finite and in [0, 1]");
+    if (error) error->clear();
+    return true;
+}
+
+bool ResolvePostProcessSettings(const PostProcessSettings& requested,
+                                RuntimeProfile profile,
+                                PostProcessSettings& resolved,
+                                std::string* error) noexcept {
+    std::string validation_error;
+    if (!ValidatePostProcessSettings(requested, &validation_error)) {
+        if (error) *error = validation_error;
+        return false;
+    }
+    resolved = requested;
+    if (profile == RuntimeProfile::FastTest) {
+        resolved.bloom.enabled = false;
+    }
+    if (error) error->clear();
+    return true;
+}
+
+bool SerializePostProcessSettings(const PostProcessSettings& settings,
+                                  std::string& out,
+                                  std::string* error) {
+    std::string validation_error;
+    if (!ValidatePostProcessSettings(settings, &validation_error)) {
+        if (error) *error = validation_error;
+        return false;
+    }
+    const BloomSettings& b = settings.bloom;
+    const HeightFogSettings& f = settings.height_fog;
+    out.clear();
+    out += "{\n";
+    out += "  \"bloom\": {\"enabled\": ";
+    out += b.enabled ? "true" : "false";
+    out += ", \"intensity\": " + FormatFloat(b.intensity);
+    out += ", \"threshold\": " + FormatFloat(b.threshold);
+    out += ", \"radius\": " + FormatFloat(b.radius) + "},\n";
+    out += "  \"heightFog\": {\"enabled\": ";
+    out += f.enabled ? "true" : "false";
+    out += ", \"color\": [" + FormatFloat(f.color[0]) + ", " +
+           FormatFloat(f.color[1]) + ", " + FormatFloat(f.color[2]) + "]";
+    out += ", \"density\": " + FormatFloat(f.density);
+    out += ", \"heightFalloff\": " + FormatFloat(f.height_falloff);
+    out += ", \"baseHeight\": " + FormatFloat(f.base_height);
+    out += ", \"startDistance\": " + FormatFloat(f.start_distance);
+    out += ", \"maxOpacity\": " + FormatFloat(f.max_opacity);
+    out += "}\n}\n";
+    if (error) error->clear();
+    return true;
+}
+
+bool ParsePostProcessSettings(const std::string& text,
+                              PostProcessSettings& out,
+                              std::string* error) {
+    Parser parser{text.data(), text.data() + text.size(), {}};
+    Json root;
+    if (!parser.Value(root, 0)) {
+        if (error) *error = "invalid post-process settings JSON: " + parser.error;
+        return false;
+    }
+    parser.SkipSpace();
+    if (parser.p != parser.end) {
+        if (error) *error = "invalid post-process settings JSON: trailing data";
+        return false;
+    }
+    if (root.kind != Json::Kind::Object) {
+        if (error) *error = "post-process settings must be a JSON object";
+        return false;
+    }
+    PostProcessSettings parsed{};
+    std::string read_error;
+    if (const Json* bloom = root.Find("bloom")) {
+        if (bloom->kind != Json::Kind::Object && bloom->kind != Json::Kind::Null) {
+            if (error) *error = "post-process bloom must be an object";
+            return false;
+        }
+        if (bloom->kind == Json::Kind::Object) {
+            if (!ReadBool(bloom->Find("enabled"), parsed.bloom.enabled, "bloom.enabled", read_error) ||
+                !ReadFloat(bloom->Find("intensity"), parsed.bloom.intensity, "bloom.intensity", read_error) ||
+                !ReadFloat(bloom->Find("threshold"), parsed.bloom.threshold, "bloom.threshold", read_error) ||
+                !ReadFloat(bloom->Find("radius"), parsed.bloom.radius, "bloom.radius", read_error)) {
+                if (error) *error = read_error;
+                return false;
+            }
+        }
+    }
+    if (const Json* fog = root.Find("heightFog")) {
+        if (fog->kind != Json::Kind::Object && fog->kind != Json::Kind::Null) {
+            if (error) *error = "post-process heightFog must be an object";
+            return false;
+        }
+        if (fog->kind == Json::Kind::Object) {
+            if (!ReadBool(fog->Find("enabled"), parsed.height_fog.enabled,
+                          "heightFog.enabled", read_error) ||
+                !ReadFloat(fog->Find("density"), parsed.height_fog.density,
+                           "heightFog.density", read_error) ||
+                !ReadFloat(fog->Find("heightFalloff"), parsed.height_fog.height_falloff,
+                           "heightFog.heightFalloff", read_error) ||
+                !ReadFloat(fog->Find("baseHeight"), parsed.height_fog.base_height,
+                           "heightFog.baseHeight", read_error) ||
+                !ReadFloat(fog->Find("startDistance"), parsed.height_fog.start_distance,
+                           "heightFog.startDistance", read_error) ||
+                !ReadFloat(fog->Find("maxOpacity"), parsed.height_fog.max_opacity,
+                           "heightFog.maxOpacity", read_error)) {
+                if (error) *error = read_error;
+                return false;
+            }
+            if (const Json* color = fog->Find("color")) {
+                if (color->kind != Json::Kind::Array || color->items.size() != 3) {
+                    if (error) *error = "heightFog.color must be an array of 3 numbers";
+                    return false;
+                }
+                for (std::size_t i = 0; i < 3; ++i) {
+                    if (color->items[i].kind != Json::Kind::Number ||
+                        !std::isfinite(color->items[i].number)) {
+                        if (error) *error = "heightFog.color entries must be finite numbers";
+                        return false;
+                    }
+                    parsed.height_fog.color[i] =
+                        static_cast<float>(color->items[i].number);
+                }
+            }
+        }
+    }
+    if (!ValidatePostProcessSettings(parsed, &read_error)) {
+        if (error) *error = read_error;
+        return false;
+    }
+    out = parsed;
+    if (error) error->clear();
+    return true;
+}
+
+bool LoadPostProcessSettingsFile(const std::string& path,
+                                 PostProcessSettings& out,
+                                 std::string* error) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        if (error) *error = "could not open post-process settings file";
+        return false;
+    }
+    std::ostringstream buffer;
+    buffer << input.rdbuf();
+    if (!input.good() && !input.eof()) {
+        if (error) *error = "could not read post-process settings file";
+        return false;
+    }
+    return ParsePostProcessSettings(buffer.str(), out, error);
+}
+
+bool SavePostProcessSettingsFile(const std::string& path,
+                                 const PostProcessSettings& settings,
+                                 std::string* error) {
+    std::string text;
+    if (!SerializePostProcessSettings(settings, text, error)) return false;
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    if (!output) {
+        if (error) *error = "could not open post-process settings file for writing";
+        return false;
+    }
+    output.write(text.data(), static_cast<std::streamsize>(text.size()));
+    if (!output) {
+        if (error) *error = "could not write post-process settings file";
+        return false;
+    }
+    if (error) error->clear();
+    return true;
+}
+
+float EvaluateHeightFogFactor(float height, float distance,
+                              const HeightFogSettings& settings) noexcept {
+    if (!settings.enabled) return 0.0f;
+    if (!Finite(height) || !Finite(distance)) return 0.0f;
+    if (settings.density <= 0.0f || settings.max_opacity <= 0.0f) return 0.0f;
+    const float above_base = std::max(height - settings.base_height, 0.0f);
+    const float density_at_height =
+        settings.density * std::exp(-settings.height_falloff * above_base);
+    const float effective_distance = std::max(distance - settings.start_distance, 0.0f);
+    const float factor = 1.0f - std::exp(-density_at_height * effective_distance);
+    return std::clamp(factor, 0.0f, settings.max_opacity);
+}
+
+bool ApplyBloomToImage(ImageData& image, const BloomSettings& settings) noexcept {
+    if (!image.IsValid()) return false;
+    if (!settings.enabled || settings.intensity <= 0.0f || settings.radius <= 0.0f)
+        return true;
+    if (!Finite(settings.intensity) || !Finite(settings.threshold) ||
+        !Finite(settings.radius))
+        return false;
+    const std::uint32_t w = image.width;
+    const std::uint32_t h = image.height;
+    const std::size_t count = static_cast<std::size_t>(w) * h;
+    std::vector<float> bright(count * 3, 0.0f);
+    const float threshold = settings.threshold;
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::uint8_t* px = &image.pixels[i * 4];
+        const float r = px[0] / 255.0f;
+        const float g = px[1] / 255.0f;
+        const float b = px[2] / 255.0f;
+        const float luminance = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        if (luminance <= threshold) continue;
+        const float scale = settings.intensity * (luminance - threshold) /
+                            std::max(luminance, 1e-4f);
+        bright[i * 3 + 0] = r * scale;
+        bright[i * 3 + 1] = g * scale;
+        bright[i * 3 + 2] = b * scale;
+    }
+    const int radius = std::max(1, static_cast<int>(std::ceil(settings.radius)));
+    std::vector<float> horizontal(count * 3, 0.0f);
+    std::vector<float> vertical(count * 3, 0.0f);
+    const int box = radius * 2 + 1;
+    for (std::uint32_t y = 0; y < h; ++y) {
+        for (std::uint32_t x = 0; x < w; ++x) {
+            float sum[3] = {0.0f, 0.0f, 0.0f};
+            for (int dx = -radius; dx <= radius; ++dx) {
+                const int sx = std::clamp(static_cast<int>(x) + dx, 0,
+                                          static_cast<int>(w) - 1);
+                const std::size_t src = (static_cast<std::size_t>(y) * w + sx) * 3;
+                for (int c = 0; c < 3; ++c) sum[c] += bright[src + c];
+            }
+            const std::size_t dst = (static_cast<std::size_t>(y) * w + x) * 3;
+            for (int c = 0; c < 3; ++c) horizontal[dst + c] = sum[c] / box;
+        }
+    }
+    for (std::uint32_t y = 0; y < h; ++y) {
+        for (std::uint32_t x = 0; x < w; ++x) {
+            float sum[3] = {0.0f, 0.0f, 0.0f};
+            for (int dy = -radius; dy <= radius; ++dy) {
+                const int sy = std::clamp(static_cast<int>(y) + dy, 0,
+                                          static_cast<int>(h) - 1);
+                const std::size_t src = (static_cast<std::size_t>(sy) * w + x) * 3;
+                for (int c = 0; c < 3; ++c) sum[c] += horizontal[src + c];
+            }
+            const std::size_t dst = (static_cast<std::size_t>(y) * w + x) * 3;
+            for (int c = 0; c < 3; ++c) vertical[dst + c] = sum[c] / box;
+        }
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        std::uint8_t* px = &image.pixels[i * 4];
+        for (int c = 0; c < 3; ++c) {
+            const float base = px[c] / 255.0f;
+            const float added = base + vertical[i * 3 + c];
+            px[c] = static_cast<std::uint8_t>(
+                std::clamp(std::lround(added * 255.0f), 0L, 255L));
+        }
+    }
+    return true;
+}
+
+bool ApplyPostProcessToImage(ImageData& image,
+                             const PostProcessSettings& settings) noexcept {
+    std::string error;
+    if (!ValidatePostProcessSettings(settings, &error)) return false;
+    return ApplyBloomToImage(image, settings.bloom);
+}
+
+} // namespace roe

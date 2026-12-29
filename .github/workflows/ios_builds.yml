@@ -1,0 +1,36 @@
+name: 🍏 iOS Builds
+
+on:
+  # Feature branches are checked once, by their pull request. Push runs are
+  # only for the branches that must stay green on their own, so the same
+  # commit never builds twice.
+  push:
+    branches:
+      - main
+      - agent/cpp-engine-revival
+  workflow_dispatch:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    name: 🍏 iOS / generate iphone + ipad
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build host CLI and generate Xcode projects
+        run: |
+          cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DROE_ENABLE_VULKAN=OFF -DROE_ENABLE_ASSIMP=OFF -DROE_ENABLE_NATIVE_VIEWPORT=OFF
+          cmake --build build-host --target roe --parallel 2
+          ./build-host/roe build --target iphone --project examples/pin-push --out build-targets
+          ./build-host/roe build --target ipad --project examples/pin-push --out build-targets
+          xcodebuild -list -project build-targets/iphone/*.xcodeproj
+          xcodebuild -list -project build-targets/ipad/*.xcodeproj

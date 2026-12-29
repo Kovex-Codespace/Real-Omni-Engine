@@ -54,9 +54,9 @@ add_executable(roe_omnic engine/scripting/src/roe_omnic_main.cpp)
 target_link_libraries(roe_omnic PRIVATE ROE::Scripting)
 target_compile_features(roe_omnic PRIVATE cxx_std_20)
 
-add_library(roe_renderer STATIC engine/renderer/src/roe_renderer.cpp engine/renderer/src/roe_camera.cpp engine/renderer/src/roe_image.cpp)
+add_library(roe_renderer STATIC engine/renderer/src/roe_renderer.cpp engine/renderer/src/roe_camera.cpp engine/renderer/src/roe_image.cpp engine/renderer/src/roe_post_process.cpp)
 add_library(ROE::Renderer ALIAS roe_renderer)
-target_include_directories(roe_renderer PUBLIC engine/renderer/include)
+target_include_directories(roe_renderer PUBLIC engine/renderer/include engine/config/include)
 target_link_libraries(roe_renderer PUBLIC ROE::Scene)
 target_compile_features(roe_renderer PUBLIC cxx_std_20)
 
@@ -92,7 +92,7 @@ if(Vulkan_FOUND AND ROE_GLSLC_EXECUTABLE)
  # build folder (previously an absolute build-machine path was baked in).
  set(ROE_SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
  file(MAKE_DIRECTORY "${ROE_SHADER_OUTPUT_DIR}")
- foreach(shader triangle.vert triangle.frag)
+ foreach(shader triangle.vert triangle.frag fullscreen.vert bloom_composite.frag)
   string(REPLACE "." "_" shader_name "${shader}")
   add_custom_command(
    OUTPUT "${ROE_SHADER_OUTPUT_DIR}/${shader}.spv"
@@ -112,9 +112,9 @@ if(Vulkan_FOUND AND ROE_GLSLC_EXECUTABLE)
  endforeach()
  add_library(roe_vulkan STATIC engine/renderer/vulkan/src/roe_vulkan_backend.cpp ${ROE_SHADER_HEADERS})
  add_library(ROE::Vulkan ALIAS roe_vulkan)
- target_include_directories(roe_vulkan PUBLIC engine/renderer/vulkan/include)
+ target_include_directories(roe_vulkan PUBLIC engine/renderer/vulkan/include engine/renderer/include engine/config/include)
  target_include_directories(roe_vulkan PRIVATE "${ROE_SHADER_OUTPUT_DIR}")
- target_link_libraries(roe_vulkan PUBLIC Vulkan::Vulkan)
+ target_link_libraries(roe_vulkan PUBLIC ROE::Renderer Vulkan::Vulkan)
  target_compile_features(roe_vulkan PUBLIC cxx_std_20)
  message(STATUS "ROE Vulkan renderer enabled: ${Vulkan_VERSION}; shader compiler: ${ROE_GLSLC_EXECUTABLE}")
 else()
@@ -186,7 +186,7 @@ endif()
 # CLI entry point: GUI editor is main, but the same engine core and scene
 # format are reachable from a terminal (roe new/check/import/run). The CLI
 # itself needs no Vulkan/GLFW; `roe run` launches roe_native_viewport.
-add_library(roe_cli_core STATIC apps/roe_cli/roe_cli.cpp)
+add_library(roe_cli_core STATIC apps/roe_cli/roe_cli.cpp apps/roe_cli/roe_build_targets.cpp)
 add_library(ROE::Cli ALIAS roe_cli_core)
 target_include_directories(roe_cli_core PUBLIC apps/roe_cli)
 target_link_libraries(roe_cli_core PUBLIC ROE::Renderer ROE::Scripting)
@@ -355,4 +355,20 @@ if(BUILD_TESTING)
   add_test(NAME roe_vulkan_asset_tests COMMAND roe_vulkan_asset_tests)
   set_tests_properties(roe_vulkan_asset_tests PROPERTIES SKIP_RETURN_CODE 77)
  endif()
+
+ add_executable(roe_tonemap_tests engine/tests/tonemap_tests.cpp)
+ target_link_libraries(roe_tonemap_tests PRIVATE ROE::Renderer)
+ target_compile_features(roe_tonemap_tests PRIVATE cxx_std_20)
+ add_test(NAME roe_tonemap_tests COMMAND roe_tonemap_tests)
+
+ add_executable(roe_post_process_tests engine/tests/post_process_tests.cpp)
+ target_link_libraries(roe_post_process_tests PRIVATE ROE::Renderer)
+ target_compile_features(roe_post_process_tests PRIVATE cxx_std_20)
+ add_test(NAME roe_post_process_tests COMMAND roe_post_process_tests)
+
+ # Build targets (linux/windows/mac/android/web/iphone/ipad generation).
+ add_executable(roe_build_target_tests engine/tests/build_target_tests.cpp)
+ target_link_libraries(roe_build_target_tests PRIVATE ROE::Cli)
+ target_compile_features(roe_build_target_tests PRIVATE cxx_std_20)
+ add_test(NAME roe_build_target_tests COMMAND roe_build_target_tests)
 endif()
