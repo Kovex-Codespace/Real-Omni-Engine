@@ -1,1 +1,45 @@
+name: 🌐 Web Builds
 
+on:
+  # Feature branches are checked once, by their pull request. Push runs are
+  # only for the branches that must stay green on their own, so the same
+  # commit never builds twice.
+  push:
+    branches:
+      - main
+      - agent/cpp-engine-revival
+  workflow_dispatch:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-web:
+    name: 🌐 Web / build proof
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mymindstorm/setup-emsdk@v14
+      - name: Cache compiler output
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-web-v1-${{ hashFiles('.github/workflows/web_builds.yml') }}
+          restore-keys: |
+            ccache-web-v1-
+      - name: Build host CLI and generate Web skeleton
+        run: |
+          cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DROE_ENABLE_VULKAN=OFF -DROE_ENABLE_ASSIMP=OFF -DROE_ENABLE_NATIVE_VIEWPORT=OFF
+          cmake --build build-host --target roe --parallel 2
+          ./build-host/roe build --target web --project examples/pin-push --out build-targets
+      - name: Compile engine core to WebAssembly
+        run: |
+          emcmake cmake -S build-targets/web -B build-web -DROE_ENGINE_DIR="$GITHUB_WORKSPACE"
+          cmake --build build-web --parallel 2
