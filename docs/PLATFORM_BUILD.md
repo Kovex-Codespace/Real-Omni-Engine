@@ -1,56 +1,52 @@
 # Platform build verification
 
-ROE targets **Windows, Mac and Linux**. Support is proven by building for
-each platform (Godot-style), not claimed.
+ROE targets **Mac, Windows, Linux, Android, Web, iPhone and iPad**.
+Support is proven by building for each platform, not claimed. On every
+engine change (pull request, push to `main`/`agent/cpp-engine-revival`)
+the proof project `examples/pin-push` is generated/built per target.
 
-## What CI checks
+## `roe build`
 
-`.github/workflows/cpp-build.yml` should have two jobs. The full updated
-workflow text is kept in `docs/cpp-build-workflow.yml.txt` until it is
-pasted into `.github/workflows/cpp-build.yml` (the automation account
-cannot edit workflow files).
-
-- `build-and-test` (Ubuntu): full engine build + tests, Tauri shell check,
-  editor frontend build and UI screenshots. Runs on push to `agent/**`,
-  pull requests and manual dispatch.
-- `platform-build` (Ubuntu / Windows / macOS matrix): engine + CLI +
-  native viewport build, tests, and Tauri shell `cargo check` on each OS.
-  Runs on pull requests and manual dispatch only, to keep private-repo
-  Actions minutes (especially macOS) under control. Each job uploads the
-  `roe` CLI and `roe_native_viewport` binaries as artifacts.
-
-The matrix configures with strict options so a green run cannot hide a
-silently dropped feature:
-
-```text
--DROE_REQUIRE_VULKAN=ON
--DROE_REQUIRE_ASSIMP=ON
--DROE_REQUIRE_NATIVE_VIEWPORT=ON
+```sh
+roe build --target <linux|windows|mac|android|web|iphone|ipad> \
+  --project <dir> [--out <dir>]
 ```
 
-With these ON, a missing Vulkan SDK / glslc, Assimp, or GLFW viewport
-fails the configure step. Local builds keep the lenient default (features
-turn off with a visible message when dependencies are absent).
+Writes `<out>/<target>/` with the game files, target files and
+`roe-build-manifest.json` carrying an honest status:
 
-## Per-platform notes
+| Target | Status | What generation gives you |
+| --- | --- | --- |
+| Linux | verified-in-ci | CMake build plan; engine+tests green in CI |
+| Windows | ci-matrix | CMake build plan; CLI/core built on Windows runner |
+| Mac | ci-matrix | CMake build plan; CLI/core built on macOS runner. Metal not yet |
+| Android | skeleton | Gradle + manifest + JNI CMake; native libs cross-compile with NDK. No finished APK yet |
+| Web | skeleton | HTML + Emscripten CMake; core compiles to WASM. Canvas rendering/input not wired |
+| iPhone | generate-only | Xcode project. Open on a Mac, set signing, build there |
+| iPad | generate-only | Xcode project (iPad device family). Same signing rule |
 
-- **Windows**: Vulkan (DirectX is intentionally not used; Vulkan covers
-  Windows, and a second renderer would double the maintenance). Assimp
-  comes from vcpkg in CI. MSVC builds use `/utf-8` so Japanese text in
-  sources cannot break or garble the build.
-- **Mac**: Vulkan runs through MoltenVK for now. **Metal is required**
-  long-term (Mac has no native Vulkan), but the Metal renderer itself is
-  not built yet; this verification only proves the code builds and tests
-  pass on macOS. Native Metal is planned with the v0.8 graphics work if
-  MoltenVK performance is not enough.
-- **Linux**: development base, CLI included. The native viewport needs
-  X11 development libraries to build GLFW.
+iPhone/iPad signing and developer registration are the game maker's
+job; ROE never produces a finished signed Apple app directly.
+
+## CI
+
+`.github/workflows/cpp-build.yml` runs the full Linux build/test job.
+The target-proof jobs (desktop matrix, Android NDK cross-compile, Web
+Emscripten compile, iPhone/iPad Xcode generation + `xcodebuild -list`)
+are in the paste-ready workflow handed to the maintainer, because the
+automation account cannot edit workflow files. Until that paste lands,
+only Linux is proven on every change; the other jobs are prepared, not
+running.
+
+Desktop/Android/Web proof builds configure with Vulkan/Assimp/native
+viewport OFF: they prove the portable core + CLI + generation, not the
+renderer on that platform. Strict full-feature verification
+(`ROE_REQUIRE_VULKAN/ASSIMP/NATIVE_VIEWPORT`) remains the later step.
 
 ## Honest limits
 
-- A green matrix proves configure + build + tests + editor shell check on
-  each OS. It does **not** prove on-screen display, input feel, or
-  performance on real Windows/Mac hardware.
-- Editor packaging (installer/app bundle) and code signing are not part
-  of this yet.
-- iPhone/iPad are last; Android comes before them.
+- A green build does not prove on-screen display, input feel, sound or
+  performance on real Windows/Mac/Android/Web/iPhone/iPad hardware.
+- Android APK packaging/signing, Web canvas rendering, Apple Metal
+  rendering and editor packaging are not done.
+- Fast Test must never enable Omni-GI, on any target.
