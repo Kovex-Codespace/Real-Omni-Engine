@@ -1,1 +1,47 @@
+name: 🤖 Android Builds
 
+on:
+  # Feature branches are checked once, by their pull request. Push runs are
+  # only for the branches that must stay green on their own, so the same
+  # commit never builds twice.
+  push:
+    branches:
+      - main
+      - agent/cpp-engine-revival
+  workflow_dispatch:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    name: 🤖 Android / build proof
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache compiler output
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-android-v1-${{ hashFiles('.github/workflows/android_builds.yml') }}
+          restore-keys: |
+            ccache-android-v1-
+      - name: Build host CLI and generate Android skeleton
+        run: |
+          cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DROE_ENABLE_VULKAN=OFF -DROE_ENABLE_ASSIMP=OFF -DROE_ENABLE_NATIVE_VIEWPORT=OFF
+          cmake --build build-host --target roe --parallel 2
+          ./build-host/roe build --target android --project examples/pin-push --out build-targets
+      - name: Cross-compile native engine libs with NDK
+        run: |
+          cmake -S build-targets/android/app/src/main/cpp -B build-android \
+            -DROE_ENGINE_DIR="$GITHUB_WORKSPACE" \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26
+          cmake --build build-android --parallel 2
