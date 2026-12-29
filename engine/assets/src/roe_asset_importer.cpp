@@ -12,6 +12,13 @@
 #include <sstream>
 namespace roe { namespace {
 bool finite(float v) noexcept{return std::isfinite(v);}
+// glTF metallic/roughness factors and base color are defined in [0, 1].
+// Assimp hands back whatever the file contained, so clamp here: an
+// out-of-range or NaN factor must not reach the renderer, whose draw
+// validation would reject the whole mesh for one bad material value.
+float clamp_factor(float v,float fallback) noexcept{
+ return finite(v)?std::clamp(v,0.0f,1.0f):fallback;
+}
 Mat4 convert_matrix(const aiMatrix4x4& s) noexcept {
  Mat4 o{};o.values[0]=s.a1;o.values[4]=s.a2;o.values[8]=s.a3;o.values[12]=s.a4;
  o.values[1]=s.b1;o.values[5]=s.b2;o.values[9]=s.b3;o.values[13]=s.b4;
@@ -132,8 +139,10 @@ ImportResult ImportModel(const std::string& path,ModelAsset& output,const Import
  for(unsigned i=0;i<scene->mNumMaterials;++i){
   const aiMaterial* sm=scene->mMaterials[i];ModelMaterial m;aiString name;if(sm->Get(AI_MATKEY_NAME,name)==AI_SUCCESS)m.name=name.C_Str();
   aiColor4D color;if(aiGetMaterialColor(sm,AI_MATKEY_BASE_COLOR,&color)!=AI_SUCCESS&&aiGetMaterialColor(sm,AI_MATKEY_COLOR_DIFFUSE,&color)!=AI_SUCCESS)color=aiColor4D(1,1,1,1);
-  m.base_color[0]=color.r;m.base_color[1]=color.g;m.base_color[2]=color.b;m.base_color[3]=color.a;
-  sm->Get(AI_MATKEY_METALLIC_FACTOR,m.metallic);sm->Get(AI_MATKEY_ROUGHNESS_FACTOR,m.roughness);const std::string tex_ref=texture_path(sm);
+  m.base_color[0]=clamp_factor(color.r,1);m.base_color[1]=clamp_factor(color.g,1);
+  m.base_color[2]=clamp_factor(color.b,1);m.base_color[3]=clamp_factor(color.a,1);
+  sm->Get(AI_MATKEY_METALLIC_FACTOR,m.metallic);sm->Get(AI_MATKEY_ROUGHNESS_FACTOR,m.roughness);
+  m.metallic=clamp_factor(m.metallic,0);m.roughness=clamp_factor(m.roughness,1);const std::string tex_ref=texture_path(sm);
   if(tex_ref.size()>=2&&tex_ref[0]=='*'){
    // Embedded texture reference "*<index>".
    char* end=nullptr;const long index=std::strtol(tex_ref.c_str()+1,&end,10);

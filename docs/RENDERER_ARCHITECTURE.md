@@ -57,3 +57,35 @@ The automated tests clear a 64x64 target, draw indexed meshes, verify transforme
 ## Next integration milestone
 
 Add native window/surface/swapchain presentation, then connect the editor viewport to the native renderer. The editor shell should use the same runtime scene/asset APIs rather than a separate mock scene model.
+
+## Tonemapping and PBR state (v0.8 first slice)
+
+- ACES filmic tonemapping (Narkowicz fit) is the final output stage of
+  `triangle.frag`, driven by push constants (`tonemapParams`: exposure +
+  mode). The CPU reference curve and settings live in
+  `engine/renderer/include/roe_tonemap.h`; the Vulkan pixel test checks the
+  shader output against it. Curve anchors: 0 -> 0, 0.18 -> ~0.267,
+  1.0 -> ~0.804, 4.0 -> ~0.973 (bright values roll off instead of clipping).
+- Quality switch: `DefaultTonemapSettings(fast_test)` returns Off for the
+  Fast Test / minimum-spec profile (exact passthrough, cheapest path) and
+  ACES at exposure 1.0 otherwise. `VulkanBackend::SetTonemapSettings`
+  rejects invalid settings (unknown mode, non-finite / non-positive /
+  above-cap exposure) and keeps the previous ones. The native viewport
+  enables ACES; `ROE_TONEMAP=off` and `ROE_EXPOSURE=<value>` override it.
+- 2D overlay draws (sprites/text) are never tonemapped, so their authored
+  colors stay exact. The clear color bypasses the shader and is not
+  tonemapped either. On the swapchain the sRGB format still encodes after
+  tonemapping; the off-screen UNORM target stores the tonemapped value.
+- PBR check (honest state): there is no PBR shading yet. The fragment
+  shader is flat `vertexColor * baseColor * texture` with no lighting, and
+  the GPU vertex format carries no normals. Metallic/roughness factors are
+  imported and retained on `ModelMaterial` (glTF defaults metallic 0 /
+  roughness 1) but nothing consumes them: the scene `Material` component
+  has no metallic/roughness fields, and the editor preview uses a fixed
+  Three.js roughness. One clear bug was fixed in this slice: imported
+  metallic/roughness/base-color values are now clamped to finite [0, 1] on
+  import, so one out-of-range material value in a file can no longer get
+  the whole draw rejected by the backend's color validation. Real PBR
+  (normals in the vertex format, a light model, metallic/roughness in the
+  scene material and shader) is a later v0.8 slice; ACES is the output
+  stage that slice will shade into.
