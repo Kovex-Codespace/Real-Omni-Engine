@@ -61,7 +61,7 @@ in the scene image. The intermediate scene image is 8-bit UNORM (swapchain
 format on the present path), so values above 1.0 are already clamped by
 storage before bloom; a half-float scene target is future work.
 
-Not included here: volumetric fog/light shafts, GTAO, contact shadows and Omni-GI.
+Not included here: volumetric fog/light shafts and Omni-GI.
 
 ## Current limitations
 
@@ -118,3 +118,14 @@ Add native window/surface/swapchain presentation, then connect the editor viewpo
   highlight plus the constant ambient term, and the light is a single
   white directional with no shadows. Smooth vertex normals, IBL/Omni-GI
   and shadow mapping are later v0.8 work.
+
+## GTAO and contact shadows (v0.8)
+
+`engine/renderer/include/roe_post_process.h` defines `BloomSettings`, `HeightFogSettings`, `GtaoSettings` and `ContactShadowSettings` under `PostProcessSettings`, with validation, quality-profile resolution and JSON settings read/write. Defaults follow the existing runtime profile: Fast Test resolves with bloom and GTAO disabled; Recommended may enable bloom, height fog, GTAO and contact shadows. Invalid or broken settings (bad JSON, wrong types, non-integer samples, non-finite or out-of-range values, zero contact light direction) are rejected.
+- GTAO is a screen-space ambient occlusion pass in the composite shader. It reads scene depth (the scene pass stores depth in a read-only layout), reconstructs world positions with the inverse view-projection, estimates a normal from screen derivatives, and attenuates pixels near closer geometry within `radius` using `intensity`, `bias` and `samples`. `ApplyGtaoToImage` is the image-space CPU reference for tests and offline passes.
+- Contact shadows are a short screen-space depth march toward the key light in the same composite shader, darkening receivers near a closer surface within `length` using `strength`, `thickness` and `bias`. `ApplyContactShadowsToImage` is the CPU reference.
+- The native viewport opts into the Recommended defaults; tests and the Fast Test baseline keep bloom, GTAO and contact shadows off unless requested (Fast Test also forces GTAO off during resolution).
+Order of operations is fog -> contact shadow -> GTAO -> bloom -> ACES. Height fog
+and a full light system (contact shadows use one fixed key-light direction).
+
+Order is fog -> contact shadow -> GTAO -> bloom -> ACES. Fast Test forcibly disables GTAO and contact shadows.
