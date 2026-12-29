@@ -58,6 +58,10 @@ bool IsValidMaterialColor(const std::array<float, 4>& color) noexcept {
     return true;
 }
 
+bool IsValidMaterialRoughness(float roughness) noexcept {
+    return std::isfinite(roughness) && roughness >= 0.0f && roughness <= 1.0f;
+}
+
 bool IsSupportedTextureExtension(const std::string& path) noexcept {
     const auto dot = path.find_last_of('.');
     if (dot == std::string::npos || dot + 1 >= path.size()) return false;
