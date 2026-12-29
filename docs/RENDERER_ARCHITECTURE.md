@@ -45,23 +45,27 @@ The automated tests clear a 64x64 target, draw indexed meshes, verify transforme
 
 ## Post-processing (v0.8 slice)
 
-`engine/renderer/include/roe_post_process.h` defines `BloomSettings` and `HeightFogSettings` under `PostProcessSettings`, with validation, quality-profile resolution and JSON settings read/write. Defaults follow the existing runtime profile: Fast Test resolves with bloom disabled; Recommended may enable bloom and height fog. Invalid or broken settings (bad JSON, wrong types, non-finite or out-of-range values) are rejected.
+`engine/renderer/include/roe_post_process.h` defines `BloomSettings`, `HeightFogSettings`, `GtaoSettings` and `ContactShadowSettings` under `PostProcessSettings`, with validation, quality-profile resolution and JSON settings read/write. Defaults follow the existing runtime profile: Fast Test resolves with bloom and GTAO disabled; Recommended may enable bloom, height fog, GTAO and contact shadows. Invalid or broken settings (bad JSON, wrong types, non-integer samples, non-finite or out-of-range values, zero contact light direction) are rejected.
 
 - Height fog is evaluated per fragment in the existing mesh pipeline. Set 1 of the pipeline layout is a small uniform buffer with the inverse view-projection (to reconstruct world height) and fog parameters; the fog density falls exponentially with height above `base_height` and grows with distance past `start_distance`, clamped by `max_opacity`. The fog color and density are configurable and 2D overlay draws skip fog.
 - Bloom is a full-screen composite pass that samples the rendered scene color and adds a small rotated-tap glow of pixels above `threshold`. The Vulkan backend renders into an intermediate scene color image and composites into the target only when bloom is enabled; when disabled the original direct render path runs unchanged. `ApplyBloomToImage` is a CPU reference for tests and offline image passes.
-- The native viewport opts into the Recommended defaults; tests and the Fast Test baseline keep both effects off unless requested.
+- GTAO is a screen-space ambient occlusion pass in the composite shader. It reads scene depth (the scene pass stores depth in a read-only layout), reconstructs world positions with the inverse view-projection, estimates a normal from screen derivatives, and attenuates pixels near closer geometry within `radius` using `intensity`, `bias` and `samples`. `ApplyGtaoToImage` is the image-space CPU reference for tests and offline passes.
+- Contact shadows are a short screen-space depth march toward the key light in the same composite shader, darkening receivers near a closer surface within `length` using `strength`, `thickness` and `bias`. `ApplyContactShadowsToImage` is the CPU reference.
+- The native viewport opts into the Recommended defaults; tests and the Fast Test baseline keep bloom, GTAO and contact shadows off unless requested (Fast Test also forces GTAO off during resolution).
 
-Order of operations is fog -> bloom -> ACES. Height fog runs in the scene
-pass. With bloom off, ACES runs per 3D draw after fog and 2D overlay draws
-pass through exact. With bloom on, the scene pass stays untonemapped and
-ACES runs once in the bloom composite pass as the final output stage, with
-no clamp before it (clamping first would double-crush highlights); in that
-mode the composite also tonemaps the clear color and any 2D overlay already
-in the scene image. The intermediate scene image is 8-bit UNORM (swapchain
-format on the present path), so values above 1.0 are already clamped by
-storage before bloom; a half-float scene target is future work.
+Order of operations is fog -> contact shadow -> GTAO -> bloom -> ACES. Height fog
+runs in the scene pass. With all composite effects off, ACES runs per 3D draw
+after fog and 2D overlay draws pass through exact. With any composite effect
+on, the scene pass stays untonemapped and ACES runs once in the composite pass
+as the final output stage, with no clamp before it (clamping first would
+double-crush highlights); in that mode the composite also tonemaps the clear
+color and any 2D overlay already in the scene image. The intermediate scene
+image is 8-bit UNORM (swapchain format on the present path), so values above
+1.0 are already clamped by storage before bloom; a half-float scene target is
+future work.
 
-Not included here: volumetric fog/light shafts, PBR shading, GTAO, contact shadows and Omni-GI.
+Not included here: volumetric fog/light shafts, PBR shading, Omni-GI, Metal
+and a full light system (contact shadows use one fixed key-light direction).
 
 ## Current limitations
 

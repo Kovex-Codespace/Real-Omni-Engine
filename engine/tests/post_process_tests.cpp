@@ -31,10 +31,15 @@ void QualityProfileDefaults() {
         roe::DefaultPostProcessSettings(roe::RuntimeProfile::FastTest);
     require(!fast.bloom.enabled, "Fast Test defaults bloom off");
     require(!fast.height_fog.enabled, "Fast Test defaults height fog off");
+    require(!fast.gtao.enabled, "Fast Test defaults GTAO off");
+    require(!fast.contact_shadow.enabled, "Fast Test defaults contact shadows off");
     const roe::PostProcessSettings recommended =
         roe::DefaultPostProcessSettings(roe::RuntimeProfile::Recommended);
     require(recommended.bloom.enabled, "Recommended defaults bloom on");
     require(recommended.height_fog.enabled, "Recommended defaults height fog on");
+    require(recommended.gtao.enabled, "Recommended defaults GTAO on");
+    require(recommended.contact_shadow.enabled,
+            "Recommended defaults contact shadows on");
     std::string error;
     require(roe::ValidatePostProcessSettings(fast, &error) && error.empty(),
             "Fast Test defaults are valid");
@@ -47,20 +52,24 @@ void QualityResolution() {
         roe::DefaultPostProcessSettings(roe::RuntimeProfile::Recommended);
     requested.bloom.enabled = true;
     requested.height_fog.enabled = true;
+    requested.gtao.enabled = true;
+    requested.contact_shadow.enabled = true;
     roe::PostProcessSettings resolved{};
     std::string error;
     require(roe::ResolvePostProcessSettings(requested, roe::RuntimeProfile::FastTest,
                                             resolved, &error),
             "Fast Test settings resolve");
     require(!resolved.bloom.enabled, "Fast Test forcibly disables bloom");
+    require(!resolved.gtao.enabled, "Fast Test forcibly disables GTAO");
     require(resolved.height_fog.enabled && resolved.height_fog.density ==
                 requested.height_fog.density,
             "Fast Test keeps height fog settings when requested");
     require(roe::ResolvePostProcessSettings(requested, roe::RuntimeProfile::Recommended,
                                             resolved, &error),
             "Recommended settings resolve");
-    require(resolved.bloom.enabled && resolved.height_fog.enabled,
-            "Recommended keeps bloom and height fog enabled");
+    require(resolved.bloom.enabled && resolved.height_fog.enabled &&
+                resolved.gtao.enabled && resolved.contact_shadow.enabled,
+            "Recommended keeps bloom, fog, GTAO and contact shadows enabled");
 
     // Corrupt input is rejected and the output stays untouched.
     roe::PostProcessSettings broken = requested;
@@ -71,8 +80,19 @@ void QualityResolution() {
                                              resolved, &error) && !error.empty(),
             "out-of-range settings rejected during resolution");
     require(resolved.bloom.enabled == sentinel.bloom.enabled &&
-                resolved.height_fog.density == sentinel.height_fog.density,
+                resolved.height_fog.density == sentinel.height_fog.density &&
+                resolved.gtao.enabled == sentinel.gtao.enabled,
             "rejected resolution leaves output unchanged");
+    broken = requested;
+    broken.gtao.samples = 0;
+    require(!roe::ResolvePostProcessSettings(broken, roe::RuntimeProfile::FastTest,
+                                             resolved, &error) && !error.empty(),
+            "invalid GTAO samples rejected during resolution");
+    broken = requested;
+    broken.contact_shadow.direction = {0.0f, 0.0f, 0.0f};
+    require(!roe::ResolvePostProcessSettings(broken, roe::RuntimeProfile::FastTest,
+                                             resolved, &error) && !error.empty(),
+            "zero contact shadow direction rejected during resolution");
 }
 
 void SettingsRoundTrip() {
@@ -88,6 +108,17 @@ void SettingsRoundTrip() {
     settings.height_fog.base_height = -2.5f;
     settings.height_fog.start_distance = 12.0f;
     settings.height_fog.max_opacity = 0.65f;
+    settings.gtao.enabled = true;
+    settings.gtao.radius = 0.75f;
+    settings.gtao.intensity = 1.5f;
+    settings.gtao.bias = 0.05f;
+    settings.gtao.samples = 12;
+    settings.contact_shadow.enabled = true;
+    settings.contact_shadow.strength = 0.45f;
+    settings.contact_shadow.length = 0.6f;
+    settings.contact_shadow.thickness = 0.12f;
+    settings.contact_shadow.bias = 0.03f;
+    settings.contact_shadow.direction = {-0.5f, 0.7f, 0.2f};
     std::string text, error;
     require(roe::SerializePostProcessSettings(settings, text, &error) && error.empty(),
             "settings serialize");
@@ -109,22 +140,41 @@ void SettingsRoundTrip() {
                 near(parsed.height_fog.start_distance, settings.height_fog.start_distance) &&
                 near(parsed.height_fog.max_opacity, settings.height_fog.max_opacity),
             "height fog settings round-trip");
+    require(parsed.gtao.enabled == settings.gtao.enabled &&
+                near(parsed.gtao.radius, settings.gtao.radius) &&
+                near(parsed.gtao.intensity, settings.gtao.intensity) &&
+                near(parsed.gtao.bias, settings.gtao.bias) &&
+                parsed.gtao.samples == settings.gtao.samples,
+            "GTAO settings round-trip");
+    require(parsed.contact_shadow.enabled == settings.contact_shadow.enabled &&
+                near(parsed.contact_shadow.strength, settings.contact_shadow.strength) &&
+                near(parsed.contact_shadow.length, settings.contact_shadow.length) &&
+                near(parsed.contact_shadow.thickness, settings.contact_shadow.thickness) &&
+                near(parsed.contact_shadow.bias, settings.contact_shadow.bias) &&
+                near(parsed.contact_shadow.direction[0], settings.contact_shadow.direction[0]) &&
+                near(parsed.contact_shadow.direction[1], settings.contact_shadow.direction[1]) &&
+                near(parsed.contact_shadow.direction[2], settings.contact_shadow.direction[2]),
+            "contact shadow settings round-trip");
 
     // Disabled flags also round-trip.
     roe::PostProcessSettings disabled{};
     disabled.bloom.enabled = false;
     disabled.height_fog.enabled = false;
+    disabled.gtao.enabled = false;
+    disabled.contact_shadow.enabled = false;
     require(roe::SerializePostProcessSettings(disabled, text, &error) &&
                 roe::ParsePostProcessSettings(text, parsed, &error),
             "disabled settings round-trip");
-    require(!parsed.bloom.enabled && !parsed.height_fog.enabled,
+    require(!parsed.bloom.enabled && !parsed.height_fog.enabled &&
+                !parsed.gtao.enabled && !parsed.contact_shadow.enabled,
             "disabled flags stay disabled after round-trip");
 
     // Partial JSON keeps defaults for absent fields.
     require(roe::ParsePostProcessSettings(
                 R"({"bloom": {"enabled": true}})", parsed, &error),
             "partial bloom settings parse");
-    require(parsed.bloom.enabled && near(parsed.height_fog.density, 0.015f),
+    require(parsed.bloom.enabled && near(parsed.height_fog.density, 0.015f) &&
+                !parsed.gtao.enabled && !parsed.contact_shadow.enabled,
             "absent fields keep defaults");
 
     // File save/load uses the same format.
@@ -170,6 +220,26 @@ void CorruptedSettingsRejected() {
         R"({"heightFog": {"color": [0.1, 0.2]}})",
         R"({"heightFog": {"color": [0.1, 0.2, 2.0]}})",
         R"({"heightFog": {"color": [0.1, "blue", 0.2]}})",
+        R"({"gtao": []})",
+        R"({"gtao": {"enabled": "yes"}})",
+        R"({"gtao": {"radius": 0.0}})",
+        R"({"gtao": {"radius": 20}})",
+        R"({"gtao": {"intensity": -0.5}})",
+        R"({"gtao": {"bias": 1.0}})",
+        R"({"gtao": {"samples": 0}})",
+        R"({"gtao": {"samples": 64}})",
+        R"({"gtao": {"samples": 2.5}})",
+        R"({"gtao": {"samples": "many"}})",
+        R"({"contactShadows": 3})",
+        R"({"contactShadows": {"enabled": 1}})",
+        R"({"contactShadows": {"strength": 1.5}})",
+        R"({"contactShadows": {"length": -1}})",
+        R"({"contactShadows": {"thickness": 2}})",
+        R"({"contactShadows": {"bias": -0.1}})",
+        R"({"contactShadows": {"direction": [0.1, 0.2]}})",
+        R"({"contactShadows": {"direction": [0.0, 0.0, 0.0]}})",
+        R"({"contactShadows": {"direction": [0.1, 2.0, 0.2]}})",
+        R"({"contactShadows": {"direction": [0.1, "up", 0.2]}})",
         R"({"bloom": {"enabled": true}} trailing)",
     };
     for (const char* document : bad_documents) {
@@ -191,6 +261,22 @@ void CorruptedSettingsRejected() {
     broken.height_fog.color[1] = -0.1f;
     require(!roe::ValidatePostProcessSettings(broken, &error),
             "out-of-range fog color rejected");
+    broken = roe::DefaultPostProcessSettings(roe::RuntimeProfile::Recommended);
+    broken.gtao.radius = NAN;
+    require(!roe::ValidatePostProcessSettings(broken, &error),
+            "NaN GTAO radius rejected");
+    broken = roe::DefaultPostProcessSettings(roe::RuntimeProfile::Recommended);
+    broken.gtao.samples = 0;
+    require(!roe::ValidatePostProcessSettings(broken, &error),
+            "out-of-range GTAO samples rejected");
+    broken = roe::DefaultPostProcessSettings(roe::RuntimeProfile::Recommended);
+    broken.contact_shadow.direction = {0.0f, 0.0f, 0.0f};
+    require(!roe::ValidatePostProcessSettings(broken, &error),
+            "zero contact shadow direction rejected");
+    broken = roe::DefaultPostProcessSettings(roe::RuntimeProfile::Recommended);
+    broken.contact_shadow.strength = INFINITY;
+    require(!roe::ValidatePostProcessSettings(broken, &error),
+            "infinite contact shadow strength rejected");
     std::string text;
     broken = roe::DefaultPostProcessSettings(roe::RuntimeProfile::Recommended);
     broken.bloom.threshold = 2.0f;
@@ -217,6 +303,11 @@ void DisabledDoesNothing() {
             "disabled height fog contributes zero");
     require(roe::ApplyBloomToImage(image, disabled.bloom) && image.pixels == original,
             "disabled bloom helper leaves image unchanged");
+    require(roe::ApplyGtaoToImage(image, disabled.gtao) && image.pixels == original,
+            "disabled GTAO helper leaves image unchanged");
+    require(roe::ApplyContactShadowsToImage(image, disabled.contact_shadow) &&
+                image.pixels == original,
+            "disabled contact shadow helper leaves image unchanged");
 
     // Enabled but zero strength is also a no-op for bloom.
     roe::PostProcessSettings zero{};
@@ -225,12 +316,32 @@ void DisabledDoesNothing() {
     require(roe::ApplyPostProcessToImage(image, zero) && image.pixels == original,
             "zero-intensity bloom leaves image unchanged");
 
+    // Zero-strength GTAO/contact shadow is also a no-op.
+    roe::PostProcessSettings zero_occlusion{};
+    zero_occlusion.gtao.enabled = true;
+    zero_occlusion.gtao.intensity = 0.0f;
+    zero_occlusion.contact_shadow.enabled = true;
+    zero_occlusion.contact_shadow.strength = 0.0f;
+    require(roe::ApplyPostProcessToImage(image, zero_occlusion) &&
+                image.pixels == original,
+            "zero-strength GTAO and contact shadows leave image unchanged");
+
     // Invalid settings are rejected without touching the image.
     roe::PostProcessSettings broken{};
     broken.bloom.enabled = true;
     broken.bloom.radius = NAN;
     require(!roe::ApplyPostProcessToImage(image, broken) && image.pixels == original,
             "invalid settings are rejected without modifying the image");
+    broken = {};
+    broken.gtao.enabled = true;
+    broken.gtao.samples = 0;
+    require(!roe::ApplyPostProcessToImage(image, broken) && image.pixels == original,
+            "invalid GTAO settings are rejected without modifying the image");
+    broken = {};
+    broken.contact_shadow.enabled = true;
+    broken.contact_shadow.direction = {0.0f, 0.0f, 0.0f};
+    require(!roe::ApplyPostProcessToImage(image, broken) && image.pixels == original,
+            "invalid contact shadow settings are rejected without modifying the image");
 }
 
 void BloomAndHeightFogBehavior() {
@@ -282,6 +393,57 @@ void BloomAndHeightFogBehavior() {
             "non-finite height contributes no fog");
 }
 
+void GtaoAndContactShadowBehavior() {
+    // GTAO darkens pixels next to a nearer (brighter) surface.
+    roe::ImageData image = MakeImage(7, 7);
+    for (std::uint32_t y = 0; y < 7; ++y)
+        for (std::uint32_t x = 4; x < 7; ++x) {
+            const std::size_t px = (y * 7 + x) * 4;
+            image.pixels[px] = image.pixels[px + 1] = image.pixels[px + 2] = 220;
+        }
+    const std::size_t near_edge = (3 * 7 + 3) * 4;
+    const std::vector<std::uint8_t> original = image.pixels;
+    roe::GtaoSettings gtao{};
+    gtao.enabled = true;
+    gtao.radius = 0.5f;
+    gtao.intensity = 1.0f;
+    gtao.bias = 0.01f;
+    gtao.samples = 8;
+    require(roe::ApplyGtaoToImage(image, gtao), "enabled GTAO applies");
+    require(image.pixels[near_edge] < original[near_edge],
+            "GTAO darkens a surface pixel next to a nearer neighbor");
+    roe::ImageData uniform = MakeImage(5, 5);
+    const std::vector<std::uint8_t> uniform_original = uniform.pixels;
+    require(roe::ApplyGtaoToImage(uniform, gtao) && uniform.pixels == uniform_original,
+            "GTAO leaves a uniform image unchanged");
+
+    // Contact shadow darkens a receiver near a nearer surface along the light ray.
+    roe::ImageData contact_image = MakeImage(7, 7);
+    for (std::uint32_t y = 0; y < 7; ++y)
+        for (std::uint32_t x = 5; x < 7; ++x) {
+            const std::size_t px = (y * 7 + x) * 4;
+            contact_image.pixels[px] = contact_image.pixels[px + 1] =
+                contact_image.pixels[px + 2] = 220;
+        }
+    const std::size_t receiver = (3 * 7 + 3) * 4;
+    const std::vector<std::uint8_t> contact_original = contact_image.pixels;
+    roe::ContactShadowSettings contact{};
+    contact.enabled = true;
+    contact.strength = 0.8f;
+    contact.length = 0.5f;
+    contact.thickness = 0.1f;
+    contact.bias = 0.01f;
+    contact.direction = {1.0f, 0.0f, 0.0f};
+    require(roe::ApplyContactShadowsToImage(contact_image, contact),
+            "enabled contact shadows apply");
+    require(contact_image.pixels[receiver] < contact_original[receiver],
+            "contact shadow darkens a receiver toward the nearer surface");
+    roe::ImageData uniform_contact = MakeImage(5, 5);
+    require(roe::ApplyContactShadowsToImage(uniform_contact, contact) &&
+                uniform_contact.pixels == uniform_original,
+            "contact shadows leave a uniform image unchanged");
+}
+
 int main() {
     QualityProfileDefaults();
     QualityResolution();
@@ -289,5 +451,6 @@ int main() {
     CorruptedSettingsRejected();
     DisabledDoesNothing();
     BloomAndHeightFogBehavior();
-    std::cout << "All ROE post-process (bloom + height fog) tests passed.\n";
+    GtaoAndContactShadowBehavior();
+    std::cout << "All ROE post-process (bloom + height fog + GTAO + contact shadows) tests passed.\n";
 }
