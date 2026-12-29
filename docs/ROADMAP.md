@@ -2,6 +2,24 @@
 
 This roadmap defines observable completion gates. A feature is not considered complete merely because its source file exists; it must be integrated into the intended workflow and covered by a repeatable test or documented manual acceptance test.
 
+## Targets
+
+ROE's targets are **Mac, Windows, Linux, Android, Web, iPhone, and iPad**,
+in this order:
+
+1. **Windows, Mac, and Linux first** — Windows is the main platform, Mac
+   keeps the creator segment, and Linux is the development base with the CLI.
+2. **Android and Web next.**
+3. **iPhone and iPad last.** ROE does not produce a finished, signed iOS
+   app; it generates an **Xcode project** that the game's author opens on a
+   Mac and builds themselves. Signing and Apple Developer Program
+   registration are the author's side, not ROE's job.
+
+**Metal is required** for Mac (there is no Vulkan substitute there). The
+plan is to first prove Mac runs through a translation layer, then write the
+native Metal rendering backend together with the v0.8 graphics
+strengthening. DirectX is not planned; Windows uses Vulkan.
+
 ## v0.1.0 — Foundation
 
 **Goal:** establish a buildable C++20 engine foundation and a usable editor/project-manager preview.
@@ -134,7 +152,13 @@ authored and played.
 ## v0.8 — Graphics Strengthening
 
 - Lighting, shadows, reflections and Omni-GI.
-- Fast Test vs high-quality modes; Fast Test always keeps Omni-GI off.
+- Fast Test vs high-quality modes; Fast Test (the minimum-spec profile)
+  always keeps Omni-GI off, so weak machines can still author games.
+  Omni-GI may only turn on in the recommended-spec profile.
+- **Native Metal rendering for Mac.** Metal is required, not optional:
+  first prove Mac runs through a translation layer, then land the real
+  Metal backend here, alongside the rest of the graphics work. Windows
+  stays on Vulkan; DirectX is not planned.
 
 **Release gate:** the recommended-spec profile shows the high-quality mode
 while the minimum-spec profile still authors and plays smoothly.
@@ -143,9 +167,15 @@ while the minimum-spec profile still authors and plays smoothly.
 
 - Create / run / debug / export workflow.
 - Packaging, sample projects and user documentation.
+- Export targets in the decided order: Windows, Mac and Linux first;
+  Android and Web next; iPhone and iPad last, as generated Xcode projects
+  (the author builds and signs on their own Mac — ROE does not produce a
+  finished signed iOS app).
 
 **Release gate:** a project can be exported as a distributable build for
-Windows, Mac and Linux, verified by building for each platform.
+Windows, Mac and Linux, verified by building for each platform, with the
+remaining targets (Android, Web, iPhone/iPad Xcode project generation)
+following the same build-it-to-prove-it rule.
 
 ## v1.0 — First Stable Release
 
@@ -155,3 +185,9 @@ distributable builds — proven by making a real game entirely with ROE and
 shipping that demo to many platforms, Godot-style. The release must have
 reproducible CI, installer/build artifacts, sample projects and clear hardware
 requirements.
+
+The proof game lives in an **official project in a separate repository**,
+not mixed into the engine repository: "this game was made with ROE" should
+be visible on its own, and the proof is building that project for each
+target — Mac, Windows, Linux, Android, Web, and iPhone/iPad (Xcode project
+generation) — rather than claiming support.
