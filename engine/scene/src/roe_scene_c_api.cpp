@@ -1,4 +1,5 @@
 #include "roe_scene_c_api.h"
+#include "roe_animation.h"
 #include "roe_material.h"
 #include "roe_scene.h"
 #include "roe_sprite.h"
@@ -108,6 +109,66 @@ int RoeScene_GetSprite(RoeSceneHandle h,RoeSceneEntity id,char* texture_out,uint
   std::memcpy(texture_out,texture.data(),n);texture_out[n]='\0';
  }
  return 1;
+}
+int RoeScene_SetSpriteAnimation(RoeSceneHandle h,RoeSceneEntity id,const char* const* frames,uint32_t frame_count,float fps,int loop,int playing){
+ auto e=entity(get(h),id);
+ if(!e||!frames||frame_count==0||frame_count>roe::kMaxSpriteAnimationFrames)return 0;
+ // A flipbook draws through the sprite component, so it must exist first.
+ if(!e.GetComponent<roe::Sprite2D>())return 0;
+ try{
+  roe::SpriteAnimation animation;
+  animation.fps=fps;animation.loop=loop!=0;animation.playing=playing!=0;
+  animation.frames.reserve(frame_count);
+  for(uint32_t i=0;i<frame_count;++i){
+   if(!frames[i])return 0;
+   animation.frames.emplace_back(frames[i]);
+  }
+  std::string error;
+  if(!roe::IsValidSpriteAnimation(animation,error))return 0;
+  if(auto* existing=e.GetComponent<roe::SpriteAnimation>())*existing=animation;
+  else e.AddComponent<roe::SpriteAnimation>(animation);
+ }catch(...){return 0;}
+ return 1;
+}
+int RoeScene_ClearSpriteAnimation(RoeSceneHandle h,RoeSceneEntity id){
+ auto e=entity(get(h),id);if(!e)return 0;
+ e.RemoveComponent<roe::SpriteAnimation>();return 1;
+}
+int RoeScene_GetSpriteAnimation(RoeSceneHandle h,RoeSceneEntity id,uint32_t* frame_count,float* fps,int* loop,int* playing,uint32_t* current_frame){
+ auto e=entity(get(h),id);if(!e)return 0;
+ const auto* animation=e.GetComponent<roe::SpriteAnimation>();if(!animation)return 0;
+ if(frame_count)*frame_count=static_cast<uint32_t>(animation->frames.size());
+ if(fps)*fps=animation->fps;
+ if(loop)*loop=animation->loop?1:0;
+ if(playing)*playing=animation->playing?1:0;
+ if(current_frame)*current_frame=static_cast<uint32_t>(animation->current_frame);
+ return 1;
+}
+int RoeScene_GetSpriteAnimationFrame(RoeSceneHandle h,RoeSceneEntity id,uint32_t index,char* frame_out,uint32_t capacity){
+ auto e=entity(get(h),id);if(!e)return 0;
+ const auto* animation=e.GetComponent<roe::SpriteAnimation>();
+ if(!animation||index>=animation->frames.size())return 0;
+ if(frame_out&&capacity>0){
+  const std::string& frame=animation->frames[index];
+  std::size_t n=frame.size()<capacity-1?frame.size():capacity-1;
+  std::memcpy(frame_out,frame.data(),n);frame_out[n]='\0';
+ }
+ return 1;
+}
+int RoeScene_PlaySpriteAnimation(RoeSceneHandle h,RoeSceneEntity id){
+ auto e=entity(get(h),id);if(!e)return 0;
+ auto* animation=e.GetComponent<roe::SpriteAnimation>();if(!animation)return 0;
+ roe::PlaySpriteAnimation(*animation);return 1;
+}
+int RoeScene_PauseSpriteAnimation(RoeSceneHandle h,RoeSceneEntity id){
+ auto e=entity(get(h),id);if(!e)return 0;
+ auto* animation=e.GetComponent<roe::SpriteAnimation>();if(!animation)return 0;
+ roe::PauseSpriteAnimation(*animation);return 1;
+}
+int RoeScene_AdvanceSpriteAnimations(RoeSceneHandle h,float delta_seconds){
+ auto* s=get(h);if(!s)return 0;
+ std::string error;
+ return roe::AdvanceSceneSpriteAnimations(s->scene,delta_seconds,&error)?1:0;
 }
 
 int RoeScene_SetText(RoeSceneHandle h,RoeSceneEntity id,const char* text,float size,int32_t sort_order,float r,float g,float b,float a){

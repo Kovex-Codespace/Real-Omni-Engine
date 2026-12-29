@@ -312,7 +312,19 @@ bool CollectSpriteDraws(const std::vector<Entity>& entities,
         for (std::uint32_t index = 0; index < entities.size(); ++index) {
             const Entity& entity = entities[index];
             const Sprite2D* sprite = entity.GetComponent<Sprite2D>();
+            const SpriteAnimation* animation = entity.GetComponent<SpriteAnimation>();
             const Text2D* text = entity.GetComponent<Text2D>();
+            // An animation draws through a sprite, so animation without a
+            // sprite is an error even when the object also has text; a
+            // text-only object still draws through the text path below.
+            if (!sprite && animation) {
+                if (error) {
+                    *error = "sprite animation requires a sprite component on object " +
+                             std::string(entity.IsValid() ? entity.Name()
+                                                          : "(invalid entity)");
+                }
+                return false;
+            }
             if (!sprite && !text) continue;
             if (text && !sprite) {
                 std::string local_error;
@@ -374,6 +386,13 @@ bool CollectSpriteDraws(const std::vector<Entity>& entities,
                 }
                 return false;
             }
+            if (animation && !IsValidSpriteAnimation(*animation, local_error)) {
+                if (error) {
+                    *error = local_error + " on object " +
+                             std::string(entity.IsValid() ? entity.Name() : "(invalid entity)");
+                }
+                return false;
+            }
             if (const Transform* transform = entity.LocalTransform();
                 !transform || !IsValidSpriteTransform(*transform, local_error)) {
                 if (error) {
@@ -391,7 +410,10 @@ bool CollectSpriteDraws(const std::vector<Entity>& entities,
             const Mat4 model = entity.WorldMatrix() * size;
             SpriteDrawItem item;
             item.entity = entity.Id();
-            item.texture_reference = sprite->texture;
+            // A flipbook animation overrides the base texture with its current
+            // frame; without one the sprite keeps its static texture.
+            item.texture_reference =
+                animation ? *CurrentSpriteAnimationFrame(*animation) : sprite->texture;
             item.sort_order = sprite->sort_order;
             item.source_index = index;
             for (int i = 0; i < 16; ++i) {

@@ -510,6 +510,7 @@ int main(int argc, char** argv) {
     std::vector<std::array<float, 16>> base_models;
     roe::PlaySession play;
     bool play_active = false;
+    bool has_sprite_animation = false;
     if (scene_mode) {
         scene_draws = BuildSceneDraws(backend, document, scene_entities, project_root,
                                       cube, sphere, plane, mat_cube, mat_sphere, mat_plane,
@@ -528,6 +529,7 @@ int main(int argc, char** argv) {
         for (const roe::Entity& entity : scene_entities) {
             if (!entity.GetComponent<roe::Sprite2D>() &&
                 !entity.GetComponent<roe::Text2D>()) all_sprites = false;
+            if (entity.GetComponent<roe::SpriteAnimation>()) has_sprite_animation = true;
         }
         if (document.has_camera) {
             camera.position = document.camera_position;
@@ -597,6 +599,38 @@ int main(int argc, char** argv) {
         const double now = glfwGetTime();
         const float dt = static_cast<float>(now - last_time);
         last_time = now;
+        if (scene_mode && has_sprite_animation && dt > 0.0f) {
+            // Flipbook animation: advance playback and point each animated
+            // sprite draw at its current frame texture (cached by path).
+            std::string animation_error;
+            if (!roe::AdvanceSceneSpriteAnimations(native_scene, std::min(dt, 0.05f),
+                                                   &animation_error)) {
+                std::fprintf(stderr, "native viewport: sprite animation rejected: %s\n",
+                             animation_error.c_str());
+                has_sprite_animation = false;
+            } else {
+                for (std::size_t d = 0; d < scene_draws.size(); ++d) {
+                    if (!scene_draws[d].overlay2d || d >= draw_object_index.size()) continue;
+                    const std::size_t i = draw_object_index[d];
+                    if (i >= scene_entities.size()) continue;
+                    const auto* animation =
+                        scene_entities[i].GetComponent<roe::SpriteAnimation>();
+                    if (!animation) continue;
+                    const std::string* frame = roe::CurrentSpriteAnimationFrame(*animation);
+                    if (!frame) continue;
+                    std::string texture_error;
+                    const roe::TextureHandle texture = roe::LoadSpriteTexture(
+                        backend, project_root, *frame, texture_cache, &texture_error);
+                    if (!texture.IsValid()) {
+                        std::fprintf(stderr,
+                                     "native viewport: sprite animation frame rejected: %s\n",
+                                     texture_error.c_str());
+                    } else {
+                        scene_draws[d].texture = texture;
+                    }
+                }
+            }
+        }
         if (play_active && dt > 0.0f) {
             roe_set_key_state(ROE_KEY_W, glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS);
             roe_set_key_state(ROE_KEY_S, glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS);
