@@ -1,5 +1,7 @@
 #pragma once
 
+#include "roe_tonemap.h"
+
 #include <array>
 #include <cstdint>
 
@@ -85,6 +87,13 @@ public:
     bool RenderIndexedMeshes(const MeshDraw* draws, std::uint32_t draw_count,
                              const float* view_projection) noexcept;
     bool RenderTriangle(const std::array<TriangleVertex, 3>& vertices) noexcept;
+    // Final output stage settings, applied to 3D draws in both the
+    // off-screen and presentation paths. 2D overlay draws always pass
+    // through untonemapped so sprites/text keep their authored colors.
+    // Default is Off (exact passthrough); invalid settings are rejected
+    // and the previous settings stay in effect.
+    bool SetTonemapSettings(const TonemapSettings& settings) noexcept;
+    TonemapSettings GetTonemapSettings() const noexcept;
     bool ReadPixel(std::uint32_t x, std::uint32_t y,
                    std::array<std::uint8_t, 4>& rgba) noexcept;
 
@@ -114,6 +123,7 @@ public:
 private:
     struct Impl;
     Impl* impl_ = nullptr;
+    TonemapSettings tonemap_settings_{}; // Off until SetTonemapSettings
 };
 
 } // namespace roe

@@ -457,6 +457,20 @@ int main(int argc, char** argv) {
     }
 
     roe::VulkanBackend backend;
+    // v0.8 final output stage: ACES filmic tonemapping on the 3D pass
+    // (2D sprites/text keep authored colors). ROE_TONEMAP=off restores the
+    // exact passthrough (the Fast Test quality default); ROE_EXPOSURE sets
+    // the linear exposure multiplier.
+    {
+        roe::TonemapSettings tonemap = roe::DefaultTonemapSettings(false);
+        if (const char* mode = std::getenv("ROE_TONEMAP");
+            mode && std::strcmp(mode, "off") == 0)
+            tonemap.mode = roe::TonemapMode::Off;
+        if (const char* exposure = std::getenv("ROE_EXPOSURE"))
+            tonemap.exposure = std::strtof(exposure, nullptr);
+        if (!backend.SetTonemapSettings(tonemap))
+            std::fprintf(stderr, "invalid tonemap settings; keeping passthrough\n");
+    }
     std::uint32_t extension_count = 0;
     const char** extensions = glfwGetRequiredInstanceExtensions(&extension_count);
     if (!extensions || !backend.CreatePresentationInstance(extensions, extension_count)) {

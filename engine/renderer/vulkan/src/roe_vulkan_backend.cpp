@@ -192,7 +192,7 @@ struct VulkanBackend::Impl {
         VkPushConstantRange draw_range{};
         draw_range.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         draw_range.offset = 0;
-        draw_range.size = sizeof(float) * 20; // mat4 mvp (64B) + vec4 baseColor (16B) = 80B <= 128B
+        draw_range.size = sizeof(float) * 24; // mat4 mvp (64B) + vec4 baseColor (16B) + vec4 tonemapParams (16B) = 96B <= 128B
         VkPipelineLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         layout_info.setLayoutCount = 1;
         layout_info.pSetLayouts = &descriptor_set_layout;
@@ -675,8 +675,18 @@ void MultiplyMat4(const float* a, const float* b, float* out) noexcept {
         }
     }
 }
-struct DrawPushConstants { float mvp[16]; float base_color[4]; };
-static_assert(sizeof(DrawPushConstants) == 80);
+struct DrawPushConstants { float mvp[16]; float base_color[4]; float tonemap_params[4]; };
+static_assert(sizeof(DrawPushConstants) == 96);
+// Fills the tonemap push constants for one draw. Overlay (2D sprite/text)
+// draws always pass through so their authored colors stay exact.
+void FillTonemapParams(const TonemapSettings& settings, bool overlay2d,
+                       float (&params)[4]) noexcept {
+    const bool active = !overlay2d && settings.mode == TonemapMode::Aces;
+    params[0] = active ? settings.exposure : 1.0f;
+    params[1] = active ? 1.0f : 0.0f;
+    params[2] = 0.0f;
+    params[3] = 0.0f;
+}
 struct DrawContext { VkImage image; VkFramebuffer framebuffer; VkPipeline pipeline; VkPipelineLayout layout;
     VkBuffer vertex_buffer; VkBuffer index_buffer; std::uint32_t index_count, width, height;
     DrawPushConstants transforms; };
@@ -997,6 +1007,8 @@ PresentResult VulkanBackend::PresentMeshes(const MeshDraw* draws, std::uint32_t 
             MultiplyMat4(view_projection, draws[i].model.data(), item.constants.mvp);
             for (std::size_t c = 0; c < 4; ++c)
                 item.constants.base_color[c] = draws[i].base_color[c];
+            FillTonemapParams(tonemap_settings_, draws[i].overlay2d,
+                              item.constants.tonemap_params);
             items.push_back(item);
         }
     } catch (...) { return PresentResult::Failed; }
@@ -1087,6 +1099,12 @@ PresentResult VulkanBackend::PresentMeshes(const MeshDraw* draws, std::uint32_t 
 void VulkanBackend::Shutdown() noexcept { if (impl_) { impl_->Destroy(); delete impl_; impl_ = nullptr; } }
 bool VulkanBackend::IsInitialized() const noexcept { return impl_ && impl_->initialized; }
 const char* VulkanBackend::DeviceName() const noexcept { return IsInitialized() ? impl_->device_name : ""; }
+bool VulkanBackend::SetTonemapSettings(const TonemapSettings& settings) noexcept {
+    if (!IsValidTonemapSettings(settings)) return false;
+    tonemap_settings_ = settings;
+    return true;
+}
+TonemapSettings VulkanBackend::GetTonemapSettings() const noexcept { return tonemap_settings_; }
 
 bool VulkanBackend::CreateOffscreenTarget(std::uint32_t width, std::uint32_t height) noexcept {
     if (!IsInitialized() || width == 0 || height == 0 ||
@@ -1554,6 +1572,8 @@ bool VulkanBackend::RenderIndexedMeshes(const MeshDraw* draws, std::uint32_t dra
             MultiplyMat4(view_projection, draws[i].model.data(), item.constants.mvp);
             for (std::size_t c = 0; c < 4; ++c)
                 item.constants.base_color[c] = draws[i].base_color[c];
+            FillTonemapParams(tonemap_settings_, draws[i].overlay2d,
+                              item.constants.tonemap_params);
             batch.push_back(item);
         }
     } catch (...) {
