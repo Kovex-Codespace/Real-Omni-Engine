@@ -130,7 +130,7 @@ and a full light system (contact shadows use one fixed key-light direction).
 
 Order is fog -> contact shadow -> GTAO -> bloom -> ACES. Fast Test forcibly disables GTAO and contact shadows.
 
-## Metal backend (v0.8, foundation slice)
+## Metal backend (v0.8)
 
 Metal is essential on Apple platforms (no native Vulkan there; Mac is not
 abandoned). Decision: the shipped Mac/iPhone/iPad backend is **native
@@ -138,10 +138,13 @@ Metal**. A Vulkan translation layer (MoltenVK) may prove Mac runs in the
 interim, but it is not the shipped backend and no translation-layer
 dependency enters the engine.
 
-First slice: `engine/renderer/include/roe_metal.h` — backend selection
-(Apple -> Metal, everything else -> Vulkan; DirectX is not planned) and a
-real `MTLDevice` probe (`engine/renderer/metal/src/roe_metal_device.mm`,
-Apple only; elsewhere Metal reports unavailable). The macOS CI job builds
-and runs `roe_metal_tests`, so the native probe is compile/link/run proven
-on a Mac runner. Not yet: command queue, pipelines, CAMetalLayer
-presentation, or any drawn frame — real Mac screen rendering is unverified.
+Slices so far (`engine/renderer/include/roe_metal.h`, Apple code in
+`engine/renderer/metal/src/roe_metal_device.mm`; elsewhere Metal reports
+unavailable): backend selection (Apple -> Metal, everything else ->
+Vulkan; DirectX is not planned), a real `MTLDevice` probe, and the first
+drawn frame — `RenderMetalFirstFrame` clears offscreen, draws one
+triangle through a real command queue/pipeline, and reads the pixels
+back. The macOS CI job builds and runs `roe_metal_tests`, which checks
+the center pixel is the triangle color and the corner is the clear
+color when a device exists. Not yet: CAMetalLayer presentation or scene
+rendering — a real Mac screen is still unverified.

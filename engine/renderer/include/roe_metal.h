@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "roe_renderer.h"
 
@@ -13,10 +14,10 @@ namespace roe {
 // be used only as an interim proof that Mac runs; it is not the backend
 // ROE ships, so no translation-layer dependency enters the engine.
 //
-// This first slice is the foundation: backend selection plus a real
-// MTLDevice probe on Apple platforms. Rendering through Metal (command
-// queue, pipelines, swapchain/CAMetalLayer) is the next slice and is not
-// claimed here.
+// Slices so far: backend selection, a real MTLDevice probe, and the
+// first drawn frame (offscreen clear + triangle with pixel readback, so
+// CI can prove pixels, not just compilation). CAMetalLayer presentation
+// to a real window is still to come and is not claimed here.
 enum class PlatformKind : std::uint8_t { Apple, Windows, Linux, Android, Web, Other };
 
 // Pure selection, testable on every platform: Apple -> Metal, else Vulkan
@@ -40,5 +41,34 @@ struct MetalDeviceInfo {
 // its properties. Elsewhere (and on Apple hardware/VMs without a Metal
 // device) it returns available=false; it never throws or crashes.
 MetalDeviceInfo ProbeMetalDevice();
+
+struct MetalColor {
+    float r = 0.0f;
+    float g = 0.0f;
+    float b = 0.0f;
+    float a = 1.0f;
+};
+
+struct MetalFrame {
+    bool rendered = false;  // a frame was drawn and read back
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::vector<std::uint8_t> rgba;  // width*height*4, top row first
+    std::string error;               // why not, when rendered is false
+};
+
+// Pure request validation, identical on every platform: dimensions in
+// [1, 4096], every color channel finite and in [0, 1].
+bool IsValidMetalFrameRequest(std::uint32_t width, std::uint32_t height,
+                              MetalColor clear, MetalColor triangle) noexcept;
+
+// Draws ROE's first Metal frame offscreen: clear to `clear`, draw one
+// centered triangle in `triangle`, read the pixels back. This exercises
+// the real command queue, shader library, pipeline, render pass and
+// blit on Apple platforms. Elsewhere, or without a Metal device, it
+// returns rendered=false with a reason; it never throws or crashes.
+// Presentation to a window (CAMetalLayer) is a later slice.
+MetalFrame RenderMetalFirstFrame(std::uint32_t width, std::uint32_t height,
+                                 MetalColor clear, MetalColor triangle);
 
 } // namespace roe
