@@ -33,6 +33,16 @@ target_include_directories(roe_physics PUBLIC engine/physics/include)
 target_link_libraries(roe_physics PUBLIC ROE::Scene)
 target_compile_features(roe_physics PUBLIC cxx_std_20)
 
+# Audio foundation (v0.7): 16-bit PCM WAV playback with no external
+# libraries. On Linux an available ALSA library/device is opened through
+# dlopen; without a device the engine runs silently.
+find_package(Threads REQUIRED)
+add_library(roe_audio STATIC engine/audio/src/roe_audio.cpp engine/audio/src/roe_audio_c_api.cpp)
+add_library(ROE::Audio ALIAS roe_audio)
+target_include_directories(roe_audio PUBLIC engine/audio/include)
+target_link_libraries(roe_audio PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+target_compile_features(roe_audio PUBLIC cxx_std_20)
+
 add_library(roe_scripting STATIC engine/scripting/src/roe_omni_host.cpp engine/scripting/src/roe_omni_transpiler.cpp)
 add_library(ROE::Scripting ALIAS roe_scripting)
 target_include_directories(roe_scripting PUBLIC engine/scripting/include)
@@ -186,7 +196,7 @@ add_executable(roe apps/roe_cli/main.cpp)
 target_link_libraries(roe PRIVATE ROE::Cli)
 target_compile_features(roe PRIVATE cxx_std_20)
 
-set(ROE_WARNING_TARGETS roe_core roe_scene roe_physics roe_scripting roe_omnic roe_renderer roe_cli_core roe)
+set(ROE_WARNING_TARGETS roe_core roe_scene roe_physics roe_audio roe_scripting roe_omnic roe_renderer roe_cli_core roe)
 if(TARGET roe_assets)
  list(APPEND ROE_WARNING_TARGETS roe_assets)
 endif()
@@ -280,6 +290,11 @@ if(BUILD_TESTING)
   target_compile_definitions(roe_cli_tests PRIVATE ROE_CLI_HAS_ASSETS)
  endif()
  add_test(NAME roe_cli_tests COMMAND roe_cli_tests)
+
+ add_executable(roe_audio_tests engine/tests/audio_tests.cpp)
+ target_link_libraries(roe_audio_tests PRIVATE ROE::Audio)
+ target_compile_features(roe_audio_tests PRIVATE cxx_std_20)
+ add_test(NAME roe_audio_tests COMMAND roe_audio_tests)
 
  add_executable(roe_swapchain_selection_tests engine/tests/swapchain_selection_tests.cpp)
  target_include_directories(roe_swapchain_selection_tests PRIVATE engine/renderer/vulkan/include)
