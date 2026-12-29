@@ -15,6 +15,9 @@
 #define ROE_SAMPLE_PIN_GAME_SCENE \
     "examples/pin-push/Scenes/MainScene.roe.scene.json"
 #endif
+#ifndef ROE_SAMPLE_PIN_GAME_PROJECT
+#define ROE_SAMPLE_PIN_GAME_PROJECT "examples/pin-push"
+#endif
 
 namespace roe::omni::generated {
 void RegisterGame(Host& host, const std::string& owner);
@@ -71,7 +74,11 @@ int main() {
 
     roe::PlaySession session;
     std::string error;
-    require(session.Start(document, 0, error), "play starts");
+    // The scene attaches Scripts/game.omni, so Play needs the project
+    // folder to transpile and run it (v0.7 Play wiring).
+    require(session.Start(document, 0, ROE_SAMPLE_PIN_GAME_PROJECT, error),
+            "play starts");
+    if (!error.empty()) std::cerr << error << "\n";
 
     roe::omni::Host host;
     SyncToHost(document, host);

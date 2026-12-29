@@ -20,6 +20,9 @@
 #define ROE_SAMPLE_PIN_GAME_SCENE \
     "examples/pin-push/Scenes/MainScene.roe.scene.json"
 #endif
+#ifndef ROE_SAMPLE_PIN_GAME_PROJECT
+#define ROE_SAMPLE_PIN_GAME_PROJECT "examples/pin-push"
+#endif
 
 namespace {
 int failures = 0;
@@ -75,7 +78,11 @@ int main() {
 
     // Play: hold D (+X) and drive into the pin stack.
     roe::PlaySession session;
-    require(session.Start(document, 0, error), "play starts");
+    // The scene attaches Scripts/game.omni, so Play needs the project
+    // folder to transpile and run it (v0.7 Play wiring).
+    require(session.Start(document, 0, ROE_SAMPLE_PIN_GAME_PROJECT, error),
+            "play starts");
+    if (!error.empty()) std::cerr << error << "\n";
     require(session.InputTargetId() == player->id,
             "player is the input target");
     roe::PlayInput input;
@@ -114,3 +121,4 @@ int main() {
     std::cout << "sample pin game tests passed\n";
     return 0;
 }
+

@@ -518,7 +518,7 @@ int main(int argc, char** argv) {
         for (const roe::MeshDraw& draw : scene_draws)
             base_models.push_back(draw.model);
         std::string play_error;
-        play_active = play.Start(document, 0, play_error);
+        play_active = play.Start(document, 0, project_root, play_error);
         if (play_active && play.BodyCount() > 0)
             std::printf("native viewport: play physics on (%zu bodies, WASD + Space)\n",
                         play.BodyCount());
