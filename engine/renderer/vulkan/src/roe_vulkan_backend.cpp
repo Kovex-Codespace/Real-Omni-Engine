@@ -1782,11 +1782,11 @@ PresentResult VulkanBackend::PresentMeshes(const MeshDraw* draws, std::uint32_t 
         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, s.present_composite_pipeline);
         vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, s.post_pipeline_layout, 0, 1,
                                 &s.present_scene_descriptors[image_index], 0, nullptr);
-        CompositePushConstants composite{};
+        CompositePushConstants composite_constants{};
         FillCompositeConstants(s.post_settings, tonemap_settings_, view_projection,
-                               composite);
+                               composite_constants);
         vkCmdPushConstants(command, s.post_pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                           sizeof(CompositePushConstants), &composite);
+                           sizeof(CompositePushConstants), &composite_constants);
         vkCmdDraw(command, 3, 1, 0, 0);
         vkCmdEndRenderPass(command);
     }
