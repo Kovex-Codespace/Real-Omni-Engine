@@ -54,7 +54,15 @@ add_executable(roe_omnic engine/scripting/src/roe_omnic_main.cpp)
 target_link_libraries(roe_omnic PRIVATE ROE::Scripting)
 target_compile_features(roe_omnic PRIVATE cxx_std_20)
 
-add_library(roe_renderer STATIC engine/renderer/src/roe_renderer.cpp engine/renderer/src/roe_camera.cpp engine/renderer/src/roe_image.cpp engine/renderer/src/roe_post_process.cpp)
+add_library(roe_renderer STATIC engine/renderer/src/roe_renderer.cpp engine/renderer/src/roe_camera.cpp engine/renderer/src/roe_image.cpp engine/renderer/src/roe_post_process.cpp engine/renderer/src/roe_metal.cpp)
+# Native Metal foundation (v0.8): Apple platforms get the real MTLDevice
+# probe; elsewhere roe_metal.cpp reports Metal as unavailable. A Vulkan
+# translation layer is only an interim proof, never the shipped backend.
+if(APPLE)
+ enable_language(OBJCXX)
+ target_sources(roe_renderer PRIVATE engine/renderer/metal/src/roe_metal_device.mm)
+ target_link_libraries(roe_renderer PUBLIC "-framework Metal" "-framework Foundation")
+endif()
 add_library(ROE::Renderer ALIAS roe_renderer)
 target_include_directories(roe_renderer PUBLIC engine/renderer/include engine/config/include)
 target_link_libraries(roe_renderer PUBLIC ROE::Scene)
@@ -372,6 +380,11 @@ if(BUILD_TESTING)
  add_test(NAME roe_pbr_tests COMMAND roe_pbr_tests)
 
  # Build targets (linux/windows/mac/android/web/iphone/ipad generation).
+ add_executable(roe_metal_tests engine/tests/metal_tests.cpp)
+ target_link_libraries(roe_metal_tests PRIVATE ROE::Renderer)
+ target_compile_features(roe_metal_tests PRIVATE cxx_std_20)
+ add_test(NAME roe_metal_tests COMMAND roe_metal_tests)
+
  add_executable(roe_build_target_tests engine/tests/build_target_tests.cpp)
  target_link_libraries(roe_build_target_tests PRIVATE ROE::Cli)
  target_compile_features(roe_build_target_tests PRIVATE cxx_std_20)
