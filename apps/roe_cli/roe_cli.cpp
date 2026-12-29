@@ -6,6 +6,7 @@
 
 #include "roe_image.h"
 #include "roe_scene.h"
+#include "roe_omni.h"
 #include "roe_scene_document.h"
 
 #ifdef ROE_CLI_HAS_ASSETS
@@ -43,6 +44,8 @@ constexpr const char* kUsage =
     "  roe check <scene-file> [--project <dir>]\n"
     "  roe run <scene-file> [--project <dir>] [--frames N]\n"
     "  roe import <model-file> --project <dir>\n"
+    "  roe script check <file.omni>\n"
+    "  roe script build <file.omni> [-o <out.cpp>]\n"
     "  roe --help\n"
     "\n"
     "The GUI editor is the main way to build a game; this CLI shares the\n"
@@ -640,6 +643,64 @@ int CommandImport(const std::vector<std::string>& args, std::ostream& out,
     return 0;
 }
 
+
+std::string ScriptStem(const fs::path& path) {
+    std::string stem;
+    for (char c : path.stem().string())
+        if (std::isalnum(static_cast<unsigned char>(c))) stem += c;
+    if (stem.empty()) stem = "Script";
+    stem[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(stem[0])));
+    return stem;
+}
+
+int CommandScript(const std::vector<std::string>& args, std::ostream& out,
+                  std::ostream& err) {
+    if (args.size() < 3)
+        return UsageError(err, "script needs check|build and a .omni file");
+    const std::string& action = args[1];
+    if (action != "check" && action != "build")
+        return UsageError(err, "script action must be check or build");
+    const fs::path script_path = args[2];
+    std::ifstream in(script_path);
+    if (!in) {
+        err << "roe: cannot read " << script_path.string() << "\n";
+        return 1;
+    }
+    std::stringstream buffer;
+    buffer << in.rdbuf();
+    const auto result = omni::TranspileOmni(buffer.str(), script_path.string(),
+                                            ScriptStem(script_path));
+    if (!result.success) {
+        err << script_path.string() << ":" << result.error_line << ": "
+            << result.error << "\n";
+        return 1;
+    }
+    for (const auto& import : result.imports) {
+        if (!fs::exists(script_path.parent_path() / import)) {
+            err << script_path.string() << ": imported script not found: "
+                << import << "\n";
+            return 1;
+        }
+    }
+    if (action == "check") {
+        out << "ok: " << script_path.string() << "\n";
+        return 0;
+    }
+    fs::path output = script_path;
+    output.replace_extension(".omni.cpp");
+    for (std::size_t i = 3; i < args.size(); ++i) {
+        if (args[i] == "-o" && i + 1 < args.size()) output = args[++i];
+        else return UsageError(err, "unknown script build option: " + args[i]);
+    }
+    std::string error;
+    if (!WriteFile(output, result.cpp, error)) {
+        err << "roe: " << error << "\n";
+        return 1;
+    }
+    out << "wrote " << output.string() << "\n";
+    return 0;
+}
+
 } // namespace
 
 const char* Version() noexcept { return ROE_CLI_VERSION; }
@@ -660,6 +721,7 @@ int RunCli(const std::vector<std::string>& args, std::ostream& out, std::ostream
     if (command == "new") return CommandNew(args, out, err);
     if (command == "check") return CommandCheck(args, out, err);
     if (command == "import") return CommandImport(args, out, err);
+    if (command == "script") return CommandScript(args, out, err);
     if (command == "run") {
         const char* self = std::getenv("ROE_CLI_SELF_PATH");
         return CommandRun(args, self ? self : "", out, err);

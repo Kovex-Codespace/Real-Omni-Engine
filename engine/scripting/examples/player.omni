@@ -1,7 +1,5 @@
 // Player movement, written only with the decided Omni Script grammar.
-// See docs/OMNI_SCRIPT.md. This does not run yet: the Omni Script
-// implementation has not started, and the prototype transpiler in
-// ../omnic/ only understands the old prototype syntax.
+// See docs/OMNI_SCRIPT.md. Transpile with: roe script build player.omni
 
 show speed = 5
 

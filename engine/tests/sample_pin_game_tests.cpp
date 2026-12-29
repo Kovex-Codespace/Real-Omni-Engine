@@ -5,9 +5,9 @@
 //
 // Win rule (also in examples/pin-push/README.md): every pin counts as
 // knocked down when it has moved at least 1m horizontally from where it
-// started or dropped at least 0.75m. There is no on-screen win display
-// yet (scripts are not connected), so this test is where the rule is
-// checked numerically.
+// started or dropped at least 0.75m. The same rule now lives in
+// Scripts/game.omni (see omni_pin_game_tests.cpp); this test keeps the
+// raw physics proof.
 #include "roe_play.h"
 #include "roe_scene_document.h"
 
@@ -45,7 +45,7 @@ int main() {
         return 1;
     }
     const roe::SceneDocument document = loaded.document;
-    require(document.objects.size() == 12, "sample has 12 objects");
+    require(document.objects.size() == 14, "sample has 14 objects");
     const auto* player = Find(document, "Player");
     require(player != nullptr && player->has_physics &&
                 !player->physics.is_static,
