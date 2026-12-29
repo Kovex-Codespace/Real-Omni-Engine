@@ -244,7 +244,7 @@ struct VulkanBackend::Impl {
         VkPushConstantRange draw_range{};
         draw_range.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         draw_range.offset = 0;
-        draw_range.size = sizeof(float) * 25; // mvp (64B) + baseColor (16B) + tonemapParams (16B) + fogScale (4B) = 100B <= 128B
+        draw_range.size = sizeof(float) * 32; // mvp (64B) + baseColor (16B) + tonemapParams (16B) + fogScale (4B) + PBR (28B) = 128B, the guaranteed limit
         const VkDescriptorSetLayout set_layouts[2] = {descriptor_set_layout, post_ubo_layout};
         VkPipelineLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         layout_info.setLayoutCount = 2;
@@ -1098,8 +1098,29 @@ static_assert(sizeof(PostProcessUniforms) == sizeof(float) * 24);
 struct BloomPushConstants { float params[4]; float tonemap_params[4]; };
 static_assert(sizeof(BloomPushConstants) == 32);
 struct DrawPushConstants { float mvp[16]; float base_color[4]; float tonemap_params[4];
-    float fog_scale; };
-static_assert(sizeof(DrawPushConstants) == 100);
+    float fog_scale;
+    // PBR (v0.8), matching triangle.frag: mode 0 = off, 1 = cheap, 2 = GGX.
+    float pbr_metallic, pbr_roughness, pbr_mode, pbr_light_intensity;
+    float pbr_light_dir[3]; };
+static_assert(sizeof(DrawPushConstants) == 128);
+// Fills the PBR push constants for one draw. Overlay (2D sprite/text)
+// draws always pass through flat so their authored colors stay exact,
+// matching the tonemap/fog treatment. The light direction is normalized
+// here so the shader can use it as-is.
+void FillPbrParams(const PbrSettings& settings, const MeshDraw& draw,
+                   DrawPushConstants& constants) noexcept {
+    constants.pbr_metallic = draw.metallic;
+    constants.pbr_roughness = draw.roughness;
+    constants.pbr_mode = draw.overlay2d ? 0.0f
+        : settings.mode == PbrMode::Cheap ? 1.0f
+        : settings.mode == PbrMode::Full ? 2.0f : 0.0f;
+    constants.pbr_light_intensity = settings.light_intensity;
+    const auto& dir = settings.light_direction;
+    const float length = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] +
+                                   dir[2] * dir[2]);
+    const float scale = length > 0.0f ? 1.0f / length : 0.0f;
+    for (int c = 0; c < 3; ++c) constants.pbr_light_dir[c] = dir[c] * scale;
+}
 // Fills the tonemap push constants for one scene draw. Overlay (2D
 // sprite/text) draws always pass through so their authored colors stay
 // exact. When bloom is enabled the scene pass also passes through:
@@ -1566,6 +1587,8 @@ PresentResult VulkanBackend::PresentMeshes(const MeshDraw* draws, std::uint32_t 
                 if (!std::isfinite(draws[i].model[m])) return PresentResult::Failed;
             for (std::size_t c = 0; c < 4; ++c)
                 if (!valid_color(draws[i].base_color[c])) return PresentResult::Failed;
+            if (!valid_color(draws[i].metallic) || !valid_color(draws[i].roughness))
+                return PresentResult::Failed;
             const VkPipeline pipeline = draws[i].overlay2d
                 ? (bloom_enabled ? s.present_scene_overlay_pipeline : s.present_overlay_pipeline)
                 : (bloom_enabled ? s.present_scene_pipeline : s.present_pipeline);
@@ -1577,6 +1600,7 @@ PresentResult VulkanBackend::PresentMeshes(const MeshDraw* draws, std::uint32_t 
             item.constants.fog_scale = draws[i].overlay2d ? 0.0f : 1.0f;
             FillTonemapParams(tonemap_settings_, draws[i].overlay2d, bloom_enabled,
                               item.constants.tonemap_params);
+            FillPbrParams(pbr_settings_, draws[i], item.constants);
             items.push_back(item);
         }
     } catch (...) { return PresentResult::Failed; }
@@ -1736,6 +1760,13 @@ bool VulkanBackend::SetTonemapSettings(const TonemapSettings& settings) noexcept
     return true;
 }
 TonemapSettings VulkanBackend::GetTonemapSettings() const noexcept { return tonemap_settings_; }
+
+bool VulkanBackend::SetPbrSettings(const PbrSettings& settings) noexcept {
+    if (!IsValidPbrSettings(settings)) return false;
+    pbr_settings_ = settings;
+    return true;
+}
+PbrSettings VulkanBackend::GetPbrSettings() const noexcept { return pbr_settings_; }
 
 bool VulkanBackend::CreateOffscreenTarget(std::uint32_t width, std::uint32_t height) noexcept {
     if (!IsInitialized() || width == 0 || height == 0 ||
@@ -2277,6 +2308,8 @@ bool VulkanBackend::RenderIndexedMeshes(const MeshDraw* draws, std::uint32_t dra
                 if (!std::isfinite(draws[i].model[m])) return false;
             for (std::size_t c = 0; c < 4; ++c)
                 if (!valid_color(draws[i].base_color[c])) return false;
+            if (!valid_color(draws[i].metallic) || !valid_color(draws[i].roughness))
+                return false;
             BatchDrawItem item{};
             item.vertex_buffer = slot.vertex_buffer;
             item.index_buffer = slot.index_buffer;
@@ -2291,6 +2324,7 @@ bool VulkanBackend::RenderIndexedMeshes(const MeshDraw* draws, std::uint32_t dra
             item.constants.fog_scale = draws[i].overlay2d ? 0.0f : 1.0f;
             FillTonemapParams(tonemap_settings_, draws[i].overlay2d, bloom_enabled,
                               item.constants.tonemap_params);
+            FillPbrParams(pbr_settings_, draws[i], item.constants);
             batch.push_back(item);
         }
     } catch (...) {

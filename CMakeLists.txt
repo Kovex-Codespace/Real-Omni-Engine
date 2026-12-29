@@ -366,6 +366,11 @@ if(BUILD_TESTING)
  target_compile_features(roe_post_process_tests PRIVATE cxx_std_20)
  add_test(NAME roe_post_process_tests COMMAND roe_post_process_tests)
 
+ add_executable(roe_pbr_tests engine/tests/pbr_tests.cpp)
+ target_link_libraries(roe_pbr_tests PRIVATE ROE::Renderer)
+ target_compile_features(roe_pbr_tests PRIVATE cxx_std_20)
+ add_test(NAME roe_pbr_tests COMMAND roe_pbr_tests)
+
  # Build targets (linux/windows/mac/android/web/iphone/ipad generation).
  add_executable(roe_build_target_tests engine/tests/build_target_tests.cpp)
  target_link_libraries(roe_build_target_tests PRIVATE ROE::Cli)

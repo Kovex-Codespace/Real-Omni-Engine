@@ -12,6 +12,15 @@ layout(push_constant) uniform DrawConstants {
     vec4 baseColor;
     vec4 tonemapParams; // x: exposure, y: mode (0 = off, 1 = ACES)
     float fogScale;
+    // PBR fields (see triangle.frag); declared here so both stages share
+    // one push-constant layout, unused in the vertex stage.
+    float pbrMetallic;
+    float pbrRoughness;
+    float pbrMode;
+    float pbrLightIntensity;
+    float pbrLightDirX;
+    float pbrLightDirY;
+    float pbrLightDirZ;
 } drawData;
 
 layout(set = 1, binding = 0) uniform PostProcessUniforms {
