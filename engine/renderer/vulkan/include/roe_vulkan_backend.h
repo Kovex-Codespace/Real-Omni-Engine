@@ -1,5 +1,6 @@
 #pragma once
 
+#include "roe_pbr.h"
 #include "roe_post_process.h"
 #include "roe_tonemap.h"
 
@@ -33,6 +34,11 @@ struct MeshDraw {
         1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1
     };
     std::array<float, 4> base_color{1.0f, 1.0f, 1.0f, 1.0f};
+    // Metallic/roughness PBR factors, [0, 1] (glTF defaults). Consumed by
+    // the shader when PBR shading is enabled via SetPbrSettings; invalid
+    // values reject the whole draw batch like invalid base colors.
+    float metallic = 0.0f;
+    float roughness = 1.0f;
     TextureHandle texture{}; // invalid handle uses the built-in 1x1 white texture
     // 2D overlay draws (sprites): depth test/write off and alpha blending on,
     // so later draws in the list paint over earlier ones. Callers submit
@@ -85,6 +91,13 @@ public:
     // and the previous settings stay in effect.
     bool SetTonemapSettings(const TonemapSettings& settings) noexcept;
     TonemapSettings GetTonemapSettings() const noexcept;
+    // Metallic/roughness PBR shading (v0.8): one directional light, GGX
+    // (Full) or the cheap Fast Test path. Default is Off (exact flat
+    // albedo) until a caller opts in through its quality profile, like
+    // tonemapping; invalid settings are rejected and the previous settings
+    // stay in effect. 2D overlay draws always pass through unshaded.
+    bool SetPbrSettings(const PbrSettings& settings) noexcept;
+    PbrSettings GetPbrSettings() const noexcept;
 
     bool CreateOffscreenTarget(std::uint32_t width, std::uint32_t height) noexcept;
     bool ClearOffscreenTarget(float r, float g, float b, float a = 1.0f) noexcept;
@@ -133,6 +146,7 @@ private:
     struct Impl;
     Impl* impl_ = nullptr;
     TonemapSettings tonemap_settings_{}; // Off until SetTonemapSettings
+    PbrSettings pbr_settings_{};         // Off until SetPbrSettings
 };
 
 } // namespace roe

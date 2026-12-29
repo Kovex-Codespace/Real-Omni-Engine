@@ -327,6 +327,8 @@ std::vector<roe::MeshDraw> BuildSceneDraws(
                                                model_material.base_color[1],
                                                model_material.base_color[2],
                                                model_material.base_color[3]};
+                            draw.metallic = model_material.metallic;
+                            draw.roughness = model_material.roughness;
                             if (model_material.embedded_texture_index >= 0) {
                                 draw.texture = LoadEmbeddedTexture(
                                     backend, asset,
@@ -504,6 +506,18 @@ int main(int argc, char** argv) {
     // Recommended quality profile defaults: bloom and height fog on. Fast Test
     // callers resolve their settings through ResolvePostProcessSettings, which
     // forces bloom off.
+    // v0.8 metallic/roughness PBR shading: full GGX at the Recommended
+    // profile. ROE_PBR=off restores flat albedo; ROE_PBR=cheap selects
+    // the Fast Test path.
+    {
+        roe::PbrSettings pbr = roe::DefaultPbrSettings(false);
+        if (const char* mode = std::getenv("ROE_PBR")) {
+            if (std::strcmp(mode, "off") == 0) pbr.mode = roe::PbrMode::Off;
+            else if (std::strcmp(mode, "cheap") == 0) pbr.mode = roe::PbrMode::Cheap;
+        }
+        if (!backend.SetPbrSettings(pbr))
+            std::fprintf(stderr, "invalid PBR settings; keeping flat shading\n");
+    }
     std::string post_error;
     if (!backend.SetPostProcessSettings(
             roe::DefaultPostProcessSettings(roe::RuntimeProfile::Recommended),

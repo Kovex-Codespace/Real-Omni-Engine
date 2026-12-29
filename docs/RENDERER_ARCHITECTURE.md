@@ -61,12 +61,12 @@ in the scene image. The intermediate scene image is 8-bit UNORM (swapchain
 format on the present path), so values above 1.0 are already clamped by
 storage before bloom; a half-float scene target is future work.
 
-Not included here: volumetric fog/light shafts, PBR shading, GTAO, contact shadows and Omni-GI.
+Not included here: volumetric fog/light shafts, GTAO, contact shadows and Omni-GI.
 
 ## Current limitations
 
 - Vulkan rendering is off-screen; no native window, surface, swapchain or present loop.
-- `RenderIndexedMeshes` records multiple indexed meshes in one render pass and shares the depth buffer across those draws. Imported normals, UVs, metallic/roughness values and texture paths are retained by the importer but are not yet consumed by the Vulkan shader; the current bridge uses material base color only.
+- `RenderIndexedMeshes` records multiple indexed meshes in one render pass and shares the depth buffer across those draws. Imported UVs and metallic/roughness values are consumed by the Vulkan shader (PBR, below); imported smooth normals and texture paths are retained by the importer but not yet consumed -- shading uses face normals and the bridge uses material base color only for textures.
 - The 2D sprite foundation draws sprites as alpha-blended textured quads on the overlay pipeline; there is no sprite animation, atlas/tiling, 2D physics, or editor 2D authoring UI yet.
 - Vulkan remains off-screen; there is no native window, surface, swapchain or presentation loop.
 - The editor viewport is a separate Three.js/WebView preview, not yet connected to native Vulkan. Play/Pause/Stop are preview UI state only.
@@ -96,16 +96,25 @@ Add native window/surface/swapchain presentation, then connect the editor viewpo
   colors stay exact. The clear color bypasses the shader and is not
   tonemapped either. On the swapchain the sRGB format still encodes after
   tonemapping; the off-screen UNORM target stores the tonemapped value.
-- PBR check (honest state): there is no PBR shading yet. The fragment
-  shader is flat `vertexColor * baseColor * texture` with no lighting, and
-  the GPU vertex format carries no normals. Metallic/roughness factors are
-  imported and retained on `ModelMaterial` (glTF defaults metallic 0 /
-  roughness 1) but nothing consumes them: the scene `Material` component
-  has no metallic/roughness fields, and the editor preview uses a fixed
-  Three.js roughness. One clear bug was fixed in this slice: imported
-  metallic/roughness/base-color values are now clamped to finite [0, 1] on
-  import, so one out-of-range material value in a file can no longer get
-  the whole draw rejected by the backend's color validation. Real PBR
-  (normals in the vertex format, a light model, metallic/roughness in the
-  scene material and shader) is a later v0.8 slice; ACES is the output
-  stage that slice will shade into.
+- PBR shading (v0.8): metallic/roughness GGX in `triangle.frag`, with the
+  CPU reference model and settings in
+  `engine/renderer/include/roe_pbr.h` (GGX distribution, Schlick-GGX
+  geometry, Schlick Fresnel, diffuse scaled by `1 - metallic`, F0 tinted
+  by base color for metals, small constant ambient split the same way).
+  One white directional light; order is shading -> fog -> bloom -> ACES.
+  `MeshDraw` carries metallic/roughness (invalid values reject the batch,
+  like base colors); imported model materials feed theirs through the
+  native viewport. `DefaultPbrSettings(fast_test)` returns the cheap
+  Lambert + Blinn-Phong path for Fast Test and full GGX otherwise; the
+  backend defaults to Off (exact flat albedo) until a caller opts in, and
+  the native viewport enables full GGX (`ROE_PBR=off|cheap` overrides).
+  2D overlay draws are never shaded.
+- PBR limits (honest state): normals are world-space face normals from
+  screen-space derivatives, because the GPU vertex format still carries
+  no normals -- shading is flat per face and imported smooth normals are
+  not consumed yet. The scene `Material` component still has no
+  metallic/roughness fields (editor/inspector exposure is separate work),
+  there is no image-based lighting, so metals rely on the directional
+  highlight plus the constant ambient term, and the light is a single
+  white directional with no shadows. Smooth vertex normals, IBL/Omni-GI
+  and shadow mapping are later v0.8 work.
