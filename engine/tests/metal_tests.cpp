@@ -87,6 +87,71 @@ int main() {
                     frame.error.c_str());
     }
 
+    // Quality tiers: Fast Test stays light, Recommended gets the works.
+    const MetalQualitySettings fast = ResolveMetalQuality(RuntimeProfile::FastTest);
+    CHECK(fast.pbr_mode == PbrMode::Cheap);
+    CHECK(fast.sample_count == 1);
+    CHECK(!fast.aces_tonemap);
+    const MetalQualitySettings rec = ResolveMetalQuality(RuntimeProfile::Recommended);
+    CHECK(rec.pbr_mode == PbrMode::Full);
+    CHECK(rec.sample_count == 4);
+    CHECK(rec.aces_tonemap);
+    CHECK(IsValidMetalQualitySettings(fast));
+    MetalQualitySettings bad_quality = fast;
+    bad_quality.sample_count = 2;
+    CHECK(!IsValidMetalQualitySettings(bad_quality));
+
+    // Scene validation + cube primitive + presenter guards.
+    std::array<float, 16> identity{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    std::array<float, 3> camera{0.0f, 0.0f, 5.0f};
+    MetalMeshDraw cube = MakeMetalCubeDraw(identity, {1, 0, 0, 1}, 0.0f, 0.5f);
+    CHECK(cube.vertex_count == 24 && cube.index_count == 36);
+    CHECK(IsValidMetalSceneRequest(64, 64, clear, &cube, 1, identity, camera, fast));
+    MetalMeshDraw broken = cube;
+    broken.roughness = 2.0f;
+    CHECK(!IsValidMetalSceneRequest(64, 64, clear, &broken, 1, identity, camera, fast));
+    broken = cube;
+    broken.vertices = nullptr;
+    CHECK(!IsValidMetalSceneRequest(64, 64, clear, &broken, 1, identity, camera, fast));
+    CHECK(!IsValidMetalSceneRequest(64, 64, clear, nullptr, 1, identity, camera, fast));
+    MetalPresenter presenter;
+    CHECK(!presenter.IsAttached());
+    std::string presenter_error;
+    CHECK(!presenter.Attach(nullptr, 64, 64, &presenter_error));
+    CHECK(!presenter_error.empty());
+    CHECK(!presenter.PresentScene(clear, &cube, 1, identity, camera,
+                                  RuntimeProfile::FastTest, &presenter_error));
+
+    // Scene meshes offscreen: near red triangle drawn first, far green
+    // second; depth must keep red in the center. Recommended tier
+    // (MSAA + full PBR + ACES) renders the cube too.
+    MetalMeshVertex near_tri[3] = {
+        {-0.5f,-0.5f,0.0f, 1,0,0},{0.5f,-0.5f,0.0f, 1,0,0},{0.0f,0.5f,0.0f, 1,0,0}};
+    MetalMeshVertex far_tri[3] = {
+        {-0.9f,-0.9f,0.5f, 0,1,0},{0.9f,-0.9f,0.5f, 0,1,0},{0.0f,0.9f,0.5f, 0,1,0}};
+    MetalMeshDraw scene_draws[2]{};
+    scene_draws[0].vertices = near_tri; scene_draws[0].vertex_count = 3;
+    scene_draws[1].vertices = far_tri; scene_draws[1].vertex_count = 3;
+    const MetalFrame scene = RenderMetalScene(
+        64, 64, clear, scene_draws, 2, identity, camera, RuntimeProfile::FastTest);
+    std::array<float, 16> half{0.5f,0,0,0, 0,0.5f,0,0, 0,0,0.5f,0, 0,0,0,1};
+    MetalMeshDraw small_cube = MakeMetalCubeDraw(half, {0.8f, 0.2f, 0.2f, 1});
+    const MetalFrame recommended = RenderMetalScene(
+        64, 64, clear, &small_cube, 1, identity, camera, RuntimeProfile::Recommended);
+    if (info.available) {
+        CHECK(scene.rendered && scene.draw_count == 2);
+        CHECK(recommended.rendered && recommended.draw_count == 1);
+        if (scene.rgba.size() == 64u * 64u * 4u) {
+            const std::uint8_t* center = scene.rgba.data() + (32u * 64u + 32u) * 4u;
+            CHECK(center[0] > 200 && center[1] < 60);  // red wins by depth
+        }
+        std::printf("roe_metal_tests: scene rendered on %s\n", info.name.c_str());
+    } else {
+        CHECK(!scene.rendered && !scene.error.empty() && scene.rgba.empty());
+        CHECK(!recommended.rendered && !recommended.error.empty());
+        std::printf("roe_metal_tests: no Metal device, scene skipped\n");
+    }
+
     if (failures == 0) std::printf("roe_metal_tests: all passed\n");
     return failures == 0 ? 0 : 1;
 }

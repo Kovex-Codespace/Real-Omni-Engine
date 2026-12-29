@@ -1,11 +1,15 @@
 // Native Metal backend (Apple platforms only, v0.8).
-// This is real Metal, not a translation layer. Slices: MTLDevice probe,
-// then the first drawn frame — offscreen clear + triangle with pixel
-// readback, so CI proves pixels rather than only compilation.
-// CAMetalLayer presentation to a real window is a later slice; nothing
-// here claims a frame has been shown on screen.
+// Real Metal, not a translation layer. Big milestone: MTLDevice probe,
+// first frame, scene meshes offscreen (depth, PBR, quality tiers, MSAA
+// resolve, pixel readback) and CAMetalLayer presentation for a window.
+// A real shown Mac/iPhone window is still unverified.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
+
+#include <array>
+#include <cstring>
+#include <map>
 
 #include "roe_metal.h"
 
@@ -15,9 +19,7 @@ MetalDeviceInfo ProbeMetalDevice() {
     MetalDeviceInfo info{};
     @autoreleasepool {
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-        if (device == nil) {
-            return info;  // e.g. a VM without a Metal-capable GPU
-        }
+        if (device == nil) return info;
         info.available = true;
         const char* name = [[device name] UTF8String];
         info.name = name != nullptr ? name : "";
@@ -38,88 +40,394 @@ std::string ErrorText(NSError* error, const char* fallback) {
     return fallback;
 }
 
+struct Uniforms {
+    float mvp[16];
+    float model[16];
+    float base_color[4];
+    float material[4];       // metallic, roughness, overlay, aces
+    float light[4];          // direction xyz, intensity
+    float camera_mode[4];    // camera xyz, PbrMode as float
+};
+
+const char* kSceneShader = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+struct VertexIn {
+    packed_float3 position;
+    packed_float3 color;
+    packed_float2 uv;
+};
+struct Uniforms {
+    float4x4 mvp;
+    float4x4 model;
+    float4 base_color;
+    float4 material;
+    float4 light;
+    float4 camera_mode;
+};
+struct VertexOut {
+    float4 position [[position]];
+    float3 world_position;
+    float3 color;
+};
+vertex VertexOut roe_scene_vertex(const device VertexIn* vertices [[buffer(0)]],
+                                  constant Uniforms& u [[buffer(1)]],
+                                  uint vertex_id [[vertex_id]]) {
+    VertexIn in = vertices[vertex_id];
+    VertexOut out;
+    out.position = u.mvp * float4(float3(in.position), 1.0);
+    out.world_position = (u.model * float4(float3(in.position), 1.0)).xyz;
+    out.color = float3(in.color);
+    return out;
+}
+float3 aces(float3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
+                 0.0, 1.0);
+}
+fragment float4 roe_scene_fragment(VertexOut in [[stage_in]],
+                                   constant Uniforms& u [[buffer(0)]]) {
+    float3 albedo = in.color * u.base_color.rgb;
+    float alpha = u.base_color.a;
+    if (u.material.z > 0.5 || u.camera_mode.w < 0.5) {
+        return float4(albedo, alpha);  // overlay / PBR off: exact albedo
+    }
+    float metallic = u.material.x;
+    float roughness = clamp(u.material.y, 0.04, 1.0);
+    float3 n = normalize(cross(dfdx(in.world_position),
+                               dfdy(in.world_position)));
+    float3 v = normalize(u.camera_mode.xyz - in.world_position);
+    if (dot(n, v) < 0.0) n = -n;
+    float3 l = normalize(u.light.xyz);
+    float3 f0 = mix(float3(0.04), albedo, metallic);
+    float3 result = 0.2 * (albedo * (1.0 - metallic) + f0 * metallic);
+    float ndl = dot(n, l);
+    if (ndl > 0.0) {
+        float3 h = normalize(v + l);
+        float ndv = max(dot(n, v), 0.0);
+        float ndh = max(dot(n, h), 0.0);
+        float vdh = max(dot(v, h), 0.0);
+        float3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vdh, 5.0);
+        const float pi = 3.141592653589793;
+        float3 specular;
+        if (u.camera_mode.w < 1.5) {  // Cheap (Fast Test)
+            float exponent = max(2.0 / (roughness * roughness) - 2.0, 0.0);
+            float scale = 1.0 / (pi * (roughness * roughness + 0.02));
+            specular = fresnel * pow(ndh, exponent) * scale;
+        } else {  // Full GGX, same model as roe_pbr.h / triangle.frag
+            float alpha_r = roughness * roughness;
+            float alpha2 = alpha_r * alpha_r;
+            float denom = ndh * ndh * (alpha2 - 1.0) + 1.0;
+            float distribution = alpha2 / (pi * denom * denom);
+            float k = (roughness + 1.0) * (roughness + 1.0) / 8.0;
+            float geometry = (ndv / (ndv * (1.0 - k) + k)) *
+                             (ndl / (ndl * (1.0 - k) + k));
+            specular = distribution * geometry * fresnel /
+                       (4.0 * ndv * ndl + 0.0001);
+        }
+        float3 kd = (1.0 - fresnel) * (1.0 - metallic);
+        result += (kd * albedo / pi + specular) * u.light.w * ndl;
+    }
+    if (u.material.w > 0.5) result = aces(result);
+    return float4(result, alpha);
+}
+)MSL";
+
+struct Context {
+    id<MTLDevice> device = nil;
+    id<MTLCommandQueue> queue = nil;
+    id<MTLLibrary> library = nil;
+    std::map<std::uint64_t, id<MTLRenderPipelineState>> pipelines;
+    id<MTLDepthStencilState> depth_on = nil;
+    id<MTLDepthStencilState> depth_off = nil;
+};
+
+bool MakeContext(Context& ctx, std::string& error) {
+    ctx.device = MTLCreateSystemDefaultDevice();
+    if (ctx.device == nil) {
+        error = "no Metal device on this machine";
+        return false;
+    }
+    ctx.queue = [ctx.device newCommandQueue];
+    if (ctx.queue == nil) {
+        error = "could not create a Metal command queue";
+        return false;
+    }
+    NSError* ns_error = nil;
+    ctx.library = [ctx.device
+        newLibraryWithSource:[NSString stringWithUTF8String:kSceneShader]
+                     options:nil
+                       error:&ns_error];
+    if (ctx.library == nil) {
+        error = ErrorText(ns_error, "Metal shader library failed");
+        return false;
+    }
+    MTLDepthStencilDescriptor* on = [[MTLDepthStencilDescriptor alloc] init];
+    on.depthCompareFunction = MTLCompareFunctionLess;
+    on.depthWriteEnabled = YES;
+    ctx.depth_on = [ctx.device newDepthStencilStateWithDescriptor:on];
+    MTLDepthStencilDescriptor* off = [[MTLDepthStencilDescriptor alloc] init];
+    off.depthCompareFunction = MTLCompareFunctionAlways;
+    off.depthWriteEnabled = NO;
+    ctx.depth_off = [ctx.device newDepthStencilStateWithDescriptor:off];
+    if (ctx.depth_on == nil || ctx.depth_off == nil) {
+        error = "could not create Metal depth states";
+        return false;
+    }
+    return true;
+}
+
+id<MTLRenderPipelineState> PipelineFor(Context& ctx, MTLPixelFormat format,
+                                       std::uint32_t samples, bool overlay,
+                                       std::string& error) {
+    const std::uint64_t key = (static_cast<std::uint64_t>(format) << 8) |
+                              (samples << 1) | (overlay ? 1 : 0);
+    auto found = ctx.pipelines.find(key);
+    if (found != ctx.pipelines.end()) return found->second;
+    id<MTLFunction> vertex =
+        [ctx.library newFunctionWithName:@"roe_scene_vertex"];
+    id<MTLFunction> fragment =
+        [ctx.library newFunctionWithName:@"roe_scene_fragment"];
+    if (vertex == nil || fragment == nil) {
+        error = "Metal shader functions not found";
+        return nil;
+    }
+    MTLRenderPipelineDescriptor* desc =
+        [[MTLRenderPipelineDescriptor alloc] init];
+    desc.vertexFunction = vertex;
+    desc.fragmentFunction = fragment;
+    desc.rasterSampleCount = samples;
+    desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    auto* attachment = desc.colorAttachments[0];
+    attachment.pixelFormat = format;
+    if (overlay) {
+        attachment.blendingEnabled = YES;
+        attachment.rgbBlendOperation = MTLBlendOperationAdd;
+        attachment.alphaBlendOperation = MTLBlendOperationAdd;
+        attachment.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+        attachment.destinationRGBBlendFactor =
+            MTLBlendFactorOneMinusSourceAlpha;
+        attachment.sourceAlphaBlendFactor = MTLBlendFactorOne;
+        attachment.destinationAlphaBlendFactor =
+            MTLBlendFactorOneMinusSourceAlpha;
+    }
+    NSError* ns_error = nil;
+    id<MTLRenderPipelineState> pipeline =
+        [ctx.device newRenderPipelineStateWithDescriptor:desc error:&ns_error];
+    if (pipeline == nil) {
+        error = ErrorText(ns_error, "Metal pipeline creation failed");
+        return nil;
+    }
+    ctx.pipelines[key] = pipeline;
+    return pipeline;
+}
+
+std::array<float, 16> Multiply(const std::array<float, 16>& a,
+                               const std::array<float, 16>& b) {
+    std::array<float, 16> r{};
+    for (int c = 0; c < 4; ++c)
+        for (int row = 0; row < 4; ++row)
+            for (int k = 0; k < 4; ++k)
+                r[c * 4 + row] += a[k * 4 + row] * b[c * 4 + k];
+    return r;
+}
+
+bool EncodeScene(Context& ctx, id<MTLRenderCommandEncoder> encoder,
+                 MTLPixelFormat format, std::uint32_t samples,
+                 const MetalMeshDraw* draws, std::uint32_t draw_count,
+                 const std::array<float, 16>& view_projection,
+                 const std::array<float, 3>& camera_position,
+                 const MetalQualitySettings& quality, std::string& error) {
+    // ROE camera matrices use the Vulkan clip convention (Y flipped for
+    // Vulkan); Metal clip Y points up, so flip the Y row back.
+    std::array<float, 16> vp = view_projection;
+    vp[1] = -vp[1]; vp[5] = -vp[5]; vp[9] = -vp[9]; vp[13] = -vp[13];
+    const PbrSettings light{};
+    [encoder setCullMode:MTLCullModeNone];
+    for (std::uint32_t i = 0; i < draw_count; ++i) {
+        const MetalMeshDraw& draw = draws[i];
+        id<MTLRenderPipelineState> pipeline =
+            PipelineFor(ctx, format, samples, draw.overlay2d, error);
+        if (pipeline == nil) return false;
+        id<MTLBuffer> vertices = [ctx.device
+            newBufferWithBytes:draw.vertices
+                        length:sizeof(MetalMeshVertex) * draw.vertex_count
+                       options:MTLResourceStorageModeShared];
+        if (vertices == nil) {
+            error = "could not upload Metal vertices";
+            return false;
+        }
+        Uniforms uniforms{};
+        const auto mvp = Multiply(vp, draw.model);
+        std::memcpy(uniforms.mvp, mvp.data(), sizeof(uniforms.mvp));
+        std::memcpy(uniforms.model, draw.model.data(),
+                    sizeof(uniforms.model));
+        std::memcpy(uniforms.base_color, draw.base_color.data(),
+                    sizeof(uniforms.base_color));
+        uniforms.material[0] = draw.metallic;
+        uniforms.material[1] = draw.roughness;
+        uniforms.material[2] = draw.overlay2d ? 1.0f : 0.0f;
+        uniforms.material[3] = quality.aces_tonemap ? 1.0f : 0.0f;
+        uniforms.light[0] = light.light_direction[0];
+        uniforms.light[1] = light.light_direction[1];
+        uniforms.light[2] = light.light_direction[2];
+        uniforms.light[3] = light.light_intensity;
+        uniforms.camera_mode[0] = camera_position[0];
+        uniforms.camera_mode[1] = camera_position[1];
+        uniforms.camera_mode[2] = camera_position[2];
+        uniforms.camera_mode[3] =
+            static_cast<float>(static_cast<std::uint8_t>(quality.pbr_mode));
+        [encoder setRenderPipelineState:pipeline];
+        [encoder setDepthStencilState:draw.overlay2d ? ctx.depth_off
+                                                     : ctx.depth_on];
+        [encoder setVertexBuffer:vertices offset:0 atIndex:0];
+        [encoder setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
+        [encoder setFragmentBytes:&uniforms
+                           length:sizeof(uniforms)
+                          atIndex:0];
+        if (draw.index_count > 0) {
+            id<MTLBuffer> indices = [ctx.device
+                newBufferWithBytes:draw.indices
+                            length:sizeof(std::uint32_t) * draw.index_count
+                           options:MTLResourceStorageModeShared];
+            if (indices == nil) {
+                error = "could not upload Metal indices";
+                return false;
+            }
+            [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                indexCount:draw.index_count
+                                 indexType:MTLIndexTypeUInt32
+                               indexBuffer:indices
+                         indexBufferOffset:0];
+        } else {
+            [encoder drawPrimitives:MTLPrimitiveTypeTriangle
+                        vertexStart:0
+                        vertexCount:draw.vertex_count];
+        }
+    }
+    return true;
+}
+
+id<MTLTexture> MakeTexture(id<MTLDevice> device, MTLPixelFormat format,
+                           std::uint32_t width, std::uint32_t height,
+                           std::uint32_t samples, MTLTextureUsage usage) {
+    MTLTextureDescriptor* desc = [MTLTextureDescriptor
+        texture2DDescriptorWithPixelFormat:format
+                                     width:width
+                                    height:height
+                                 mipmapped:NO];
+    desc.usage = usage;
+    desc.storageMode = MTLStorageModePrivate;
+    if (samples > 1) {
+        desc.textureType = MTLTextureType2DMultisample;
+        desc.sampleCount = samples;
+    }
+    return [device newTextureWithDescriptor:desc];
+}
+
+// Builds a render pass into `target`, with MSAA + depth when the tier
+// asks for it. Returns false with a reason on allocation failure.
+bool BeginPass(Context& ctx, id<MTLCommandBuffer> commands,
+               id<MTLTexture> target, std::uint32_t width,
+               std::uint32_t height, MetalColor clear,
+               const MetalQualitySettings& quality,
+               id<MTLRenderCommandEncoder>& encoder, std::uint32_t& samples,
+               std::string& error) {
+    samples = quality.sample_count;
+    if (samples > 1 &&
+        ![ctx.device supportsTextureSampleCount:samples]) {
+        samples = 1;  // tier degrades, frame still renders honestly
+    }
+    MTLRenderPassDescriptor* pass =
+        [MTLRenderPassDescriptor renderPassDescriptor];
+    if (samples > 1) {
+        id<MTLTexture> msaa = MakeTexture(ctx.device, target.pixelFormat,
+                                          width, height, samples,
+                                          MTLTextureUsageRenderTarget);
+        if (msaa == nil) {
+            error = "could not create Metal MSAA target";
+            return false;
+        }
+        pass.colorAttachments[0].texture = msaa;
+        pass.colorAttachments[0].resolveTexture = target;
+        pass.colorAttachments[0].storeAction =
+            MTLStoreActionMultisampleResolve;
+    } else {
+        pass.colorAttachments[0].texture = target;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    }
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].clearColor =
+        MTLClearColorMake(clear.r, clear.g, clear.b, clear.a);
+    id<MTLTexture> depth = MakeTexture(ctx.device, MTLPixelFormatDepth32Float,
+                                       width, height, samples,
+                                       MTLTextureUsageRenderTarget);
+    if (depth == nil) {
+        error = "could not create Metal depth target";
+        return false;
+    }
+    pass.depthAttachment.texture = depth;
+    pass.depthAttachment.loadAction = MTLLoadActionClear;
+    pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+    pass.depthAttachment.clearDepth = 1.0;
+    encoder = [commands renderCommandEncoderWithDescriptor:pass];
+    if (encoder == nil) {
+        error = "could not create Metal command encoder";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 MetalFrame RenderMetalFirstFrame(std::uint32_t width, std::uint32_t height,
                                  MetalColor clear, MetalColor triangle) {
-    MetalFrame frame{};
-    frame.width = width;
-    frame.height = height;
+    MetalMeshVertex vertices[3] = {
+        {-0.5f, -0.5f, 0.0f, triangle.r, triangle.g, triangle.b},
+        {0.5f, -0.5f, 0.0f, triangle.r, triangle.g, triangle.b},
+        {0.0f, 0.5f, 0.0f, triangle.r, triangle.g, triangle.b},
+    };
+    MetalMeshDraw draw{};
+    draw.vertices = vertices;
+    draw.vertex_count = 3;
+    draw.base_color = {1.0f, 1.0f, 1.0f, triangle.a};
+    draw.overlay2d = true;  // exact color, no shading: the first frame
+    std::array<float, 16> identity{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    // Vulkan-convention identity flips Y in EncodeScene; pre-flip so the
+    // triangle keeps its authored orientation.
+    identity[5] = -1.0f;
     if (!IsValidMetalFrameRequest(width, height, clear, triangle)) {
+        MetalFrame frame{};
+        frame.width = width;
+        frame.height = height;
         frame.error = "invalid Metal frame request";
         return frame;
     }
+    return RenderMetalScene(width, height, clear, &draw, 1, identity,
+                            {0.0f, 0.0f, 5.0f}, RuntimeProfile::FastTest);
+}
 
+MetalFrame RenderMetalScene(std::uint32_t width, std::uint32_t height,
+                            MetalColor clear, const MetalMeshDraw* draws,
+                            std::uint32_t draw_count,
+                            const std::array<float, 16>& view_projection,
+                            const std::array<float, 3>& camera_position,
+                            RuntimeProfile profile) {
+    MetalFrame frame{};
+    frame.width = width;
+    frame.height = height;
+    const MetalQualitySettings quality = ResolveMetalQuality(profile);
+    if (!IsValidMetalSceneRequest(width, height, clear, draws, draw_count,
+                                  view_projection, camera_position,
+                                  quality)) {
+        frame.error = "invalid Metal scene request";
+        return frame;
+    }
     @autoreleasepool {
-        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-        if (device == nil) {
-            frame.error = "no Metal device on this machine";
-            return frame;
-        }
-        id<MTLCommandQueue> queue = [device newCommandQueue];
-        if (queue == nil) {
-            frame.error = "could not create a Metal command queue";
-            return frame;
-        }
-
-        // One centered triangle; color arrives as fragment bytes so the
-        // caller, not the shader, decides what the frame looks like.
-        static const char* kShaderSource = R"MSL(
-#include <metal_stdlib>
-using namespace metal;
-vertex float4 roe_first_frame_vertex(uint vertex_id [[vertex_id]]) {
-    const float2 positions[3] = {
-        float2(-0.5, -0.5), float2(0.5, -0.5), float2(0.0, 0.5)};
-    return float4(positions[vertex_id], 0.0, 1.0);
-}
-fragment float4 roe_first_frame_fragment(
-    constant float4& color [[buffer(0)]]) {
-    return color;
-}
-)MSL";
-        NSError* error = nil;
-        id<MTLLibrary> library = [device
-            newLibraryWithSource:[NSString stringWithUTF8String:kShaderSource]
-                         options:nil
-                           error:&error];
-        if (library == nil) {
-            frame.error = ErrorText(error, "Metal shader library failed");
-            return frame;
-        }
-        id<MTLFunction> vertex =
-            [library newFunctionWithName:@"roe_first_frame_vertex"];
-        id<MTLFunction> fragment =
-            [library newFunctionWithName:@"roe_first_frame_fragment"];
-        if (vertex == nil || fragment == nil) {
-            frame.error = "Metal shader functions not found";
-            return frame;
-        }
-
-        MTLRenderPipelineDescriptor* pipeline_desc =
-            [[MTLRenderPipelineDescriptor alloc] init];
-        pipeline_desc.vertexFunction = vertex;
-        pipeline_desc.fragmentFunction = fragment;
-        pipeline_desc.colorAttachments[0].pixelFormat =
-            MTLPixelFormatRGBA8Unorm;
-        id<MTLRenderPipelineState> pipeline =
-            [device newRenderPipelineStateWithDescriptor:pipeline_desc
-                                                   error:&error];
-        if (pipeline == nil) {
-            frame.error = ErrorText(error, "Metal pipeline creation failed");
-            return frame;
-        }
-
-        // Private render target (valid on macOS and iOS alike) plus a
-        // shared staging texture the CPU can read after a blit copy.
-        MTLTextureDescriptor* target_desc = [MTLTextureDescriptor
-            texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                         width:width
-                                        height:height
-                                     mipmapped:NO];
-        target_desc.usage = MTLTextureUsageRenderTarget;
-        target_desc.storageMode = MTLStorageModePrivate;
-        id<MTLTexture> target = [device newTextureWithDescriptor:target_desc];
-
+        Context ctx;
+        if (!MakeContext(ctx, frame.error)) return frame;
+        id<MTLTexture> target = MakeTexture(
+            ctx.device, MTLPixelFormatRGBA8Unorm, width, height, 1,
+            MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
         MTLTextureDescriptor* staging_desc = [MTLTextureDescriptor
             texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                          width:width
@@ -128,38 +436,28 @@ fragment float4 roe_first_frame_fragment(
         staging_desc.usage = MTLTextureUsageShaderRead;
         staging_desc.storageMode = MTLStorageModeShared;
         id<MTLTexture> staging =
-            [device newTextureWithDescriptor:staging_desc];
+            [ctx.device newTextureWithDescriptor:staging_desc];
         if (target == nil || staging == nil) {
             frame.error = "could not create Metal frame textures";
             return frame;
         }
-
-        MTLRenderPassDescriptor* pass =
-            [MTLRenderPassDescriptor renderPassDescriptor];
-        pass.colorAttachments[0].texture = target;
-        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-        pass.colorAttachments[0].clearColor =
-            MTLClearColorMake(clear.r, clear.g, clear.b, clear.a);
-
-        id<MTLCommandBuffer> commands = [queue commandBuffer];
-        id<MTLRenderCommandEncoder> encoder =
-            [commands renderCommandEncoderWithDescriptor:pass];
-        if (commands == nil || encoder == nil) {
-            frame.error = "could not create Metal command encoder";
+        id<MTLCommandBuffer> commands = [ctx.queue commandBuffer];
+        id<MTLRenderCommandEncoder> encoder = nil;
+        std::uint32_t samples = 1;
+        if (commands == nil ||
+            !BeginPass(ctx, commands, target, width, height, clear, quality,
+                       encoder, samples, frame.error)) {
+            if (frame.error.empty())
+                frame.error = "could not create Metal command buffer";
             return frame;
         }
-        const float triangle_rgba[4] = {triangle.r, triangle.g, triangle.b,
-                                        triangle.a};
-        [encoder setRenderPipelineState:pipeline];
-        [encoder setFragmentBytes:triangle_rgba
-                           length:sizeof(triangle_rgba)
-                          atIndex:0];
-        [encoder drawPrimitives:MTLPrimitiveTypeTriangle
-                    vertexStart:0
-                    vertexCount:3];
+        if (!EncodeScene(ctx, encoder, MTLPixelFormatRGBA8Unorm, samples,
+                         draws, draw_count, view_projection, camera_position,
+                         quality, frame.error)) {
+            [encoder endEncoding];
+            return frame;
+        }
         [encoder endEncoding];
-
         id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
         if (blit == nil) {
             frame.error = "could not create Metal blit encoder";
@@ -175,7 +473,6 @@ fragment float4 roe_first_frame_fragment(
              destinationLevel:0
             destinationOrigin:MTLOriginMake(0, 0, 0)];
         [blit endEncoding];
-
         [commands commit];
         [commands waitUntilCompleted];
         if ([commands status] != MTLCommandBufferStatusCompleted) {
@@ -183,14 +480,128 @@ fragment float4 roe_first_frame_fragment(
                 ErrorText([commands error], "Metal command buffer failed");
             return frame;
         }
-
         frame.rgba.resize(static_cast<std::size_t>(width) * height * 4);
         [staging getBytes:frame.rgba.data()
               bytesPerRow:static_cast<NSUInteger>(width) * 4
                fromRegion:MTLRegionMake2D(0, 0, width, height)
               mipmapLevel:0];
         frame.rendered = true;
+        frame.draw_count = draw_count;
         return frame;
+    }
+}
+
+struct MetalPresenter::Impl {
+    Context ctx;
+    CAMetalLayer* layer = nil;  // borrowed from the caller
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+};
+
+MetalPresenter::MetalPresenter() : impl_(new Impl{}) {}
+MetalPresenter::~MetalPresenter() { delete impl_; }
+
+bool MetalPresenter::Attach(void* ca_metal_layer, std::uint32_t width,
+                            std::uint32_t height, std::string* error) {
+    auto fail = [error](const char* reason) {
+        if (error) *error = reason;
+        return false;
+    };
+    if (ca_metal_layer == nullptr || width == 0 || height == 0 ||
+        width > 4096 || height > 4096) {
+        return fail("invalid Metal layer or size");
+    }
+    @autoreleasepool {
+        id layer = (__bridge id)ca_metal_layer;
+        if (![layer isKindOfClass:[CAMetalLayer class]]) {
+            return fail("handle is not a CAMetalLayer");
+        }
+        std::string reason;
+        if (impl_->ctx.device == nil && !MakeContext(impl_->ctx, reason)) {
+            if (error) *error = reason;
+            return false;
+        }
+        CAMetalLayer* metal_layer = (CAMetalLayer*)layer;
+        metal_layer.device = impl_->ctx.device;
+        metal_layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        metal_layer.framebufferOnly = YES;
+        metal_layer.drawableSize = CGSizeMake(width, height);
+        impl_->layer = metal_layer;
+        impl_->width = width;
+        impl_->height = height;
+        return true;
+    }
+}
+
+void MetalPresenter::Detach() noexcept {
+    impl_->layer = nil;
+    impl_->width = 0;
+    impl_->height = 0;
+}
+
+bool MetalPresenter::IsAttached() const noexcept {
+    return impl_->layer != nil;
+}
+
+void MetalPresenter::Resize(std::uint32_t width,
+                            std::uint32_t height) noexcept {
+    impl_->width = width;
+    impl_->height = height;
+    if (impl_->layer != nil && width > 0 && height > 0) {
+        impl_->layer.drawableSize = CGSizeMake(width, height);
+    }
+}
+
+std::uint32_t MetalPresenter::Width() const noexcept { return impl_->width; }
+std::uint32_t MetalPresenter::Height() const noexcept { return impl_->height; }
+
+bool MetalPresenter::PresentScene(MetalColor clear,
+                                  const MetalMeshDraw* draws,
+                                  std::uint32_t draw_count,
+                                  const std::array<float, 16>& view_projection,
+                                  const std::array<float, 3>& camera_position,
+                                  RuntimeProfile profile,
+                                  std::string* error) {
+    auto fail = [error](const std::string& reason) {
+        if (error) *error = reason;
+        return false;
+    };
+    if (!IsAttached()) return fail("Metal presenter is not attached");
+    if (impl_->width == 0 || impl_->height == 0) {
+        return fail("Metal presentation paused (zero size)");
+    }
+    const MetalQualitySettings quality = ResolveMetalQuality(profile);
+    if (!IsValidMetalSceneRequest(impl_->width, impl_->height, clear, draws,
+                                  draw_count, view_projection,
+                                  camera_position, quality)) {
+        return fail("invalid Metal scene request");
+    }
+    @autoreleasepool {
+        id<CAMetalDrawable> drawable = [impl_->layer nextDrawable];
+        if (drawable == nil) {
+            return fail("no Metal drawable available this frame");
+        }
+        id<MTLCommandBuffer> commands = [impl_->ctx.queue commandBuffer];
+        id<MTLRenderCommandEncoder> encoder = nil;
+        std::uint32_t samples = 1;
+        std::string reason;
+        if (commands == nil ||
+            !BeginPass(impl_->ctx, commands, drawable.texture, impl_->width,
+                       impl_->height, clear, quality, encoder, samples,
+                       reason)) {
+            return fail(reason.empty() ? "could not begin Metal pass"
+                                       : reason);
+        }
+        if (!EncodeScene(impl_->ctx, encoder, MTLPixelFormatBGRA8Unorm,
+                         samples, draws, draw_count, view_projection,
+                         camera_position, quality, reason)) {
+            [encoder endEncoding];
+            return fail(reason);
+        }
+        [encoder endEncoding];
+        [commands presentDrawable:drawable];
+        [commands commit];
+        return true;
     }
 }
 

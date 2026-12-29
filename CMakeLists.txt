@@ -61,7 +61,7 @@ add_library(roe_renderer STATIC engine/renderer/src/roe_renderer.cpp engine/rend
 if(APPLE)
  enable_language(OBJCXX)
  target_sources(roe_renderer PRIVATE engine/renderer/metal/src/roe_metal_device.mm)
- target_link_libraries(roe_renderer PUBLIC "-framework Metal" "-framework Foundation")
+ target_link_libraries(roe_renderer PUBLIC "-framework Metal" "-framework Foundation" "-framework QuartzCore")
 endif()
 add_library(ROE::Renderer ALIAS roe_renderer)
 target_include_directories(roe_renderer PUBLIC engine/renderer/include engine/config/include)
