@@ -270,6 +270,22 @@ public:
     void Push(const Value& object, const Value& amount);
     void SetVisible(const Value& object, bool visible);
     void PlayAnimation(const Value& object, const std::string& name);
+    // Sound (v0.7 Play wiring): the engine adapter installs a player
+    // that resolves the reference inside the project Assets/ folder and
+    // starts playback. Returning false fills error; PlaySound then
+    // fails with the original .omni line. No player installed (or no
+    // audio device) is silent, never a crash.
+    using SoundPlayer = std::function<bool(const std::string& reference,
+                                           std::string& error)>;
+    void SetSoundPlayer(SoundPlayer player) {
+        sound_player_ = std::move(player);
+    }
+    void PlaySound(const Value& reference, int line);
+    std::vector<std::string> DrainLogs() {
+        std::vector<std::string> out;
+        out.swap(logs_);
+        return out;
+    }
     void Log(const std::string& message) { logs_.push_back(message); }
     void Wait(double seconds) { waited_ += seconds; }
     bool KeyDown(const std::string& key) const {
@@ -300,6 +316,7 @@ private:
     std::map<std::string, std::string> kinds_;
     std::set<std::pair<std::string, std::string>> touching_;
     KeyState keys_;
+    SoundPlayer sound_player_;
     double dt_ = 0;
     double waited_ = 0;
     bool started_ = false;

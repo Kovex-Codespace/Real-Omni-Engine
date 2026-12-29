@@ -47,6 +47,8 @@ add_library(roe_scripting STATIC engine/scripting/src/roe_omni_host.cpp engine/s
 add_library(ROE::Scripting ALIAS roe_scripting)
 target_include_directories(roe_scripting PUBLIC engine/scripting/include)
 target_compile_features(roe_scripting PUBLIC cxx_std_20)
+# Play (in roe_physics) runs attached Omni Scripts and plays sounds.
+target_link_libraries(roe_physics PUBLIC ROE::Scripting ROE::Audio ${CMAKE_DL_LIBS})
 
 add_executable(roe_omnic engine/scripting/src/roe_omnic_main.cpp)
 target_link_libraries(roe_omnic PRIVATE ROE::Scripting)
@@ -164,6 +166,8 @@ if(TARGET roe_vulkan AND ROE_ENABLE_NATIVE_VIEWPORT)
  endif()
  if(TARGET glfw)
   add_executable(roe_native_viewport apps/roe_native_viewport/main.cpp)
+  # Play scripts resolve engine symbols from this process.
+  set_target_properties(roe_native_viewport PROPERTIES ENABLE_EXPORTS ON)
   target_link_libraries(roe_native_viewport PRIVATE ROE::Vulkan ROE::Renderer ROE::Physics ROE::Core glfw)
   if(TARGET roe_vulkan_assets)
    # Imported models in an editor scene render their real meshes.
@@ -256,9 +260,15 @@ if(BUILD_TESTING)
  add_executable(roe_sample_pin_game_tests engine/tests/sample_pin_game_tests.cpp)
  target_link_libraries(roe_sample_pin_game_tests PRIVATE ROE::Physics)
  target_compile_features(roe_sample_pin_game_tests PRIVATE cxx_std_20)
+ # The sample scene attaches a .omni script; Play compiles and loads it,
+ # so this process must export engine symbols for the script library.
+ set_target_properties(roe_sample_pin_game_tests PROPERTIES ENABLE_EXPORTS ON)
  target_compile_definitions(roe_sample_pin_game_tests PRIVATE
+   ROE_SAMPLE_PIN_GAME_PROJECT="${CMAKE_CURRENT_SOURCE_DIR}/examples/pin-push"
    ROE_SAMPLE_PIN_GAME_SCENE="${CMAKE_CURRENT_SOURCE_DIR}/examples/pin-push/Scenes/MainScene.roe.scene.json")
  add_test(NAME roe_sample_pin_game_tests COMMAND roe_sample_pin_game_tests)
+ set_tests_properties(roe_sample_pin_game_tests PROPERTIES
+   ENVIRONMENT "ROE_OMNI_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/engine/scripting/include")
 
  add_executable(roe_omni_tests engine/tests/omni_tests.cpp)
  target_link_libraries(roe_omni_tests PRIVATE ROE::Scripting)
@@ -279,9 +289,13 @@ if(BUILD_TESTING)
    ${CMAKE_CURRENT_BINARY_DIR}/generated/game.omni.cpp)
  target_link_libraries(roe_omni_pin_game_tests PRIVATE ROE::Physics ROE::Scripting)
  target_compile_features(roe_omni_pin_game_tests PRIVATE cxx_std_20)
+ set_target_properties(roe_omni_pin_game_tests PROPERTIES ENABLE_EXPORTS ON)
  target_compile_definitions(roe_omni_pin_game_tests PRIVATE
+   ROE_SAMPLE_PIN_GAME_PROJECT="${CMAKE_CURRENT_SOURCE_DIR}/examples/pin-push"
    ROE_SAMPLE_PIN_GAME_SCENE="${CMAKE_CURRENT_SOURCE_DIR}/examples/pin-push/Scenes/MainScene.roe.scene.json")
  add_test(NAME roe_omni_pin_game_tests COMMAND roe_omni_pin_game_tests)
+ set_tests_properties(roe_omni_pin_game_tests PROPERTIES
+   ENVIRONMENT "ROE_OMNI_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/engine/scripting/include")
 
  add_executable(roe_cli_tests engine/tests/cli_tests.cpp)
  target_link_libraries(roe_cli_tests PRIVATE ROE::Cli)
@@ -295,6 +309,24 @@ if(BUILD_TESTING)
  target_link_libraries(roe_audio_tests PRIVATE ROE::Audio)
  target_compile_features(roe_audio_tests PRIVATE cxx_std_20)
  add_test(NAME roe_audio_tests COMMAND roe_audio_tests)
+
+ # Play wiring: attached .omni transpiled/compiled/loaded at Play start,
+ # play sound through the audio foundation. Needs exported symbols so
+ # the script library can resolve engine calls from this process.
+ if(UNIX)
+  add_executable(roe_play_script_tests engine/tests/play_script_tests.cpp)
+  target_link_libraries(roe_play_script_tests PRIVATE ROE::Physics)
+  target_compile_features(roe_play_script_tests PRIVATE cxx_std_20)
+  set_target_properties(roe_play_script_tests PROPERTIES ENABLE_EXPORTS ON)
+  target_compile_definitions(roe_play_script_tests PRIVATE
+    ROE_SAMPLE_PIN_GAME_PROJECT="${CMAKE_CURRENT_SOURCE_DIR}/examples/pin-push"
+    ROE_SAMPLE_PIN_GAME_SCENE="${CMAKE_CURRENT_SOURCE_DIR}/examples/pin-push/Scenes/MainScene.roe.scene.json")
+  add_test(NAME roe_play_script_tests COMMAND roe_play_script_tests)
+  # The temp-project cases attach scripts outside the repo tree, so
+  # header discovery must not depend on the test working directory.
+  set_tests_properties(roe_play_script_tests PROPERTIES
+    ENVIRONMENT "ROE_OMNI_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/engine/scripting/include")
+ endif()
 
  add_executable(roe_swapchain_selection_tests engine/tests/swapchain_selection_tests.cpp)
  target_include_directories(roe_swapchain_selection_tests PRIVATE engine/renderer/vulkan/include)

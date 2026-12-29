@@ -333,6 +333,14 @@ bool PhysicsWorld::SetVelocity(std::size_t index, Vec3 velocity) noexcept {
     return true;
 }
 
+bool PhysicsWorld::Teleport(std::size_t index, Vec3 position) noexcept {
+    if (index >= bodies_.size() || bodies_[index].rigid.is_static) return false;
+    if (!Finite(position) || Length(position) > kMaxPosition) return false;
+    if (bodies_[index].plane2d) position.z = bodies_[index].plane_z;
+    bodies_[index].position = position;
+    return true;
+}
+
 bool PhysicsWorld::ApplyImpulse(std::size_t index, Vec3 impulse) noexcept {
     if (index >= bodies_.size() || bodies_[index].rigid.is_static) return false;
     if (!Finite(impulse) || Length(impulse) > kMaxMass * kMaxSpeed) return false;

@@ -79,6 +79,9 @@ public:
     void Clear() noexcept { bodies_.clear(); }
 
     bool SetVelocity(std::size_t index, Vec3 velocity) noexcept;
+    // Moves a dynamic body to a world position (script move/push in
+    // Play). Rejected for static bodies and non-finite/huge positions.
+    bool Teleport(std::size_t index, Vec3 position) noexcept;
     // Impulse is mass * velocity change. Rejected when non-finite, huge,
     // or aimed at a static body; the resulting speed is capped.
     bool ApplyImpulse(std::size_t index, Vec3 impulse) noexcept;

@@ -376,4 +376,16 @@ void Host::RegisterKind(const std::string& kind, const std::string& parent) {
     kinds_[kind] = parent;
 }
 
+
+void Host::PlaySound(const Value& reference, int line) {
+    if (reference.GetKind() != Value::Kind::String)
+        Fail(line, "play sound needs a file name like \"hit.wav\"");
+    if (!sound_player_) return; // silent: no audio wired in this host
+    std::string error;
+    if (!sound_player_(reference.AsString(), error))
+        Fail(line, error.empty() ? "could not play sound " +
+                                       reference.AsString()
+                                 : error);
+}
+
 } // namespace roe::omni
