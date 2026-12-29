@@ -202,6 +202,10 @@ int main(){
   require(embedded_material && embedded_material->base_color[0]==0.5f &&
           embedded_material->base_color[1]==0.25f,
           "mesh entity carries the model base color");
+  require(embedded_material &&
+          embedded_material->roughness>0.34f &&
+          embedded_material->roughness<0.36f,
+          "mesh entity carries the model roughness for PBR");
   roe::Scene external_scene;
   auto external_instance = roe::InstantiateModelFromSource(
       external_scene, tex_project.string(), "Assets/external.gltf", "External");

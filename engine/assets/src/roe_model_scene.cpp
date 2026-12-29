@@ -268,6 +268,7 @@ ModelInstantiateResult InstantiateModel(Scene& scene,std::shared_ptr<const Model
     for(int c=0;c<4;++c)
      material.base_color[static_cast<std::size_t>(c)]=
       std::clamp(model_material.base_color[c],0.0f,1.0f);
+    material.roughness=std::clamp(model_material.roughness,0.0f,1.0f);
     mesh.AddComponent<Material>(material);
    }
   }

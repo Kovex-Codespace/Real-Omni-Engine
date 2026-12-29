@@ -272,6 +272,7 @@ std::vector<roe::MeshDraw> BuildSceneDraws(
                 draw.mesh = object.primitive_type == "cube" ? mat_cube
                             : object.primitive_type == "sphere" ? mat_sphere : mat_plane;
                 draw.base_color = material->base_color;
+                draw.roughness = material->roughness;
                 if (material->HasTexture()) {
                     draw.texture = LoadMaterialTexture(
                         backend, project_root, material->base_color_texture, object.name,
@@ -317,6 +318,7 @@ std::vector<roe::MeshDraw> BuildSceneDraws(
                         if (material) {
                             // Editor material override wins over the model's own.
                             draw.base_color = material->base_color;
+                            draw.roughness = material->roughness;
                             draw.texture = override_texture;
                         } else {
                             // The model's own material: base color plus its
@@ -376,7 +378,10 @@ std::vector<roe::MeshDraw> BuildSceneDraws(
         if (!drew_model) {
             roe::MeshDraw draw;
             draw.mesh = material ? mat_cube : cube;
-            if (material) draw.base_color = material->base_color;
+            if (material) {
+                draw.base_color = material->base_color;
+                draw.roughness = material->roughness;
+            }
             draw.model = ToArray(world);
             draws.push_back(draw);
             if (draw_object_index) draw_object_index->push_back(i);
