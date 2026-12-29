@@ -127,13 +127,25 @@ unsafe extern "C" {
     // Play session bridge (v0.6 slice 2): native physics Play/Stop.
     fn RoePlay_Create() -> *mut std::ffi::c_void;
     fn RoePlay_Destroy(session: *mut std::ffi::c_void);
-    fn RoePlay_Start(
+    fn RoePlay_StartProject(
         session: *mut std::ffi::c_void,
         scene_json: *const c_char,
         target_id: u64,
+        project_root: *const c_char,
         error: *mut c_char,
         error_capacity: u32,
     ) -> i32;
+    fn RoePlay_DrainScriptLogs(
+        session: *mut std::ffi::c_void,
+        out: *mut c_char,
+        capacity: u32,
+    ) -> u32;
+    fn RoePlay_GetScriptText(
+        session: *mut std::ffi::c_void,
+        name: *const c_char,
+        out: *mut c_char,
+        capacity: u32,
+    ) -> u32;
     fn RoePlay_Step(session: *mut std::ffi::c_void, dt: f32, input_mask: u32) -> i32;
     fn RoePlay_Stop(session: *mut std::ffi::c_void);
     fn RoePlay_GetPositions(
@@ -2390,6 +2402,7 @@ fn physics_play_start(
     state: tauri::State<PlayState>,
     scene_json: String,
     target_id: u64,
+    project_path: String,
 ) -> Result<(), String> {
     let mut guard = state
         .inner
@@ -2405,12 +2418,15 @@ fn physics_play_start(
     let handle = guard.unwrap() as *mut std::ffi::c_void;
     let c_json =
         CString::new(scene_json).map_err(|_| "Scene JSON contains a NUL byte".to_string())?;
-    let mut error = vec![0u8; 512];
+    let c_project = CString::new(project_path)
+        .map_err(|_| "Project path contains a NUL byte".to_string())?;
+    let mut error = vec![0u8; 4096];
     let ok = unsafe {
-        RoePlay_Start(
+        RoePlay_StartProject(
             handle,
             c_json.as_ptr(),
             target_id,
+            c_project.as_ptr(),
             error.as_mut_ptr() as *mut c_char,
             error.len() as u32,
         )
@@ -2449,6 +2465,65 @@ fn physics_play_step(
             position: [xyz[i * 3], xyz[i * 3 + 1], xyz[i * 3 + 2]],
         })
         .collect())
+}
+
+#[derive(Serialize)]
+struct PlayScriptText {
+    name: String,
+    text: String,
+}
+
+#[derive(Serialize)]
+struct PlayScriptState {
+    logs: Vec<String>,
+    texts: Vec<PlayScriptText>,
+}
+
+/// Script console lines and script-written object texts since last call.
+#[tauri::command]
+fn physics_play_script_state(
+    state: tauri::State<PlayState>,
+    text_names: Vec<String>,
+) -> Result<PlayScriptState, String> {
+    let handle = play_handle(&state)?;
+    let mut buffer = vec![0u8; 16384];
+    unsafe {
+        RoePlay_DrainScriptLogs(
+            handle,
+            buffer.as_mut_ptr() as *mut c_char,
+            buffer.len() as u32,
+        )
+    };
+    let joined = String::from_utf8_lossy(&buffer)
+        .trim_end_matches('\0')
+        .to_string();
+    let logs = if joined.is_empty() {
+        Vec::new()
+    } else {
+        joined.lines().map(|line| line.to_string()).collect()
+    };
+    let mut texts = Vec::new();
+    for name in text_names {
+        let Ok(c_name) = CString::new(name.clone()) else {
+            continue;
+        };
+        let mut text_buffer = vec![0u8; 1024];
+        unsafe {
+            RoePlay_GetScriptText(
+                handle,
+                c_name.as_ptr(),
+                text_buffer.as_mut_ptr() as *mut c_char,
+                text_buffer.len() as u32,
+            )
+        };
+        texts.push(PlayScriptText {
+            name,
+            text: String::from_utf8_lossy(&text_buffer)
+                .trim_end_matches('\0')
+                .to_string(),
+        });
+    }
+    Ok(PlayScriptState { logs, texts })
 }
 
 #[tauri::command]
@@ -2499,6 +2574,7 @@ fn main() {
             launch_native_viewport,
             physics_play_start,
             physics_play_step,
+            physics_play_script_state,
             physics_play_stop
         ])
         .run(tauri::generate_context!())

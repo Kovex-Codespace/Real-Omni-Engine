@@ -5,11 +5,28 @@
 // copy; stopping discards the copy, so the editor's document is never
 // mutated by play. Input drives one target body (the editor's selected
 // dynamic object when given, otherwise the first dynamic body).
+//
+// v0.7 finishing slice: objects carrying a "script" field
+// (Scripts/<name>.omni) are transpiled to C++ at Play start, compiled
+// into a shared library with the system C++ compiler, loaded, and run
+// each Step against the physics document. Script errors carry the
+// original .omni line. `play sound "hit.wav"` resolves inside the
+// project Assets/ folder through the audio foundation; no audio
+// device means silent playback, not a crash. Stop destroys the
+// scripts, stops all sound, and unloads the library. Dynamic script
+// compilation currently needs a POSIX host (Linux/macOS) with a C++
+// compiler and the engine scripting header reachable (ROE_OMNI_INCLUDE,
+// or an engine/ tree above the project or working directory); other
+// hosts get a clear Play-start error instead of a silent no-op.
+#include "roe_audio.h"
+#include "roe_omni.h"
 #include "roe_physics.h"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -55,6 +72,10 @@ class PlaySession {
 public:
     bool Start(const SceneDocument& document, std::uint64_t input_target_id,
                std::string& error);
+    // project_root is the folder holding Scenes/, Scripts/ and Assets/.
+    // Required when the scene attaches .omni scripts or plays sounds.
+    bool Start(const SceneDocument& document, std::uint64_t input_target_id,
+               const std::string& project_root, std::string& error);
     bool Step(float dt, const PlayInput& input) noexcept;
     void Stop() noexcept;
     bool IsPlaying() const noexcept { return playing_; }
@@ -62,9 +83,34 @@ public:
     std::uint64_t InputTargetId() const noexcept { return input_target_id_; }
     const SceneDocument& Document() const noexcept { return document_; }
     std::vector<PlayBodyPosition> Positions() const;
+    bool HasScripts() const noexcept { return has_scripts_; }
+    // Script log lines since the last drain (editor console).
+    std::vector<std::string> DrainScriptLogs();
+    // Last script runtime error ("Scripts/game.omni line 12: ..."), or
+    // empty. Step keeps returning true after a script error so physics
+    // play does not freeze; the script host stops updating.
+    const std::string& ScriptError() const noexcept { return script_error_; }
+    // Current text of a named object as scripts left it (ScoreText).
+    std::string ScriptTextOf(const std::string& name) const;
+    std::size_t ActiveSoundVoices() const;
 
 private:
+    bool LoadScripts(const std::string& project_root, std::string& error);
+    void SyncDocumentToHost();
+    void SyncHostToDocumentAndPhysics();
+    void ReleaseScripts() noexcept;
+
     SceneDocument document_{};
+    omni::Host host_{};
+    std::unique_ptr<AudioEngine> audio_;
+    std::map<std::string, SoundId> sounds_;
+    std::string project_root_;
+    std::string script_error_;
+    std::string script_temp_dir_;
+    std::vector<void*> script_libraries_;
+    bool has_scripts_ = false;
+    bool scripts_failed_ = false;
+    PlayInput previous_input_{};
     PhysicsWorld world_{};
     bool playing_ = false;
     std::optional<std::size_t> input_index_;

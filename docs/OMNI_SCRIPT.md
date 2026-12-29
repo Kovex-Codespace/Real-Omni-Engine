@@ -17,10 +17,16 @@ What now exists: a transpiler from Omni Script to C++
 input, events, hit/leave), CLI check/build (`roe script check
 <file.omni>`, `roe script build <file.omni>`), and a proof game script
 (`examples/pin-push/Scripts/game.omni`) that runs the pin-push score
-and win rule through the host. What does **not** exist yet: editor and
-native-play wiring. Pressing play in the editor does not compile or run
-a `.omni` script yet — there is no dynamic compile on play in this
-slice — so a script running on a real game screen is still to come.
+and win rule through the host. Pressing Play in the editor now
+transpiles each attached `.omni` script to C++, compiles it with the
+system C++ compiler, loads it, and runs it against the play physics;
+script errors show the original `.omni` line, script `log` lines reach
+the editor console, and Stop destroys the scripts and stops all sound.
+Dynamic Play compilation needs a POSIX host (Linux/macOS) with a C++
+compiler and the engine scripting header reachable
+(`ROE_OMNI_INCLUDE`); Windows Play scripts are not wired yet and fail
+with a clear error instead of silently doing nothing. A script running
+on a real game screen and real speakers are still unverified.
 Two honest limits of this slice are written where they belong below:
 `wait` is recorded but does not block, and hit detection is a centre
 distance approximation, not physics contact.
@@ -356,6 +362,7 @@ reports, and a small one can report before it looks touching.
 ```
 ScoreText.text = "Score {score} / 6"
 play animation "run" on Player
+play sound "hit.wav"
 push Player forward by speed * time passed
 make Player visible
 make Player invisible
@@ -364,7 +371,11 @@ log "hit"
 
 Assigning to an object's `.text` changes the text it shows. `push X
 forward by N` moves X along the way it faces. `log` writes a line to
-the log.
+the log. `play sound "hit.wav"` plays a WAV from the project `Assets/`
+folder (added with the v0.7 Play wiring, pending the author's review
+of the wording); a missing or broken file is an error at that script
+line, and a machine with no audio device stays silent instead of
+crashing.
 
 ### Leaving a loop early
 
@@ -431,8 +442,7 @@ editor implementation:
   editor side is not wired yet).
 - Reserved-word list, beyond the decisions above.
 - Real `wait` (suspend and resume), real physics contact for
-  `on hit` / `on leave`, and compiling and running scripts when play
-  is pressed in the editor or the native player.
+  `on hit` / `on leave`, and Windows dynamic Play compilation.
 
 ## Sample
 

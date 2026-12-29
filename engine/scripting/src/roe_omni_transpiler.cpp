@@ -303,7 +303,15 @@ public:
                ">();\n";
         out += "    host.Attach(owner, script);\n";
         out += "}\n\n";
-        out += "} // namespace roe::omni::generated\n";
+        out += "} // namespace roe::omni::generated\n\n";
+        // C entry point so Play can load the compiled script as a
+        // shared library and register it without knowing the mangled
+        // C++ name.
+        out += "extern \"C\" void RoeOmniRegister_" + stem_ +
+               "(void* host, const char* owner) {\n";
+        out += "    roe::omni::generated::Register" + stem_ +
+               "(*static_cast<roe::omni::Host*>(host), owner ? owner : \"\");\n";
+        out += "}\n";
         return out;
     }
 
@@ -1738,6 +1746,13 @@ private:
             return;
         }
         if (word == "play") {
+            if (parser.EatIdent("sound")) {
+                Expr reference = parser.ParseExpr();
+                parser.ExpectEnd("write: play sound \"hit.wav\"");
+                emit("host_->PlaySound(" + reference.code + ", " +
+                     std::to_string(line) + ");");
+                return;
+            }
             parser.ExpectIdent("animation",
                                "write: play animation \"run\" on Player");
             const Token* name_tok = parser.Peek();

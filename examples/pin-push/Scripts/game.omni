@@ -38,3 +38,4 @@ on update:
 
 on hit other:
     log "hit"
+    play sound "hit.wav"

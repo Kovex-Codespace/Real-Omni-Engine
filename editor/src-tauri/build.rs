@@ -116,14 +116,29 @@ fn main() {
         .flag_if_supported("/utf-8")
         .include("../../engine/scene/include")
         .include("../../engine/physics/include")
+        .include("../../engine/scripting/include")
+        .include("../../engine/audio/include")
         .file("../../engine/scene/src/roe_scene.cpp")
         .file("../../engine/scene/src/roe_material.cpp")
+        .file("../../engine/scene/src/roe_animation.cpp")
         .file("../../engine/scene/src/roe_scene_document.cpp")
         .file("../../engine/scene/src/roe_scene_c_api.cpp")
         .file("../../engine/physics/src/roe_physics.cpp")
         .file("../../engine/physics/src/roe_play.cpp")
         .file("../../engine/physics/src/roe_play_c_api.cpp")
+        .file("../../engine/scripting/src/roe_omni_host.cpp")
+        .file("../../engine/scripting/src/roe_omni_transpiler.cpp")
+        .file("../../engine/audio/src/roe_audio.cpp")
+        .file("../../engine/audio/src/roe_audio_c_api.cpp")
         .compile("roe_scene_native");
+    // Play scripts are compiled to a shared library at Play time and
+    // resolve engine symbols from this process, so export them.
+    #[cfg(target_os = "linux")]
+    println!("cargo:rustc-link-arg=-rdynamic");
+    #[cfg(target_os = "macos")]
+    println!("cargo:rustc-link-arg=-Wl,-export_dynamic");
+    #[cfg(unix)]
+    println!("cargo:rustc-link-lib=dl");
     for path in [
         "../../engine/scene/include/roe_scene.h",
         "../../engine/scene/include/roe_scene_c_api.h",
@@ -140,6 +155,11 @@ fn main() {
         "../../engine/physics/src/roe_play.cpp",
         "../../engine/physics/include/roe_play_c_api.h",
         "../../engine/physics/src/roe_play_c_api.cpp",
+        "../../engine/scripting/include/roe_omni.h",
+        "../../engine/scripting/src/roe_omni_host.cpp",
+        "../../engine/scripting/src/roe_omni_transpiler.cpp",
+        "../../engine/audio/include/roe_audio.h",
+        "../../engine/audio/src/roe_audio.cpp",
         "../../engine/assets/include/roe_assets_c_api.h",
         "../../engine/assets/include/roe_asset_importer.h",
         "../../engine/assets/include/roe_model_scene.h",
