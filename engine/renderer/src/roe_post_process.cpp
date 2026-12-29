@@ -194,13 +194,30 @@ PostProcessSettings DefaultPostProcessSettings(RuntimeProfile profile) noexcept 
         settings.bloom.intensity = 0.7f;
         settings.bloom.threshold = 0.75f;
         settings.bloom.radius = 6.0f;
-        settings.height_fog.enabled = true;
+        // Height fog stays off in Recommended: volumetric fog replaces it,
+        // so the two fogs never stack (double fog). Values remain as the
+        // starting point if a caller explicitly enables height fog instead.
+        settings.height_fog.enabled = false;
         settings.height_fog.color = {0.62f, 0.70f, 0.80f};
         settings.height_fog.density = 0.015f;
         settings.height_fog.height_falloff = 0.35f;
         settings.height_fog.base_height = 0.0f;
         settings.height_fog.start_distance = 5.0f;
         settings.height_fog.max_opacity = 0.8f;
+        // Volumetric fog on with conservative values: visible air and light
+        // shafts, capped so the frame is not washed white.
+        settings.volumetric_fog.enabled = true;
+        settings.volumetric_fog.color = {0.62f, 0.70f, 0.80f};
+        settings.volumetric_fog.density = 0.02f;
+        settings.volumetric_fog.height_falloff = 0.35f;
+        settings.volumetric_fog.base_height = 0.0f;
+        settings.volumetric_fog.anisotropy = 0.6f;
+        settings.volumetric_fog.intensity = 0.35f;
+        settings.volumetric_fog.start_distance = 2.0f;
+        settings.volumetric_fog.max_distance = 80.0f;
+        settings.volumetric_fog.max_opacity = 0.75f;
+        settings.volumetric_fog.steps = 16;
+        settings.volumetric_fog.light_direction = {0.4f, 0.8f, 0.3f};
         settings.gtao.enabled = true;
         settings.gtao.radius = 0.5f;
         settings.gtao.intensity = 1.0f;
@@ -217,6 +234,7 @@ PostProcessSettings DefaultPostProcessSettings(RuntimeProfile profile) noexcept 
         // shadows stay off.
         settings.bloom.enabled = false;
         settings.height_fog.enabled = false;
+        settings.volumetric_fog.enabled = false;
         settings.gtao.enabled = false;
         settings.contact_shadow.enabled = false;
     }
@@ -251,6 +269,37 @@ bool ValidatePostProcessSettings(const PostProcessSettings& settings,
         return fail("height fog start distance must be finite and in [0, 100000]");
     if (!Finite(f.max_opacity) || f.max_opacity < 0.0f || f.max_opacity > 1.0f)
         return fail("height fog max opacity must be finite and in [0, 1]");
+    const VolumetricFogSettings& v = settings.volumetric_fog;
+    for (float channel : v.color) {
+        if (!Finite(channel) || channel < 0.0f || channel > 1.0f)
+            return fail("volumetric fog color channels must be finite and in [0, 1]");
+    }
+    if (!Finite(v.density) || v.density < 0.0f || v.density > 1.0f)
+        return fail("volumetric fog density must be finite and in [0, 1]");
+    if (!Finite(v.height_falloff) || v.height_falloff < 0.0f || v.height_falloff > 10.0f)
+        return fail("volumetric fog height falloff must be finite and in [0, 10]");
+    if (!Finite(v.base_height) || v.base_height < -10000.0f || v.base_height > 10000.0f)
+        return fail("volumetric fog base height must be finite and in [-10000, 10000]");
+    if (!Finite(v.anisotropy) || v.anisotropy < -0.9f || v.anisotropy > 0.9f)
+        return fail("volumetric fog anisotropy must be finite and in [-0.9, 0.9]");
+    if (!Finite(v.intensity) || v.intensity < 0.0f || v.intensity > 4.0f)
+        return fail("volumetric fog intensity must be finite and in [0, 4]");
+    if (!Finite(v.start_distance) || v.start_distance < 0.0f || v.start_distance > 100000.0f)
+        return fail("volumetric fog start distance must be finite and in [0, 100000]");
+    if (!Finite(v.max_distance) || v.max_distance < 1.0f || v.max_distance > 100000.0f)
+        return fail("volumetric fog max distance must be finite and in [1, 100000]");
+    if (!Finite(v.max_opacity) || v.max_opacity < 0.0f || v.max_opacity > 1.0f)
+        return fail("volumetric fog max opacity must be finite and in [0, 1]");
+    if (v.steps < 4 || v.steps > 32)
+        return fail("volumetric fog steps must be in [4, 32]");
+    double light_length_sq = 0.0;
+    for (float channel : v.light_direction) {
+        if (!Finite(channel) || channel < -1.0f || channel > 1.0f)
+            return fail("volumetric fog light direction channels must be finite and in [-1, 1]");
+        light_length_sq += static_cast<double>(channel) * channel;
+    }
+    if (light_length_sq <= 1e-6)
+        return fail("volumetric fog light direction must be non-zero");
     const GtaoSettings& g = settings.gtao;
     if (!Finite(g.radius) || g.radius < 0.01f || g.radius > 10.0f)
         return fail("GTAO radius must be finite and in [0.01, 10]");
@@ -293,6 +342,7 @@ bool ResolvePostProcessSettings(const PostProcessSettings& requested,
     resolved = requested;
     if (profile == RuntimeProfile::FastTest) {
         resolved.bloom.enabled = false;
+        resolved.volumetric_fog.enabled = false;
         resolved.gtao.enabled = false;
         resolved.contact_shadow.enabled = false;
     }
@@ -327,6 +377,23 @@ bool SerializePostProcessSettings(const PostProcessSettings& settings,
     out += ", \"startDistance\": " + FormatFloat(f.start_distance);
     out += ", \"maxOpacity\": " + FormatFloat(f.max_opacity);
     out += "},\n";
+    const VolumetricFogSettings& v = settings.volumetric_fog;
+    out += "  \"volumetricFog\": {\"enabled\": ";
+    out += v.enabled ? "true" : "false";
+    out += ", \"color\": [" + FormatFloat(v.color[0]) + ", " +
+           FormatFloat(v.color[1]) + ", " + FormatFloat(v.color[2]) + "]";
+    out += ", \"density\": " + FormatFloat(v.density);
+    out += ", \"heightFalloff\": " + FormatFloat(v.height_falloff);
+    out += ", \"baseHeight\": " + FormatFloat(v.base_height);
+    out += ", \"anisotropy\": " + FormatFloat(v.anisotropy);
+    out += ", \"intensity\": " + FormatFloat(v.intensity);
+    out += ", \"startDistance\": " + FormatFloat(v.start_distance);
+    out += ", \"maxDistance\": " + FormatFloat(v.max_distance);
+    out += ", \"maxOpacity\": " + FormatFloat(v.max_opacity);
+    out += ", \"steps\": " + std::to_string(v.steps);
+    out += ", \"lightDirection\": [" + FormatFloat(v.light_direction[0]) + ", " +
+           FormatFloat(v.light_direction[1]) + ", " +
+           FormatFloat(v.light_direction[2]) + "]},\n";
     const GtaoSettings& g = settings.gtao;
     out += "  \"gtao\": {\"enabled\": ";
     out += g.enabled ? "true" : "false";
@@ -419,6 +486,63 @@ bool ParsePostProcessSettings(const std::string& text,
                     parsed.height_fog.color[i] =
                         static_cast<float>(color->items[i].number);
                 }
+            }
+        }
+    }
+    if (const Json* fog = root.Find("volumetricFog")) {
+        if (fog->kind != Json::Kind::Object && fog->kind != Json::Kind::Null) {
+            if (error) *error = "post-process volumetricFog must be an object";
+            return false;
+        }
+        if (fog->kind == Json::Kind::Object) {
+            auto& v = parsed.volumetric_fog;
+            if (!ReadBool(fog->Find("enabled"), v.enabled,
+                          "volumetricFog.enabled", read_error) ||
+                !ReadFloat(fog->Find("density"), v.density,
+                           "volumetricFog.density", read_error) ||
+                !ReadFloat(fog->Find("heightFalloff"), v.height_falloff,
+                           "volumetricFog.heightFalloff", read_error) ||
+                !ReadFloat(fog->Find("baseHeight"), v.base_height,
+                           "volumetricFog.baseHeight", read_error) ||
+                !ReadFloat(fog->Find("anisotropy"), v.anisotropy,
+                           "volumetricFog.anisotropy", read_error) ||
+                !ReadFloat(fog->Find("intensity"), v.intensity,
+                           "volumetricFog.intensity", read_error) ||
+                !ReadFloat(fog->Find("startDistance"), v.start_distance,
+                           "volumetricFog.startDistance", read_error) ||
+                !ReadFloat(fog->Find("maxDistance"), v.max_distance,
+                           "volumetricFog.maxDistance", read_error) ||
+                !ReadFloat(fog->Find("maxOpacity"), v.max_opacity,
+                           "volumetricFog.maxOpacity", read_error) ||
+                !ReadInt(fog->Find("steps"), v.steps,
+                         "volumetricFog.steps", read_error)) {
+                if (error) *error = read_error;
+                return false;
+            }
+            auto read_vec3 = [&](const char* key, std::array<float, 3>& target) {
+                const Json* node = fog->Find(key);
+                if (!node) return true;
+                if (node->kind != Json::Kind::Array || node->items.size() != 3) {
+                    if (error)
+                        *error = std::string("volumetricFog.") + key +
+                                 " must be an array of 3 numbers";
+                    return false;
+                }
+                for (std::size_t i = 0; i < 3; ++i) {
+                    if (node->items[i].kind != Json::Kind::Number ||
+                        !std::isfinite(node->items[i].number)) {
+                        if (error)
+                            *error = std::string("volumetricFog.") + key +
+                                     " entries must be finite numbers";
+                        return false;
+                    }
+                    target[i] = static_cast<float>(node->items[i].number);
+                }
+                return true;
+            };
+            if (!read_vec3("color", v.color) ||
+                !read_vec3("lightDirection", v.light_direction)) {
+                return false;
             }
         }
     }
@@ -538,6 +662,82 @@ float EvaluateHeightFogFactor(float height, float distance,
     const float effective_distance = std::max(distance - settings.start_distance, 0.0f);
     const float factor = 1.0f - std::exp(-density_at_height * effective_distance);
     return std::clamp(factor, 0.0f, settings.max_opacity);
+}
+
+VolumetricFogSample EvaluateVolumetricFog(
+    const std::array<float, 3>& camera_position,
+    const std::array<float, 3>& ray_direction, float distance,
+    const VolumetricFogSettings& settings) noexcept {
+    VolumetricFogSample sample{};
+    if (!settings.enabled || settings.density <= 0.0f ||
+        settings.intensity <= 0.0f || settings.max_opacity <= 0.0f)
+        return sample;
+    for (float c : camera_position)
+        if (!Finite(c)) return sample;
+    for (float c : ray_direction)
+        if (!Finite(c)) return sample;
+    if (!Finite(distance) || distance <= 0.0f) return sample;
+    const float dir_length = std::sqrt(ray_direction[0] * ray_direction[0] +
+                                       ray_direction[1] * ray_direction[1] +
+                                       ray_direction[2] * ray_direction[2]);
+    const float light_length =
+        std::sqrt(settings.light_direction[0] * settings.light_direction[0] +
+                  settings.light_direction[1] * settings.light_direction[1] +
+                  settings.light_direction[2] * settings.light_direction[2]);
+    if (dir_length <= 1e-6f || light_length <= 1e-6f) return sample;
+    std::array<float, 3> dir{};
+    std::array<float, 3> light{};
+    for (int i = 0; i < 3; ++i) {
+        dir[i] = ray_direction[i] / dir_length;
+        light[i] = settings.light_direction[i] / light_length;
+    }
+    // Henyey-Greenstein phase: looking toward the light (cos_theta near 1
+    // with forward anisotropy) scatters far more light into the ray, which
+    // is what makes shafts. Normalized so g = 0 gives a phase of 1.
+    const float cos_theta =
+        std::clamp(dir[0] * light[0] + dir[1] * light[1] + dir[2] * light[2],
+                   -1.0f, 1.0f);
+    const float g = std::clamp(settings.anisotropy, -0.9f, 0.9f);
+    const float denom = 1.0f + g * g - 2.0f * g * cos_theta;
+    const float phase =
+        (1.0f - g * g) / std::max(denom * std::sqrt(std::max(denom, 1e-6f)), 1e-6f);
+    // Soft-cap the phase so looking straight at the light glows instead of
+    // blowing the frame to white.
+    const float phase_capped = phase / (1.0f + 0.35f * phase);
+
+    const float far_distance = std::min(distance, settings.max_distance);
+    const float near_distance = std::min(settings.start_distance, far_distance);
+    if (far_distance <= near_distance) return sample;
+    const int steps = std::clamp(settings.steps, 4, 32);
+    const float step_length = (far_distance - near_distance) / steps;
+    float transmittance = 1.0f;
+    std::array<float, 3> inscatter{0.0f, 0.0f, 0.0f};
+    for (int i = 0; i < steps; ++i) {
+        const float t = near_distance + (i + 0.5f) * step_length;
+        const float height = camera_position[1] + dir[1] * t;
+        const float above_base = std::max(height - settings.base_height, 0.0f);
+        const float density = settings.density *
+                              std::exp(-settings.height_falloff * above_base);
+        if (density <= 0.0f) continue;
+        const float step_transmittance = std::exp(-density * step_length);
+        const float scattered = (1.0f - step_transmittance) * transmittance;
+        for (int c = 0; c < 3; ++c)
+            inscatter[c] += settings.color[c] * scattered;
+        transmittance *= step_transmittance;
+        if (transmittance < 0.01f) break;
+    }
+    // Cap total opacity so distant geometry keeps some contrast.
+    const float min_transmittance = 1.0f - settings.max_opacity;
+    if (transmittance < min_transmittance) {
+        const float scale = (1.0f - min_transmittance) /
+                            std::max(1.0f - transmittance, 1e-6f);
+        for (float& c : inscatter) c *= scale;
+        transmittance = min_transmittance;
+    }
+    const float strength = settings.intensity * phase_capped;
+    for (int c = 0; c < 3; ++c) sample.inscatter[c] = inscatter[c] * strength;
+    sample.transmittance = transmittance;
+    return sample;
 }
 
 bool ApplyBloomToImage(ImageData& image, const BloomSettings& settings) noexcept {

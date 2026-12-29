@@ -31,6 +31,30 @@ struct HeightFogSettings {
     float max_opacity = 0.8f; // [0, 1]
 };
 
+// Volumetric fog: a short raymarch through height-attenuated air between
+// the camera and the scene depth, with Henyey-Greenstein forward scattering
+// toward the key light so light shafts and aerial perspective appear without
+// washing the frame white (inscatter is capped by max_opacity and a soft
+// intensity curve). Composite order is contact shadows -> GTAO ->
+// volumetric fog -> bloom -> ACES, and bloom samples the fogged image.
+// Recommended enables volumetric fog instead of height fog so the two
+// never stack. Fast Test always forces it off.
+struct VolumetricFogSettings {
+    bool enabled = false;
+    std::array<float, 3> color{0.62f, 0.70f, 0.80f};
+    float density = 0.02f; // [0, 1]
+    float height_falloff = 0.35f; // [0, 10]
+    float base_height = 0.0f; // [-10000, 10000]
+    float anisotropy = 0.6f; // Henyey-Greenstein g, [-0.9, 0.9]
+    float intensity = 0.35f; // inscatter strength, [0, 4]
+    float start_distance = 2.0f; // [0, 100000]
+    float max_distance = 80.0f; // raymarch far limit, [1, 100000]
+    float max_opacity = 0.75f; // [0, 1]
+    int steps = 16; // raymarch steps, [4, 32]
+    // Direction TO the key light, world space (finite, [-1, 1], non-zero).
+    std::array<float, 3> light_direction{0.4f, 0.8f, 0.3f};
+};
+
 // GTAO: screen-space ambient occlusion from the scene depth buffer. The
 // Vulkan composite pass reconstructs world positions from depth and darkens
 // contacted surfaces; the CPU helper is an image-space reference for tests.
@@ -58,6 +82,7 @@ struct ContactShadowSettings {
 struct PostProcessSettings {
     BloomSettings bloom{};
     HeightFogSettings height_fog{};
+    VolumetricFogSettings volumetric_fog{};
     GtaoSettings gtao{};
     ContactShadowSettings contact_shadow{};
 };
@@ -96,6 +121,21 @@ bool SavePostProcessSettingsFile(const std::string& path,
 // height and distance are in world units.
 float EvaluateHeightFogFactor(float height, float distance,
                               const HeightFogSettings& settings) noexcept;
+
+// CPU reference for the volumetric fog raymarch (the Vulkan composite
+// shader mirrors this math). camera_position and ray_direction are world
+// space (direction need not be normalized); distance is the scene depth
+// along the ray. Returns the inscattered light to ADD and the transmittance
+// to multiply the scene color by: result = scene * transmittance + inscatter.
+// Disabled or invalid input returns zero inscatter and transmittance 1.
+struct VolumetricFogSample {
+    std::array<float, 3> inscatter{0.0f, 0.0f, 0.0f};
+    float transmittance = 1.0f;
+};
+VolumetricFogSample EvaluateVolumetricFog(
+    const std::array<float, 3>& camera_position,
+    const std::array<float, 3>& ray_direction, float distance,
+    const VolumetricFogSettings& settings) noexcept;
 
 // CPU reference bloom over an RGBA8 image, used for tests and offline image
 // passes. Returns immediately without touching pixels when bloom is disabled.
