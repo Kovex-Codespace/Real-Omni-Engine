@@ -200,7 +200,20 @@ logic, not a shown pane.
 The macOS CI job also runs `roe_metal_screenshot`, which renders the
 viewport demo scene offscreen at Recommended and uploads
 `metal-screenshot.png` as the `metal-screenshot` artifact — a picture a
-human can look at, still not a shown window. On Linux the embedded
+human can look at, still not a shown window.
+
+Judging fog/shadow quality needs a stronger fixture than the demo:
+`roe_metal_screenshot --scene fog-shadow-test --compare out.png`
+renders five dark pillars and a beam against a dark back wall with
+deliberately strong warm fog (light from the upper right behind the
+pillars, fog starting behind the pillar plane) as one labeled
+3-panel image — fog off / fog on with shadow occlusion off / fog on
+with it on — so shafts being cut by geometry is visible at a glance.
+The strong settings are a test fixture (`FogShadowTestQuality`), not
+shipping defaults; the conservative Recommended fog remains what
+games get. A CPU-reference render of the same composition exists for
+machines without a Metal device, but only the macOS CI artifact is
+GPU proof. On Linux the embedded
 Vulkan pane additionally needs the X11 development headers at build
 time; without them (headless CI) the named-reason stub is built
 instead, in both CMake and the editor build.

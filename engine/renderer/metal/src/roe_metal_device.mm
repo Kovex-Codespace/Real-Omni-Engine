@@ -1048,10 +1048,20 @@ MetalFrame RenderMetalScene(std::uint32_t width, std::uint32_t height,
                             const std::array<float, 16>& view_projection,
                             const std::array<float, 3>& camera_position,
                             RuntimeProfile profile) {
+    return RenderMetalScene(width, height, clear, draws, draw_count,
+                            view_projection, camera_position,
+                            ResolveMetalQuality(profile));
+}
+
+MetalFrame RenderMetalScene(std::uint32_t width, std::uint32_t height,
+                            MetalColor clear, const MetalMeshDraw* draws,
+                            std::uint32_t draw_count,
+                            const std::array<float, 16>& view_projection,
+                            const std::array<float, 3>& camera_position,
+                            const MetalQualitySettings& quality) {
     MetalFrame frame{};
     frame.width = width;
     frame.height = height;
-    const MetalQualitySettings quality = ResolveMetalQuality(profile);
     if (!IsValidMetalSceneRequest(width, height, clear, draws, draw_count,
                                   view_projection, camera_position,
                                   quality)) {
