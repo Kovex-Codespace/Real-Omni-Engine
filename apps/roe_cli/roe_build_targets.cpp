@@ -16,15 +16,47 @@ bool Write(const fs::path& p,const std::string& body,std::string& error){
  std::ofstream out(p,std::ios::binary); if(!out){error="cannot write "+p.string();return false;}
  out<<body; if(!out){error="cannot write "+p.string();return false;} return true;
 }
-std::string ProjectName(const fs::path& project){
+std::string ReadAll(const fs::path& p){
+ std::ifstream in(p); if(!in)return "";
+ return std::string((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+}
+// Minimal string-field reader for project.roe; the export path only needs
+// "name" and "startScene", and a full JSON parser would be dead weight here.
+std::string JsonField(const fs::path& project,const std::string& key){
  for(const char* f:{"project.roe","project.roe.json"}){
-  std::ifstream in(project/f); if(!in)continue;
-  std::string all((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
-  auto pos=all.find("\"name\""); if(pos==std::string::npos)continue;
-  pos=all.find('"',all.find(':',pos)); if(pos==std::string::npos)continue;
-  auto end=all.find('"',pos+1); if(end!=std::string::npos&&end>pos+1)return all.substr(pos+1,end-pos-1);
+  std::string all=ReadAll(project/f); if(all.empty())continue;
+  auto pos=all.find("\""+key+"\""); if(pos==std::string::npos)continue;
+  auto colon=all.find(':',pos); if(colon==std::string::npos)continue;
+  pos=all.find('"',colon); if(pos==std::string::npos)continue;
+  std::string value;
+  for(std::size_t i=pos+1;i<all.size();++i){
+   if(all[i]=='\\'&&i+1<all.size()){value+=all[++i];continue;}
+   if(all[i]=='"')return value;
+   value+=all[i];
+  }
  }
+ return "";
+}
+std::string ProjectName(const fs::path& project){
+ std::string name=JsonField(project,"name");
+ if(!name.empty())return name;
  auto n=project.filename().string(); return n.empty()?"MyGame":n;
+}
+// The entry scene every target launches. It must stay inside the project:
+// an escaping or missing startScene fails the export instead of shipping a
+// tree that cannot start.
+bool StartScene(const fs::path& project,std::string& scene,std::string& error){
+ scene=JsonField(project,"startScene");
+ if(scene.empty())scene="Scenes/Main.rsc";
+ fs::path rel(scene);
+ bool escapes=rel.is_absolute();
+ for(const auto& part:rel)if(part=="..")escapes=true;
+ if(escapes){error="startScene escapes the project: "+scene;return false;}
+ std::error_code ec;
+ if(!fs::is_regular_file(project/rel,ec)){
+  error="startScene not found: "+scene;return false;}
+ scene=rel.generic_string();
+ return true;
 }
 bool CopyProject(const fs::path& project,const fs::path& dest,std::string& error){
  std::error_code ec; fs::create_directories(dest,ec);
@@ -39,36 +71,149 @@ bool CopyProject(const fs::path& project,const fs::path& dest,std::string& error
  }
  return true;
 }
-std::string Manifest(BuildTarget t,const std::string& name){
- return "{\n  \"format\": \"roe-build-manifest\",\n  \"version\": 1,\n  \"game\": \""+JsonEsc(name)+
-        "\",\n  \"target\": \""+BuildTargetName(t)+"\",\n  \"status\": \""+BuildTargetStatus(t)+
-        "\",\n  \"note\": \"Generated build tree. Status is honest: skeleton/generate-only targets do not produce a finished app yet.\"\n}\n";
+bool CopyTree(const fs::path& from,const fs::path& to,std::string& error){
+ std::error_code ec; fs::create_directories(to,ec);
+ fs::copy(from,to,fs::copy_options::recursive|fs::copy_options::overwrite_existing,ec);
+ if(ec){error="cannot copy "+from.string()+": "+ec.message();return false;}
+ return true;
 }
-std::string DesktopPlan(BuildTarget t,const std::string& name){
- std::string os=t==BuildTarget::Linux?"Linux":t==BuildTarget::Windows?"Windows":"macOS";
- return "# "+name+" for "+os+"\n\nBuild the engine and CLI on "+os+", then run the game:\n\n"
-  "```sh\ncmake -S <engine> -B build -DCMAKE_BUILD_TYPE=Release -DROE_ENABLE_VULKAN=ON\n"
-  "cmake --build build --target roe roe_native_viewport\n"
-  "./build/roe check Scenes/Main.rsc --project .\n```\n\n"
-  "Status: "+BuildTargetStatus(t)+". On-screen display on real "+os+" hardware is not proven by a build alone.\n";
+std::vector<std::string> GameFiles(const fs::path& game){
+ std::vector<std::string> files; std::error_code ec;
+ for(const auto& entry:fs::recursive_directory_iterator(game,ec)){
+  if(entry.is_regular_file(ec))
+   files.push_back(fs::relative(entry.path(),game,ec).generic_string());
+ }
+ std::sort(files.begin(),files.end());
+ return files;
 }
-bool Android(const fs::path& root,const std::string& name,std::string& e){
+const char* Renderer(BuildTarget t) noexcept{
+ switch(t){
+  case BuildTarget::Linux:case BuildTarget::Windows:return "vulkan";
+  case BuildTarget::Mac:case BuildTarget::IPhone:case BuildTarget::IPad:return "metal";
+  case BuildTarget::Android:return "vulkan-planned";
+  case BuildTarget::Web:return "webgpu-planned";
+ }
+ return "none";
+}
+const char* Architecture(BuildTarget t) noexcept{
+ switch(t){
+  case BuildTarget::Linux:case BuildTarget::Windows:return "x86_64";
+  case BuildTarget::Mac:return "arm64";
+  case BuildTarget::Android:case BuildTarget::IPhone:case BuildTarget::IPad:return "arm64";
+  case BuildTarget::Web:return "wasm32";
+ }
+ return "unknown";
+}
+std::string Artifact(BuildTarget t,const std::string& name){
  std::string id=Ident(name);
+ switch(t){
+  case BuildTarget::Windows:return id+".exe";
+  case BuildTarget::Mac:case BuildTarget::IPhone:case BuildTarget::IPad:return id+".app";
+  case BuildTarget::Android:return id+".apk";
+  case BuildTarget::Web:return "index.html";
+  case BuildTarget::Linux:return id;
+ }
+ return id;
+}
+std::string Manifest(BuildTarget t,const std::string& name,const std::string& scene,
+                     const std::vector<std::string>& files){
+ std::string out="{\n  \"format\": \"roe-build-manifest\",\n  \"version\": 2,\n  \"game\": \""+JsonEsc(name)+
+  "\",\n  \"target\": \""+BuildTargetName(t)+"\",\n  \"status\": \""+BuildTargetStatus(t)+
+  "\",\n  \"renderer\": \""+Renderer(t)+"\",\n  \"architecture\": \""+Architecture(t)+
+  "\",\n  \"artifact\": \""+JsonEsc(Artifact(t,name))+
+  "\",\n  \"entryScene\": \""+JsonEsc(scene)+
+  "\",\n  \"tooling\": {\"node\": \"26\"},\n  \"files\": [";
+ for(std::size_t i=0;i<files.size();++i){
+  if(i)out+=",";
+  out+="\n    \""+JsonEsc(files[i])+"\"";
+ }
+ out+="\n  ],\n  \"note\": \"Generated build tree. Status is honest: skeleton/generate-only targets do not produce a finished app yet.\"\n}\n";
+ return out;
+}
+bool Desktop(const fs::path& root,BuildTarget t,const std::string& name,
+             const std::string& scene,std::string& e){
+ std::string os=t==BuildTarget::Linux?"Linux":t==BuildTarget::Windows?"Windows":"macOS";
+ std::string vulkan=t==BuildTarget::Mac?"OFF":"ON";
+ if(!Write(root/"CMakeLists.txt",
+   "cmake_minimum_required(VERSION 3.20)\nproject("+Ident(name)+"Export CXX)\n"
+   "set(CMAKE_CXX_STANDARD 20)\n"
+   "# Set ROE_ENGINE_DIR to the Real Omni Engine checkout.\n"
+   "if(NOT DEFINED ROE_ENGINE_DIR)\n message(FATAL_ERROR \"Set ROE_ENGINE_DIR to the ROE checkout\")\nendif()\n"
+   "set(ROE_ENABLE_VULKAN "+vulkan+" CACHE BOOL \"\" FORCE)\n"
+   "set(ROE_ENABLE_NATIVE_VIEWPORT ON CACHE BOOL \"\" FORCE)\n"
+   "set(BUILD_TESTING OFF CACHE BOOL \"\" FORCE)\n"
+   "add_subdirectory(${ROE_ENGINE_DIR} roe-engine)\n"
+   "if(TARGET roe)\n install(TARGETS roe RUNTIME DESTINATION .)\nendif()\n"
+   "if(TARGET roe_native_viewport)\n install(TARGETS roe_native_viewport RUNTIME DESTINATION .)\nendif()\n"
+   "install(DIRECTORY game DESTINATION .)\n"
+   "install(FILES roe-build-manifest.json DESTINATION .)\n"
+   "set(CPACK_PACKAGE_NAME \""+Ident(name)+"\")\nset(CPACK_GENERATOR \"ZIP\")\ninclude(CPack)\n",e))return false;
+ if(t==BuildTarget::Windows){
+  if(!Write(root/"run.bat",
+    "@echo off\r\nsetlocal\r\ncd /d %~dp0\r\n"
+    "if exist build\\Release\\roe_native_viewport.exe (\r\n"
+    "  build\\Release\\roe_native_viewport.exe --scene game\\"+scene+" --project game\r\n"
+    ") else (\r\n"
+    "  build\\roe_native_viewport.exe --scene game\\"+scene+" --project game\r\n)\r\n",e))return false;
+ }else{
+  if(!Write(root/"run.sh",
+    "#!/bin/sh\nset -eu\ncd \"$(dirname \"$0\")\"\n"
+    "exec ./build/roe_native_viewport --scene \"game/"+scene+"\" --project game\n",e))return false;
+ }
+ return Write(root/"README.md","# "+name+" for "+os+"\n\n"
+  "```sh\ncmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DROE_ENGINE_DIR=<engine>\n"
+  "cmake --build build --target roe roe_native_viewport\n"
+  "cmake --install build --prefix dist\n```\n\n"
+  "Run the exported game with "+std::string(t==BuildTarget::Windows?"run.bat":"./run.sh")+
+  " (entry scene: game/"+scene+").\n\n"
+  "Status: "+BuildTargetStatus(t)+". Renderer: "+Renderer(t)+
+  ". On-screen display on real "+os+" hardware is not proven by a build alone.\n",e);
+}
+bool Android(const fs::path& root,const std::string& name,const std::string& scene,std::string& e){
+ std::string id=Ident(name); std::string pkg=Lower(id);
+ if(!CopyTree(root/"game",root/"app/src/main/assets/game",e))return false;
  if(!Write(root/"settings.gradle","rootProject.name = \""+id+"\"\ninclude ':app'\n",e))return false;
+ if(!Write(root/"gradle.properties","org.gradle.jvmargs=-Xmx2g\nandroid.useAndroidX=true\n",e))return false;
+ if(!Write(root/"gradle/wrapper/gradle-wrapper.properties",
+   "distributionBase=GRADLE_USER_HOME\ndistributionPath=wrapper/dists\n"
+   "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.7-bin.zip\n"
+   "networkTimeout=10000\nvalidateDistributionUrl=true\nzipStoreBase=GRADLE_USER_HOME\nzipStorePath=wrapper/dists\n",e))return false;
+ if(!Write(root/"local.properties.example","# Copy to local.properties and point at your SDK/NDK.\nsdk.dir=/path/to/Android/sdk\nndk.dir=/path/to/Android/sdk/ndk/26.1.10909125\n",e))return false;
  if(!Write(root/"build.gradle","// ROE Android skeleton. Native engine lib is built with the NDK CMake toolchain;\n// APK packaging/signing is not finished yet.\nplugins { id 'com.android.application' version '8.5.2' apply false }\n",e))return false;
  if(!Write(root/"app/build.gradle",
-   "plugins { id 'com.android.application' }\nandroid {\n namespace 'com.roe."+Lower(id)+"'\n compileSdk 34\n"
-   " defaultConfig { applicationId 'com.roe."+Lower(id)+"' minSdk 26 targetSdk 34 }\n"
+   "plugins { id 'com.android.application' }\n"
+   "// Release signing reads keystore.properties when present; it is never\n"
+   "// generated or committed by ROE. Without it the release build is unsigned.\n"
+   "def keystoreProps = new Properties()\n"
+   "def keystoreFile = rootProject.file('keystore.properties')\n"
+   "if (keystoreFile.exists()) { keystoreFile.withInputStream { keystoreProps.load(it) } }\n"
+   "android {\n namespace 'com.roe."+pkg+"'\n compileSdk 34\n"
+   " defaultConfig { applicationId 'com.roe."+pkg+"' minSdk 26 targetSdk 34 versionCode 1 versionName '0.1.0'\n"
+   "  ndk { abiFilters 'arm64-v8a' } }\n"
+   " signingConfigs { release {\n"
+   "  if (keystoreFile.exists()) {\n"
+   "   storeFile file(keystoreProps['storeFile'])\n"
+   "   storePassword keystoreProps['storePassword']\n"
+   "   keyAlias keystoreProps['keyAlias']\n"
+   "   keyPassword keystoreProps['keyPassword']\n  }\n } }\n"
+   " buildTypes { release { minifyEnabled false signingConfig signingConfigs.release } }\n"
    " externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt' } }\n}\n",e))return false;
  if(!Write(root/"app/src/main/AndroidManifest.xml",
    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n"
-   " <application android:label=\""+JsonEsc(name)+"\">\n  <activity android:name=\".MainActivity\" android:exported=\"true\">\n"
+   " <application android:label=\""+JsonEsc(name)+"\" android:theme=\"@android:style/Theme.NoTitleBar.Fullscreen\">\n"
+   "  <activity android:name=\".MainActivity\" android:exported=\"true\"\n"
+   "   android:screenOrientation=\"sensorLandscape\"\n"
+   "   android:configChanges=\"orientation|screenSize|keyboardHidden\">\n"
    "   <intent-filter><action android:name=\"android.intent.action.MAIN\"/>"
    "   <category android:name=\"android.intent.category.LAUNCHER\"/></intent-filter>\n  </activity>\n </application>\n</manifest>\n",e))return false;
- if(!Write(root/("app/src/main/java/com/roe/"+Lower(id)+"/MainActivity.kt"),
-   "package com.roe."+Lower(id)+"\nimport android.app.Activity\nimport android.os.Bundle\n"
-   "class MainActivity : Activity() {\n companion object { init { System.loadLibrary(\"roe_game\") } }\n"
-   " override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState) }\n}\n",e))return false;
+ if(!Write(root/("app/src/main/java/com/roe/"+pkg+"/MainActivity.kt"),
+   "package com.roe."+pkg+"\nimport android.app.Activity\nimport android.os.Bundle\n"
+   "class MainActivity : Activity() {\n"
+   " companion object { init { System.loadLibrary(\"roe_game\") } }\n"
+   " external fun nativeStart(entryScene: String): Int\n"
+   " override fun onCreate(savedInstanceState: Bundle?) {\n"
+   "  super.onCreate(savedInstanceState)\n"
+   "  nativeStart(\""+JsonEsc(scene)+"\")\n }\n}\n",e))return false;
  if(!Write(root/"app/src/main/cpp/CMakeLists.txt",
    "cmake_minimum_required(VERSION 3.20)\nproject(roe_game CXX)\nset(CMAKE_CXX_STANDARD 20)\n"
    "# Set ROE_ENGINE_DIR to the Real Omni Engine checkout.\n"
@@ -78,52 +223,117 @@ bool Android(const fs::path& root,const std::string& name,std::string& e){
    "add_subdirectory(${ROE_ENGINE_DIR} roe-engine)\nadd_library(roe_game SHARED native_main.cpp)\n"
    "target_link_libraries(roe_game PRIVATE ROE::Core ROE::Scene ROE::Physics ROE::Audio ROE::Scripting)\n",e))return false;
  if(!Write(root/"app/src/main/cpp/native_main.cpp",
-   "// Android entry skeleton: engine libs link, game loop/screen not wired yet.\n"
-   "#include \"roe_api.h\"\nextern \"C\" int RoeGameEntry() { return 0; }\n",e))return false;
- return Write(root/"README.md","# "+name+" for Android\n\nSkeleton only: Gradle + manifest + JNI CMake are generated, "
-   "the native engine libraries cross-compile with the NDK, but a finished signed APK is not produced yet.\n\n"
+   "// Android entry skeleton: engine libs link and the game files ship in\n"
+   "// assets/game, but the game loop/screen are not wired yet.\n"
+   "#include \"roe_api.h\"\n#include <jni.h>\n#include <string>\n"
+   "extern \"C\" int RoeGameEntry(const char* entry_scene) {\n"
+   " (void)entry_scene; return 0;\n}\n"
+   "extern \"C\" JNIEXPORT jint JNICALL\n"
+   "Java_com_roe_"+pkg+"_MainActivity_nativeStart(JNIEnv* env, jobject, jstring entry) {\n"
+   " const char* text = entry ? env->GetStringUTFChars(entry, nullptr) : nullptr;\n"
+   " int result = RoeGameEntry(text ? text : \"\");\n"
+   " if (text) env->ReleaseStringUTFChars(entry, text);\n"
+   " return result;\n}\n",e))return false;
+ return Write(root/"README.md","# "+name+" for Android\n\nSkeleton only: Gradle + manifest + JNI CMake are generated and the game "
+   "files ship under app/src/main/assets/game (entry scene: "+scene+"), the native engine libraries "
+   "cross-compile with the NDK, but a finished signed APK is not produced yet.\n\n"
    "```sh\ncmake -S app/src/main/cpp -B build-android -DROE_ENGINE_DIR=<engine> \\\n"
    "  -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \\\n"
    "  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26\ncmake --build build-android\n```\n",e);
 }
-bool Web(const fs::path& root,const std::string& name,std::string& e){
+bool Web(const fs::path& root,const std::string& name,const std::string& scene,std::string& e){
  if(!Write(root/"index.html",
-   "<!doctype html><meta charset=\"utf-8\"><title>"+JsonEsc(name)+"</title>\n"
+   "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n"
+   "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+   "<title>"+JsonEsc(name)+"</title>\n"
+   "<style>html,body{margin:0;background:#111;color:#eee;font-family:sans-serif}"
+   "#wrap{max-width:960px;margin:0 auto;padding:16px}canvas{width:100%;background:#000}"
+   "#status{opacity:.8}</style></head><body><div id=\"wrap\">\n"
    "<canvas id=\"canvas\" width=\"960\" height=\"540\"></canvas>\n"
-   "<p>ROE Web skeleton: engine core compiles to WebAssembly; rendering/input are not wired yet.</p>\n"
-   "<script src=\"roe_game.js\"></script>\n",e))return false;
+   "<p id=\"status\">ROE Web skeleton: engine core compiles to WebAssembly; rendering/input are not wired yet.</p>\n"
+   "</div><script>\n"
+   "var Module={canvas:document.getElementById('canvas'),\n"
+   " print:function(t){console.log(t)},\n"
+   " printErr:function(t){console.error(t);\n"
+   "  document.getElementById('status').textContent='Error: '+t;}};\n"
+   "</script>\n<script src=\"roe_game.js\"></script>\n</body></html>\n",e))return false;
+ if(!Write(root/"package.json",
+   "{\n  \"name\": \""+Lower(Ident(name))+"-web\",\n  \"private\": true,\n"
+   "  \"engines\": {\"node\": \"26\"},\n"
+   "  \"scripts\": {\"serve\": \"node serve.mjs\"}\n}\n",e))return false;
+ if(!Write(root/"serve.mjs",
+   "// Static server for the exported Web build. Node.js 26, no dependencies:\n"
+   "// the .wasm MIME type and cross-origin isolation headers are the parts a\n"
+   "// plain file:// open cannot provide.\n"
+   "import {createServer} from 'node:http';\n"
+   "import {readFile} from 'node:fs/promises';\n"
+   "import {extname, join, normalize} from 'node:path';\n"
+   "const types={'.html':'text/html','.js':'text/javascript','.wasm':'application/wasm',\n"
+   " '.json':'application/json','.data':'application/octet-stream'};\n"
+   "createServer(async(req,res)=>{\n"
+   " const path=normalize(join('.',req.url==='/'?'index.html':req.url));\n"
+   " if(path.startsWith('..')){res.writeHead(403).end();return;}\n"
+   " try{const body=await readFile(path);\n"
+   "  res.writeHead(200,{'Content-Type':types[extname(path)]||'application/octet-stream',\n"
+   "   'Cross-Origin-Opener-Policy':'same-origin',\n"
+   "   'Cross-Origin-Embedder-Policy':'require-corp'}).end(body);}\n"
+   " catch{res.writeHead(404).end('not found');}\n"
+   "}).listen(8080,()=>console.log('http://localhost:8080'));\n",e))return false;
  if(!Write(root/"CMakeLists.txt",
    "cmake_minimum_required(VERSION 3.20)\nproject(roe_game CXX)\nset(CMAKE_CXX_STANDARD 20)\n"
    "if(NOT DEFINED ROE_ENGINE_DIR)\n message(FATAL_ERROR \"Set ROE_ENGINE_DIR to the ROE checkout\")\nendif()\n"
    "set(ROE_ENABLE_VULKAN OFF CACHE BOOL \"\" FORCE)\nset(ROE_ENABLE_ASSIMP OFF CACHE BOOL \"\" FORCE)\n"
    "set(ROE_ENABLE_NATIVE_VIEWPORT OFF CACHE BOOL \"\" FORCE)\nset(BUILD_TESTING OFF CACHE BOOL \"\" FORCE)\n"
    "add_subdirectory(${ROE_ENGINE_DIR} roe-engine)\nadd_executable(roe_game web_main.cpp)\n"
-   "target_link_libraries(roe_game PRIVATE ROE::Core ROE::Scene ROE::Physics ROE::Scripting)\n",e))return false;
- if(!Write(root/"web_main.cpp","// Web entry skeleton: core links as WASM, canvas rendering not wired yet.\n#include \"roe_api.h\"\nint main(){return 0;}\n",e))return false;
- return Write(root/"README.md","# "+name+" for Web\n\nSkeleton only.\n\n```sh\nemcmake cmake -S . -B build-web -DROE_ENGINE_DIR=<engine>\n"
-   "cmake --build build-web\n```\n",e);
+   "target_link_libraries(roe_game PRIVATE ROE::Core ROE::Scene ROE::Physics ROE::Scripting)\n"
+   "if(EMSCRIPTEN)\n set_target_properties(roe_game PROPERTIES SUFFIX \".js\")\n"
+   " target_link_options(roe_game PRIVATE\n"
+   "  \"SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/game@/game\"\n"
+   "  -sALLOW_MEMORY_GROWTH=1 -sEXIT_RUNTIME=0 -sENVIRONMENT=web)\nendif()\n",e))return false;
+ if(!Write(root/"web_main.cpp",
+   "// Web entry skeleton: core links as WASM and the game files are preloaded\n"
+   "// at /game (entry scene: "+scene+"), canvas rendering not wired yet.\n"
+   "#include \"roe_api.h\"\n#include <cstdio>\n"
+   "int main(){std::printf(\"ROE Web entry: /game/"+scene+"\\n\");return 0;}\n",e))return false;
+ return Write(root/"README.md","# "+name+" for Web\n\nSkeleton only.\n\n```sh\n"
+   "emcmake cmake -S . -B build-web -DROE_ENGINE_DIR=<engine>\n"
+   "cmake --build build-web\ncp build-web/roe_game.js build-web/roe_game.wasm build-web/roe_game.data .\n"
+   "node serve.mjs   # Node.js 26, http://localhost:8080\n```\n",e);
 }
-bool Apple(const fs::path& root,const std::string& name,bool pad,std::string& e){
+bool Apple(const fs::path& root,const std::string& name,const std::string& scene,bool pad,std::string& e){
  std::string id=Ident(name); std::string device=pad?"iPad":"iPhone";
  std::string family=pad?"2":"1";
+ if(!CopyTree(root/"game",root/id/"game",e))return false;
  if(!Write(root/(id+".xcodeproj/project.pbxproj"),
    "// !$*UTF8*$!\n{\n archiveVersion = 1;\n objectVersion = 56;\n objects = {\n"
    "  ROE000000000000000000001 /* "+id+".app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = "+id+".app; sourceTree = BUILT_PRODUCTS_DIR; };\n"
    "  ROE000000000000000000002 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = \"<group>\"; };\n"
-   "  ROE000000000000000000003 = {isa = PBXGroup; children = (ROE000000000000000000002); path = "+id+"; sourceTree = \"<group>\"; };\n"
-   "  ROE000000000000000000004 /* "+id+" */ = {isa = PBXNativeTarget; name = "+id+"; productName = "+id+"; productReference = ROE000000000000000000001; productType = \"com.apple.product-type.application\"; buildConfigurationList = ROE000000000000000000006; buildPhases = (); };\n"
+   "  ROE000000000000000000010 /* game */ = {isa = PBXFileReference; lastKnownFileType = folder; path = game; sourceTree = \"<group>\"; };\n"
+   "  ROE000000000000000000011 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = \"<group>\"; };\n"
+   "  ROE000000000000000000012 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = ROE000000000000000000002; };\n"
+   "  ROE000000000000000000013 /* game in Resources */ = {isa = PBXBuildFile; fileRef = ROE000000000000000000010; };\n"
+   "  ROE000000000000000000014 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (ROE000000000000000000012); runOnlyForDeploymentPostprocessing = 0; };\n"
+   "  ROE000000000000000000015 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (ROE000000000000000000013); runOnlyForDeploymentPostprocessing = 0; };\n"
+   "  ROE000000000000000000003 = {isa = PBXGroup; children = (ROE000000000000000000002, ROE000000000000000000010, ROE000000000000000000011); path = "+id+"; sourceTree = \"<group>\"; };\n"
+   "  ROE000000000000000000004 /* "+id+" */ = {isa = PBXNativeTarget; name = "+id+"; productName = "+id+"; productReference = ROE000000000000000000001; productType = \"com.apple.product-type.application\"; buildConfigurationList = ROE000000000000000000006; buildPhases = (ROE000000000000000000014, ROE000000000000000000015); };\n"
    "  ROE000000000000000000005 = {isa = PBXProject; attributes = {LastUpgradeCheck = 1500;}; buildConfigurationList = ROE000000000000000000007; mainGroup = ROE000000000000000000003; targets = (ROE000000000000000000004); };\n"
    "  ROE000000000000000000006 = {isa = XCConfigurationList; buildConfigurations = (ROE000000000000000000008); defaultConfigurationName = Release; };\n"
    "  ROE000000000000000000007 = {isa = XCConfigurationList; buildConfigurations = (ROE000000000000000000009); defaultConfigurationName = Release; };\n"
-   "  ROE000000000000000000008 = {isa = XCBuildConfiguration; name = Release; buildSettings = {PRODUCT_BUNDLE_IDENTIFIER = com.roe."+Lower(id)+"; TARGETED_DEVICE_FAMILY = \""+family+"\"; IPHONEOS_DEPLOYMENT_TARGET = 16.0; SWIFT_VERSION = 5.0; INFOPLIST_FILE = "+id+"/Info.plist; }; };\n"
+   "  ROE000000000000000000008 = {isa = XCBuildConfiguration; name = Release; buildSettings = {PRODUCT_BUNDLE_IDENTIFIER = com.roe."+Lower(id)+"; TARGETED_DEVICE_FAMILY = \""+family+"\"; IPHONEOS_DEPLOYMENT_TARGET = 16.0; SWIFT_VERSION = 5.0; INFOPLIST_FILE = "+id+"/Info.plist; CODE_SIGN_STYLE = Automatic; }; };\n"
    "  ROE000000000000000000009 = {isa = XCBuildConfiguration; name = Release; buildSettings = {IPHONEOS_DEPLOYMENT_TARGET = 16.0; }; };\n"
    " };\n rootObject = ROE000000000000000000005;\n}\n",e))return false;
- if(!Write(root/id/"App.swift","import SwiftUI\n@main struct "+id+"App: App {\n var body: some Scene { WindowGroup { Text(\""+JsonEsc(name)+"\") } }\n}\n",e))return false;
+ if(!Write(root/id/"App.swift",
+   "import SwiftUI\n// ROE "+device+" shell: game files ship in the app bundle under game/\n"
+   "// (entry scene: "+scene+"); Metal rendering is not wired yet.\n"
+   "@main struct "+id+"App: App {\n var body: some Scene { WindowGroup { Text(\""+JsonEsc(name)+"\") } }\n}\n",e))return false;
  if(!Write(root/id/"Info.plist","<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n"
    "<key>CFBundleName</key><string>"+JsonEsc(name)+"</string>\n<key>CFBundleIdentifier</key><string>com.roe."+Lower(id)+"</string>\n"
+   "<key>CFBundleShortVersionString</key><string>0.1.0</string>\n<key>CFBundleVersion</key><string>1</string>\n"
+   "<key>UILaunchStoryboardName</key><string></string>\n"
    "</dict></plist>\n",e))return false;
  return Write(root/"README.md","# "+name+" for "+device+"\n\nGenerate-only: open "+id+".xcodeproj in Xcode on a Mac, "
-   "set your signing team, and build there. ROE does not sign or ship "+device+" apps, and Metal rendering is not wired yet.\n",e);
+   "set your signing team, and build there. The game files are bundled under "+id+"/game "
+   "(entry scene: "+scene+"). ROE does not sign or ship "+device+" apps, and Metal rendering is not wired yet.\n",e);
 }
 } // namespace
 bool ParseBuildTarget(const std::string& name,BuildTarget& out){
@@ -159,19 +369,21 @@ bool GenerateBuildTarget(BuildTarget t,const std::string& project_dir,const std:
  if(!fs::is_regular_file(project/"project.roe",ec)&&!fs::is_regular_file(project/"project.roe.json",ec)){
   error="no project.roe in "+project_dir;return false;}
  std::string name=ProjectName(project);
+ std::string scene;
+ if(!StartScene(project,scene,error))return false;
  fs::path root=fs::path(out_dir)/BuildTargetName(t);
  if(!CopyProject(project,root/"game",error))return false;
  bool ok=true;
  switch(t){
   case BuildTarget::Linux:case BuildTarget::Windows:case BuildTarget::Mac:
-   ok=Write(root/"README.md",DesktopPlan(t,name),error);break;
-  case BuildTarget::Android:ok=Android(root,name,error);break;
-  case BuildTarget::Web:ok=Web(root,name,error);break;
-  case BuildTarget::IPhone:ok=Apple(root,name,false,error);break;
-  case BuildTarget::IPad:ok=Apple(root,name,true,error);break;
+   ok=Desktop(root,t,name,scene,error);break;
+  case BuildTarget::Android:ok=Android(root,name,scene,error);break;
+  case BuildTarget::Web:ok=Web(root,name,scene,error);break;
+  case BuildTarget::IPhone:ok=Apple(root,name,scene,false,error);break;
+  case BuildTarget::IPad:ok=Apple(root,name,scene,true,error);break;
  }
  if(!ok)return false;
- if(!Write(root/"roe-build-manifest.json",Manifest(t,name),error))return false;
+ if(!Write(root/"roe-build-manifest.json",Manifest(t,name,scene,GameFiles(root/"game")),error))return false;
  summary=std::string(BuildTargetName(t))+" ("+BuildTargetStatus(t)+") -> "+root.string();
  return true;
 }
