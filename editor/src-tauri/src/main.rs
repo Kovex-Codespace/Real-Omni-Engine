@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::ffi::{c_char, CString};
 use std::{
     collections::HashMap,
@@ -665,9 +665,9 @@ fn parse_material(
     let roughness = match object.get("roughness") {
         None | Some(serde_json::Value::Null) => 1.0f32,
         Some(value) => {
-            let number = value.as_f64().ok_or_else(|| {
-                format!("Entity {name:?} material roughness must be a number")
-            })?;
+            let number = value
+                .as_f64()
+                .ok_or_else(|| format!("Entity {name:?} material roughness must be a number"))?;
             if !number.is_finite() || !(0.0..=1.0).contains(&number) {
                 return Err(format!(
                     "Entity {name:?} material roughness must be finite and in [0, 1]"
@@ -2454,8 +2454,8 @@ fn physics_play_start(
     let handle = guard.unwrap() as *mut std::ffi::c_void;
     let c_json =
         CString::new(scene_json).map_err(|_| "Scene JSON contains a NUL byte".to_string())?;
-    let c_project = CString::new(project_path)
-        .map_err(|_| "Project path contains a NUL byte".to_string())?;
+    let c_project =
+        CString::new(project_path).map_err(|_| "Project path contains a NUL byte".to_string())?;
     let mut error = vec![0u8; 4096];
     let ok = unsafe {
         RoePlay_StartProject(
@@ -2577,10 +2577,291 @@ fn physics_play_stop(state: tauri::State<PlayState>) -> Result<(), String> {
     Ok(())
 }
 
+// Editor-embedded native viewport (v0.8): a native child view inside
+// this window, over the web viewport rectangle, presented by the
+// engine directly. macOS presents Metal (NSView/CAMetalLayer);
+// Windows/Linux present Vulkan into a native child window. Where
+// embedding is unavailable (Wayland, or an editor build without the
+// Vulkan SDK) the bridge returns its named reason and the frontend
+// keeps the labeled Three.js preview. This is embedding, not the
+// separate Native Viewport window and not a copied frame.
+unsafe extern "C" {
+    fn RoeEmbeddedViewport_Create() -> *mut std::ffi::c_void;
+    fn RoeEmbeddedViewport_Attach(
+        viewport: *mut std::ffi::c_void,
+        host_kind: u32,
+        host_a: *mut std::ffi::c_void,
+        host_b: *mut std::ffi::c_void,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        scale_factor: f64,
+        error_out: *mut c_char,
+        error_capacity: u32,
+    ) -> i32;
+    fn RoeEmbeddedViewport_SetRect(
+        viewport: *mut std::ffi::c_void,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        scale_factor: f64,
+        error_out: *mut c_char,
+        error_capacity: u32,
+    ) -> i32;
+    fn RoeEmbeddedViewport_BackendName(
+        viewport: *mut std::ffi::c_void,
+        out: *mut c_char,
+        capacity: u32,
+    );
+    fn RoeEmbeddedViewport_RenderSceneJson(
+        viewport: *mut std::ffi::c_void,
+        scene_json: *const c_char,
+        project_root: *const c_char,
+        camera_x: f32,
+        camera_y: f32,
+        camera_z: f32,
+        target_x: f32,
+        target_y: f32,
+        target_z: f32,
+        selected_id: i64,
+        tool: u32,
+        error_out: *mut c_char,
+        error_capacity: u32,
+    ) -> i32;
+}
+
+#[derive(Default)]
+struct EmbeddedViewportState {
+    inner: Mutex<EmbeddedViewportSession>,
+}
+
+#[derive(Default)]
+struct EmbeddedViewportSession {
+    handle: Option<usize>,
+    attached: bool,
+}
+
+#[derive(Deserialize)]
+struct EmbeddedViewportRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[derive(Serialize)]
+struct EmbeddedViewportStatus {
+    presented: bool,
+    draw_count: i32,
+    backend: String,
+    message: String,
+}
+
+fn embedded_message(buffer: &[u8]) -> String {
+    let end = buffer
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(buffer.len());
+    String::from_utf8_lossy(&buffer[..end]).to_string()
+}
+
+// Host handle for the bridge, by kind (roe::EmbeddedHostKind):
+// 0 AppKit NSWindow*, 1 Win32 HWND, 2 Xlib Display*+Window,
+// 3 Wayland wl_display*+wl_surface* (bridge reports it unsupported).
+fn embedded_host(
+    window: &tauri::WebviewWindow,
+) -> Result<(u32, *mut std::ffi::c_void, *mut std::ffi::c_void), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let host = window
+            .ns_window()
+            .map_err(|error| format!("No native window handle: {error}"))?;
+        Ok((0, host, std::ptr::null_mut()))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        use raw_window_handle::{
+            HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
+        };
+        let handle = window
+            .window_handle()
+            .map_err(|error| format!("No native window handle: {error}"))?;
+        match handle.as_raw() {
+            RawWindowHandle::Win32(win32) => Ok((
+                1,
+                win32.hwnd.get() as *mut std::ffi::c_void,
+                std::ptr::null_mut(),
+            )),
+            RawWindowHandle::Xlib(xlib) => {
+                // raw-window-handle 0.6: the Display* lives on the
+                // display handle, not the window handle.
+                let display = window
+                    .display_handle()
+                    .ok()
+                    .and_then(|handle| match handle.as_raw() {
+                        RawDisplayHandle::Xlib(display) => {
+                            display.display.map(|display| display.as_ptr())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(std::ptr::null_mut());
+                Ok((2, display, xlib.window as *mut std::ffi::c_void))
+            }
+            RawWindowHandle::Xcb(xcb) => Err(format!(
+                "Embedded native viewport needs an Xlib window handle, got XCB ({})",
+                xcb.window.get()
+            )),
+            RawWindowHandle::Wayland(wayland) => {
+                let display = window
+                    .display_handle()
+                    .ok()
+                    .and_then(|handle| match handle.as_raw() {
+                        RawDisplayHandle::Wayland(display) => Some(display.display.as_ptr()),
+                        _ => None,
+                    })
+                    .unwrap_or(std::ptr::null_mut());
+                Ok((3, display, wayland.surface.as_ptr()))
+            }
+            other => Err(format!(
+                "Embedded native viewport does not support this window handle: {other:?}"
+            )),
+        }
+    }
+}
+
+// Synchronous command: Tauri runs it on the main thread, which the
+// native child view requires. scene_json is null on camera-only
+// frames; the bridge reuses its cached scene then. selected_id/tool
+// drive the native selection outline and gizmo handles.
+#[tauri::command]
+fn embedded_viewport_render(
+    window: tauri::WebviewWindow,
+    state: tauri::State<EmbeddedViewportState>,
+    rect: EmbeddedViewportRect,
+    scene_json: Option<String>,
+    project_path: String,
+    camera_position: [f32; 3],
+    camera_target: [f32; 3],
+    selected_id: Option<i64>,
+    tool: String,
+) -> Result<EmbeddedViewportStatus, String> {
+    let mut session = state
+        .inner
+        .lock()
+        .map_err(|_| "Embedded viewport is unavailable".to_string())?;
+    let handle = match session.handle {
+        Some(address) => address as *mut std::ffi::c_void,
+        None => {
+            let created = unsafe { RoeEmbeddedViewport_Create() };
+            if created.is_null() {
+                return Err("Embedded viewport could not be created".into());
+            }
+            session.handle = Some(created as usize);
+            created
+        }
+    };
+    let scale_factor = window.scale_factor().unwrap_or(1.0);
+    let mut message = [0u8; 1024];
+    if !session.attached {
+        let (host_kind, host_a, host_b) = embedded_host(&window)?;
+        let attached = unsafe {
+            RoeEmbeddedViewport_Attach(
+                handle,
+                host_kind,
+                host_a,
+                host_b,
+                rect.x,
+                rect.y,
+                rect.width,
+                rect.height,
+                scale_factor,
+                message.as_mut_ptr() as *mut c_char,
+                message.len() as u32,
+            )
+        };
+        if attached == 0 {
+            return Err(embedded_message(&message));
+        }
+        session.attached = true;
+    } else {
+        let moved = unsafe {
+            RoeEmbeddedViewport_SetRect(
+                handle,
+                rect.x,
+                rect.y,
+                rect.width,
+                rect.height,
+                scale_factor,
+                message.as_mut_ptr() as *mut c_char,
+                message.len() as u32,
+            )
+        };
+        if moved == 0 {
+            session.attached = false;
+            return Err(embedded_message(&message));
+        }
+    }
+    let scene_c = match &scene_json {
+        Some(json) => Some(
+            CString::new(json.as_str())
+                .map_err(|_| "Scene document contains a NUL byte".to_string())?,
+        ),
+        None => None,
+    };
+    let project_c = CString::new(project_path.as_str())
+        .map_err(|_| "Project path contains a NUL byte".to_string())?;
+    let tool_code = match tool.as_str() {
+        "translate" => 1,
+        "rotate" => 2,
+        "scale" => 3,
+        _ => 0,
+    };
+    let draws = unsafe {
+        RoeEmbeddedViewport_RenderSceneJson(
+            handle,
+            scene_c
+                .as_ref()
+                .map(|json| json.as_ptr())
+                .unwrap_or(std::ptr::null()),
+            project_c.as_ptr(),
+            camera_position[0],
+            camera_position[1],
+            camera_position[2],
+            camera_target[0],
+            camera_target[1],
+            camera_target[2],
+            selected_id.unwrap_or(-1),
+            tool_code,
+            message.as_mut_ptr() as *mut c_char,
+            message.len() as u32,
+        )
+    };
+    if draws < 0 {
+        return Err(embedded_message(&message));
+    }
+    let mut backend = [0u8; 64];
+    unsafe {
+        RoeEmbeddedViewport_BackendName(
+            handle,
+            backend.as_mut_ptr() as *mut c_char,
+            backend.len() as u32,
+        );
+    }
+    Ok(EmbeddedViewportStatus {
+        presented: true,
+        draw_count: draws,
+        backend: embedded_message(&backend),
+        message: embedded_message(&message),
+    })
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(NativeSceneState::default())
         .manage(PlayState::default())
+        .manage(EmbeddedViewportState::default())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             create_project,
@@ -2611,7 +2892,8 @@ fn main() {
             physics_play_start,
             physics_play_step,
             physics_play_script_state,
-            physics_play_stop
+            physics_play_stop,
+            embedded_viewport_render
         ])
         .run(tauri::generate_context!())
         .expect("error while running Real Omni Engine");
