@@ -88,8 +88,11 @@ bool IsValidMetalSceneRequest(std::uint32_t width, std::uint32_t height,
         }
         for (float channel : draw.base_color)
             if (!IsUnit(channel)) return false;
+        // Pixels and both dimensions come together, or none of them:
+        // a lone width/height without pixels is invalid too.
         const bool textured = draw.texture_rgba != nullptr;
         if (textured != (draw.texture_width > 0 && draw.texture_height > 0) ||
+            (draw.texture_width == 0) != (draw.texture_height == 0) ||
             draw.texture_width > 8192 || draw.texture_height > 8192) {
             return false;
         }
