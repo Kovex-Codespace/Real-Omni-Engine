@@ -56,11 +56,36 @@ bool IsValidMetalQualitySettings(const MetalQualitySettings& settings) noexcept 
     // Same bloom ranges as ValidatePostProcessSettings; a disabled
     // effect is still validated so broken settings cannot slip in.
     const BloomSettings& bloom = settings.bloom;
-    return std::isfinite(bloom.intensity) && bloom.intensity >= 0.0f &&
-           bloom.intensity <= 4.0f && std::isfinite(bloom.threshold) &&
-           bloom.threshold >= 0.0f && bloom.threshold <= 1.0f &&
-           std::isfinite(bloom.radius) && bloom.radius >= 0.0f &&
-           bloom.radius <= 16.0f;
+    if (!(std::isfinite(bloom.intensity) && bloom.intensity >= 0.0f &&
+          bloom.intensity <= 4.0f && std::isfinite(bloom.threshold) &&
+          bloom.threshold >= 0.0f && bloom.threshold <= 1.0f &&
+          std::isfinite(bloom.radius) && bloom.radius >= 0.0f &&
+          bloom.radius <= 16.0f)) {
+        return false;
+    }
+    // Same volumetric fog ranges as ValidatePostProcessSettings.
+    const VolumetricFogSettings& fog = settings.volumetric_fog;
+    for (float channel : fog.color)
+        if (!IsUnit(channel)) return false;
+    for (float channel : fog.light_direction)
+        if (!std::isfinite(channel) || channel < -1.0f || channel > 1.0f)
+            return false;
+    const float light_length = std::sqrt(
+        fog.light_direction[0] * fog.light_direction[0] +
+        fog.light_direction[1] * fog.light_direction[1] +
+        fog.light_direction[2] * fog.light_direction[2]);
+    auto range = [](float v, float lo, float hi) {
+        return std::isfinite(v) && v >= lo && v <= hi;
+    };
+    return range(fog.density, 0.0f, 1.0f) &&
+           range(fog.height_falloff, 0.0f, 10.0f) &&
+           range(fog.base_height, -10000.0f, 10000.0f) &&
+           range(fog.anisotropy, -0.9f, 0.9f) &&
+           range(fog.intensity, 0.0f, 4.0f) &&
+           range(fog.start_distance, 0.0f, 100000.0f) &&
+           range(fog.max_distance, 1.0f, 100000.0f) &&
+           range(fog.max_opacity, 0.0f, 1.0f) && fog.steps >= 4 &&
+           fog.steps <= 32 && light_length > 1e-6f;
 }
 
 bool IsValidMetalSceneRequest(std::uint32_t width, std::uint32_t height,

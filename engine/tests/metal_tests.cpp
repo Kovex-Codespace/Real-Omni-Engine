@@ -98,6 +98,7 @@ int main() {
     CHECK(fast.sample_count == 1);
     CHECK(!fast.aces_tonemap);
     CHECK(!fast.bloom.enabled);  // Fast Test baseline: bloom forced off
+    CHECK(!fast.volumetric_fog.enabled);  // fog forced off too
     const MetalQualitySettings rec = ResolveMetalQuality(RuntimeProfile::Recommended);
     CHECK(rec.pbr_mode == PbrMode::Full);
     CHECK(rec.sample_count == 4);
@@ -105,6 +106,9 @@ int main() {
     CHECK(rec.bloom.enabled);
     CHECK(rec.bloom.intensity == 0.7f && rec.bloom.threshold == 0.75f);
     CHECK(rec.bloom.radius == 6.0f);
+    CHECK(rec.volumetric_fog.enabled);
+    CHECK(rec.volumetric_fog.density == 0.02f);
+    CHECK(rec.volumetric_fog.steps == 16);
     CHECK(IsValidMetalQualitySettings(fast));
     MetalQualitySettings bad_quality = fast;
     bad_quality.sample_count = 2;
@@ -114,6 +118,12 @@ int main() {
     CHECK(!IsValidMetalQualitySettings(bad_quality));
     bad_quality.bloom.threshold =
         std::numeric_limits<float>::quiet_NaN();
+    CHECK(!IsValidMetalQualitySettings(bad_quality));
+    bad_quality = rec;
+    bad_quality.volumetric_fog.steps = 3;
+    CHECK(!IsValidMetalQualitySettings(bad_quality));
+    bad_quality = rec;
+    bad_quality.volumetric_fog.light_direction = {0.0f, 0.0f, 0.0f};
     CHECK(!IsValidMetalQualitySettings(bad_quality));
 
     // Scene validation + cube primitive + presenter guards.
@@ -190,6 +200,21 @@ int main() {
             // Overlay corner stays authored green, exact.
             const std::uint8_t* hud =
                 bloomed.rgba.data() + (4u * 64u + 4u) * 4u;
+            CHECK(hud[1] > 200 && hud[0] < 60);
+        }
+        // Fog composite ran (Recommended): with the camera far away
+        // the clear background is lifted toward the fog color
+        // (blue above red), while the overlay stays exact.
+        const MetalFrame fogged = RenderMetalScene(
+            64, 64, MetalColor{0, 0, 0, 1}, bloom_draws, 2, identity,
+            {0.0f, 0.0f, 100.0f}, RuntimeProfile::Recommended);
+        CHECK(fogged.rendered);
+        if (fogged.rgba.size() == 64u * 64u * 4u) {
+            const std::uint8_t* corner =
+                fogged.rgba.data() + (2u * 64u + 60u) * 4u;
+            CHECK(corner[2] > 20 && corner[2] > corner[0]);
+            const std::uint8_t* hud =
+                fogged.rgba.data() + (4u * 64u + 4u) * 4u;
             CHECK(hud[1] > 200 && hud[0] < 60);
         }
         std::printf("roe_metal_tests: scene rendered on %s\n", info.name.c_str());

@@ -150,8 +150,11 @@ back. The macOS CI job builds and runs `roe_metal_tests`, which checks
 the center pixel is the triangle color and the corner is the clear
 color when a device exists. Scene meshes, textures, imported GLB/FBX
 meshes, text and CAMetalLayer presentation followed in the same
-milestone. Post stages on Metal: bloom composite -> ACES (Recommended;
-Fast Test forces bloom off), mirroring the Vulkan tap formula and order,
-with 2D overlay drawn after the composite untouched. Fog and shadow
-composite stages are not on Metal yet, and a real Mac screen is still
-unverified.
+milestone. Post stages on Metal: volumetric fog -> bloom composite -> ACES
+(Recommended; Fast Test forces fog and bloom off), mirroring the Vulkan
+raymarch/tap formulas and order, with 2D overlay drawn after the
+composite untouched. The fog composite reads a stored single-sample
+depth target (MSAA is held at 1x while fog is on) and reconstructs
+world positions with the inverse view-projection; shadow occlusion of
+the shafts is not on Metal yet. Contact shadow/GTAO composite stages
+are not on Metal yet, and a real Mac screen is still unverified.

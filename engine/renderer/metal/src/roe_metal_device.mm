@@ -2,8 +2,9 @@
 // Real Metal, not a translation layer. Big milestone: MTLDevice probe,
 // first frame, scene meshes offscreen (depth, PBR, quality tiers, MSAA
 // resolve, pixel readback), CAMetalLayer presentation for a window, and
-// the first post stage: bloom composite -> ACES, mirroring the Vulkan
-// order (2D overlay after the composite). Fog/shadow stages not yet.
+// post stages: volumetric fog -> bloom composite -> ACES, mirroring the
+// Vulkan order (2D overlay after the composite). Contact shadow/GTAO
+// stages not yet.
 // A real shown Mac/iPhone window is still unverified.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -148,7 +149,68 @@ fragment float4 roe_scene_fragment(VertexOut in [[stage_in]],
 struct CompositeUniforms {
     float4 bloom;    // intensity, threshold, radius px, enabled
     float4 tonemap;  // exposure, aces on/off, unused x2
+    float4 fog_color;  // rgb, enabled
+    float4 fog_params; // density, height falloff, base height, anisotropy
+    float4 fog_range;  // intensity, start, max distance, max opacity
+    float4 fog_light;  // direction to key light xyz, steps
+    float4 camera;     // camera position xyz, unused
+    float4x4 inverse_vp;
 };
+// Volumetric fog, same raymarch as EvaluateVolumetricFog / the Vulkan
+// composite: height-attenuated density, Henyey-Greenstein phase with
+// the same soft cap, opacity capped by max_opacity. Returns
+// scene * transmittance + inscatter.
+float3 apply_fog(float3 scene_color, float2 uv,
+                 constant CompositeUniforms& u,
+                 depth2d<float> depth_texture,
+                 sampler depth_sampler) {
+    if (u.fog_color.w < 0.5) return scene_color;
+    float depth = depth_texture.sample(depth_sampler, uv);
+    float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+    float4 world_h = u.inverse_vp * clip;
+    if (abs(world_h.w) < 1e-6) return scene_color;
+    float3 world = world_h.xyz / world_h.w;
+    float3 ray = world - u.camera.xyz;
+    float distance = length(ray);
+    if (distance <= 1e-6) return scene_color;
+    float3 dir = ray / distance;
+    float3 light = normalize(u.fog_light.xyz);
+    float cos_theta = clamp(dot(dir, light), -1.0, 1.0);
+    float g = clamp(u.fog_params.w, -0.9, 0.9);
+    float denom = 1.0 + g * g - 2.0 * g * cos_theta;
+    float phase = (1.0 - g * g) /
+                  max(denom * sqrt(max(denom, 1e-6)), 1e-6);
+    float phase_capped = phase / (1.0 + 0.35 * phase);
+    float far_distance = min(distance, u.fog_range.z);
+    float near_distance = min(u.fog_range.y, far_distance);
+    if (far_distance <= near_distance) return scene_color;
+    int steps = int(clamp(u.fog_light.w, 4.0, 32.0));
+    float step_length = (far_distance - near_distance) / float(steps);
+    float transmittance = 1.0;
+    float3 inscatter = float3(0.0);
+    for (int i = 0; i < steps; ++i) {
+        float t = near_distance + (float(i) + 0.5) * step_length;
+        float height = u.camera.y + dir.y * t;
+        float above_base = max(height - u.fog_params.z, 0.0);
+        float density = u.fog_params.x *
+                        exp(-u.fog_params.y * above_base);
+        if (density <= 0.0) continue;
+        float step_transmittance = exp(-density * step_length);
+        float scattered = (1.0 - step_transmittance) * transmittance;
+        inscatter += u.fog_color.rgb * scattered;
+        transmittance *= step_transmittance;
+        if (transmittance < 0.01) break;
+    }
+    float min_transmittance = 1.0 - u.fog_range.w;
+    if (transmittance < min_transmittance) {
+        float scale = (1.0 - min_transmittance) /
+                      max(1.0 - transmittance, 1e-6);
+        inscatter *= scale;
+        transmittance = min_transmittance;
+    }
+    inscatter *= u.fog_range.x * phase_capped;
+    return scene_color * transmittance + inscatter;
+}
 struct CompositeOut {
     float4 position [[position]];
     float2 uv;
@@ -164,10 +226,13 @@ fragment float4 roe_composite_fragment(
         CompositeOut in [[stage_in]],
         constant CompositeUniforms& u [[buffer(0)]],
         texture2d<float> scene [[texture(0)]],
+        depth2d<float> depth_texture [[texture(1)]],
         sampler scene_sampler [[sampler(0)]]) {
     float2 texel = 1.0 / float2(float(scene.get_width()),
                                 float(scene.get_height()));
-    float3 base = scene.sample(scene_sampler, in.uv).rgb;
+    // Fog first; bloom below samples the fogged image, like Vulkan.
+    float3 base = apply_fog(scene.sample(scene_sampler, in.uv).rgb,
+                            in.uv, u, depth_texture, scene_sampler);
     if (u.bloom.w > 0.5 && u.bloom.x > 0.0) {
         float radius = max(u.bloom.z, 0.0);
         const int kTaps = 12;
@@ -178,7 +243,9 @@ fragment float4 roe_composite_fragment(
             float r = sqrt((float(i) + 0.5) / float(kTaps)) * radius;
             float2 offset = float2(cos(angle), sin(angle)) * texel * r;
             float2 tap_uv = clamp(in.uv + offset, float2(0.0), float2(1.0));
-            float3 sample_color = scene.sample(scene_sampler, tap_uv).rgb;
+            float3 sample_color = apply_fog(
+                scene.sample(scene_sampler, tap_uv).rgb, tap_uv, u,
+                depth_texture, scene_sampler);
             float luminance = dot(sample_color,
                                   float3(0.2126, 0.7152, 0.0722));
             float contribution = max(luminance - u.bloom.y, 0.0) /
@@ -199,7 +266,57 @@ fragment float4 roe_composite_fragment(
 struct CompositeUniforms {
     float bloom[4];
     float tonemap[4];
+    float fog_color[4];
+    float fog_params[4];
+    float fog_range[4];
+    float fog_light[4];
+    float camera[4];
+    float inverse_vp[16];
 };
+
+// Column-major 4x4 inverse (adjugate); false when singular.
+bool InvertMatrix(const std::array<float, 16>& m,
+                  std::array<float, 16>& out) {
+    const float* a = m.data();
+    float inv[16];
+    inv[0] = a[5]*a[10]*a[15] - a[5]*a[11]*a[14] - a[9]*a[6]*a[15] +
+             a[9]*a[7]*a[14] + a[13]*a[6]*a[11] - a[13]*a[7]*a[10];
+    inv[4] = -a[4]*a[10]*a[15] + a[4]*a[11]*a[14] + a[8]*a[6]*a[15] -
+             a[8]*a[7]*a[14] - a[12]*a[6]*a[11] + a[12]*a[7]*a[10];
+    inv[8] = a[4]*a[9]*a[15] - a[4]*a[11]*a[13] - a[8]*a[5]*a[15] +
+             a[8]*a[7]*a[13] + a[12]*a[5]*a[11] - a[12]*a[7]*a[9];
+    inv[12] = -a[4]*a[9]*a[14] + a[4]*a[10]*a[13] + a[8]*a[5]*a[14] -
+              a[8]*a[6]*a[13] - a[12]*a[5]*a[10] + a[12]*a[6]*a[9];
+    inv[1] = -a[1]*a[10]*a[15] + a[1]*a[11]*a[14] + a[9]*a[2]*a[15] -
+             a[9]*a[3]*a[14] - a[13]*a[2]*a[11] + a[13]*a[3]*a[10];
+    inv[5] = a[0]*a[10]*a[15] - a[0]*a[11]*a[14] - a[8]*a[2]*a[15] +
+             a[8]*a[3]*a[14] + a[12]*a[2]*a[11] - a[12]*a[3]*a[10];
+    inv[9] = -a[0]*a[9]*a[15] + a[0]*a[11]*a[13] + a[8]*a[1]*a[15] -
+             a[8]*a[3]*a[13] - a[12]*a[1]*a[11] + a[12]*a[3]*a[9];
+    inv[13] = a[0]*a[9]*a[14] - a[0]*a[10]*a[13] - a[8]*a[1]*a[14] +
+              a[8]*a[2]*a[13] + a[12]*a[1]*a[10] - a[12]*a[2]*a[9];
+    inv[2] = a[1]*a[6]*a[15] - a[1]*a[7]*a[14] - a[5]*a[2]*a[15] +
+             a[5]*a[3]*a[14] + a[13]*a[2]*a[7] - a[13]*a[3]*a[6];
+    inv[6] = -a[0]*a[6]*a[15] + a[0]*a[7]*a[14] + a[4]*a[2]*a[15] -
+             a[4]*a[3]*a[14] - a[12]*a[2]*a[7] + a[12]*a[3]*a[6];
+    inv[10] = a[0]*a[5]*a[15] - a[0]*a[7]*a[13] - a[4]*a[1]*a[15] +
+              a[4]*a[3]*a[13] + a[12]*a[1]*a[7] - a[12]*a[3]*a[5];
+    inv[14] = -a[0]*a[5]*a[14] + a[0]*a[6]*a[13] + a[4]*a[1]*a[14] -
+              a[4]*a[2]*a[13] - a[12]*a[1]*a[6] + a[12]*a[2]*a[5];
+    inv[3] = -a[1]*a[6]*a[11] + a[1]*a[7]*a[10] + a[5]*a[2]*a[11] -
+             a[5]*a[3]*a[10] - a[9]*a[2]*a[7] + a[9]*a[3]*a[6];
+    inv[7] = a[0]*a[6]*a[11] - a[0]*a[7]*a[10] - a[4]*a[2]*a[11] +
+             a[4]*a[3]*a[10] + a[8]*a[2]*a[7] - a[8]*a[3]*a[6];
+    inv[11] = -a[0]*a[5]*a[11] + a[0]*a[7]*a[9] + a[4]*a[1]*a[11] -
+              a[4]*a[3]*a[9] - a[8]*a[1]*a[7] + a[8]*a[3]*a[5];
+    inv[15] = a[0]*a[5]*a[10] - a[0]*a[6]*a[9] - a[4]*a[1]*a[10] +
+              a[4]*a[2]*a[9] + a[8]*a[1]*a[6] - a[8]*a[2]*a[5];
+    const float det = a[0]*inv[0] + a[1]*inv[4] + a[2]*inv[8] + a[3]*inv[12];
+    if (!(det > 1e-12f || det < -1e-12f)) return false;
+    const float scale = 1.0f / det;
+    for (int i = 0; i < 16; ++i) out[i] = inv[i] * scale;
+    return true;
+}
 
 struct Context {
     id<MTLDevice> device = nil;
@@ -212,6 +329,7 @@ struct Context {
     id<MTLSamplerState> sampler = nil;
     id<MTLSamplerState> clamp_sampler = nil;  // composite: clamp to edge
     id<MTLTexture> white = nil;  // bound when a draw is untextured
+    id<MTLTexture> depth_white = nil;  // depth stand-in when fog is off
 };
 
 bool MakeContext(Context& ctx, std::string& error) {
@@ -263,7 +381,14 @@ bool MakeContext(Context& ctx, std::string& error) {
     white_desc.usage = MTLTextureUsageShaderRead;
     white_desc.storageMode = MTLStorageModeShared;
     ctx.white = [ctx.device newTextureWithDescriptor:white_desc];
-    if (ctx.sampler == nil || ctx.clamp_sampler == nil || ctx.white == nil) {
+    MTLTextureDescriptor* depth_desc = [MTLTextureDescriptor
+        texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                     width:1 height:1 mipmapped:NO];
+    depth_desc.usage = MTLTextureUsageShaderRead;
+    depth_desc.storageMode = MTLStorageModePrivate;
+    ctx.depth_white = [ctx.device newTextureWithDescriptor:depth_desc];
+    if (ctx.sampler == nil || ctx.clamp_sampler == nil || ctx.white == nil ||
+        ctx.depth_white == nil) {
         error = "could not create Metal sampler";
         return false;
     }
@@ -494,7 +619,8 @@ bool BeginPass(Context& ctx, id<MTLCommandBuffer> commands,
                const MetalQualitySettings& quality,
                id<MTLRenderCommandEncoder>& encoder, std::uint32_t& samples,
                std::string& error, bool clear_color = true,
-               bool with_depth = true) {
+               bool with_depth = true,
+               id<MTLTexture>* depth_out = nullptr) {
     samples = quality.sample_count;
     if (samples > 1 &&
         ![ctx.device supportsTextureSampleCount:samples]) {
@@ -525,14 +651,19 @@ bool BeginPass(Context& ctx, id<MTLCommandBuffer> commands,
     if (with_depth) {
         id<MTLTexture> depth = MakeTexture(
             ctx.device, MTLPixelFormatDepth32Float, width, height, samples,
-            MTLTextureUsageRenderTarget);
+            depth_out != nullptr
+                ? (MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead)
+                : MTLTextureUsageRenderTarget);
         if (depth == nil) {
             error = "could not create Metal depth target";
             return false;
         }
+        if (depth_out != nullptr) *depth_out = depth;
         pass.depthAttachment.texture = depth;
         pass.depthAttachment.loadAction = MTLLoadActionClear;
-        pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+        pass.depthAttachment.storeAction =
+            depth_out != nullptr ? MTLStoreActionStore
+                                 : MTLStoreActionDontCare;
         pass.depthAttachment.clearDepth = 1.0;
     }
     encoder = [commands renderCommandEncoderWithDescriptor:pass];
@@ -543,11 +674,14 @@ bool BeginPass(Context& ctx, id<MTLCommandBuffer> commands,
     return true;
 }
 
-// One frame into `target`. Bloom off: the original direct path, ACES
-// per 3D draw, overlay exact. Bloom on: 3D into an 8-bit intermediate
-// (same storage limit as Vulkan today; half-float is future work) with
-// ACES held back, composite bloom -> ACES into the target (clear color
-// tonemapped too, like Vulkan), then overlay draws after, untouched.
+// One frame into `target`. Post off: the original direct path, ACES
+// per 3D draw, overlay exact. Fog/bloom on: 3D into an 8-bit
+// intermediate (same storage limit as Vulkan today; half-float is
+// future work) with ACES held back, composite fog -> bloom -> ACES
+// into the target (clear color fogged/tonemapped too, like Vulkan),
+// then overlay draws after, untouched. Fog reads a stored depth
+// target, so MSAA is held at 1x while fog is on (depth resolve is
+// future work).
 bool EncodeFrame(Context& ctx, id<MTLCommandBuffer> commands,
                  id<MTLTexture> target, MTLPixelFormat format,
                  std::uint32_t width, std::uint32_t height, MetalColor clear,
@@ -557,7 +691,23 @@ bool EncodeFrame(Context& ctx, id<MTLCommandBuffer> commands,
                  const MetalQualitySettings& quality, std::string& error) {
     id<MTLRenderCommandEncoder> encoder = nil;
     std::uint32_t samples = 1;
-    if (!quality.bloom.enabled || quality.bloom.intensity <= 0.0f) {
+    const bool fog_on = quality.volumetric_fog.enabled &&
+                        quality.volumetric_fog.density > 0.0f &&
+                        quality.volumetric_fog.intensity > 0.0f &&
+                        quality.volumetric_fog.max_opacity > 0.0f;
+    const bool bloom_on =
+        quality.bloom.enabled && quality.bloom.intensity > 0.0f;
+    std::array<float, 16> inverse_vp{};
+    if (fog_on) {
+        // Inverse of the Y-flipped VP EncodeScene renders with.
+        std::array<float, 16> vp = view_projection;
+        vp[1] = -vp[1]; vp[5] = -vp[5]; vp[9] = -vp[9]; vp[13] = -vp[13];
+        if (!InvertMatrix(vp, inverse_vp)) {
+            error = "view-projection is not invertible for fog";
+            return false;
+        }
+    }
+    if (!fog_on && !bloom_on) {
         if (!BeginPass(ctx, commands, target, width, height, clear, quality,
                        encoder, samples, error)) {
             return false;
@@ -572,13 +722,16 @@ bool EncodeFrame(Context& ctx, id<MTLCommandBuffer> commands,
         ctx.device, MTLPixelFormatRGBA8Unorm, width, height, 1,
         MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     if (scene == nil) {
-        error = "could not create Metal bloom scene target";
+        error = "could not create Metal post scene target";
         return false;
     }
     MetalQualitySettings scene_quality = quality;
     scene_quality.aces_tonemap = false;  // ACES runs in the composite
+    if (fog_on) scene_quality.sample_count = 1;  // stored depth, see above
+    id<MTLTexture> depth = nil;
     if (!BeginPass(ctx, commands, scene, width, height, clear, scene_quality,
-                   encoder, samples, error)) {
+                   encoder, samples, error, true, true,
+                   fog_on ? &depth : nullptr)) {
         return false;
     }
     bool ok = EncodeScene(ctx, encoder, MTLPixelFormatRGBA8Unorm, samples,
@@ -599,12 +752,37 @@ bool EncodeFrame(Context& ctx, id<MTLCommandBuffer> commands,
     uniforms.bloom[0] = quality.bloom.intensity;
     uniforms.bloom[1] = quality.bloom.threshold;
     uniforms.bloom[2] = quality.bloom.radius;
-    uniforms.bloom[3] = 1.0f;
+    uniforms.bloom[3] = bloom_on ? 1.0f : 0.0f;
     uniforms.tonemap[0] = 1.0f;  // exposure, matching the Vulkan default
     uniforms.tonemap[1] = quality.aces_tonemap ? 1.0f : 0.0f;
+    const VolumetricFogSettings& fog = quality.volumetric_fog;
+    uniforms.fog_color[0] = fog.color[0];
+    uniforms.fog_color[1] = fog.color[1];
+    uniforms.fog_color[2] = fog.color[2];
+    uniforms.fog_color[3] = fog_on ? 1.0f : 0.0f;
+    uniforms.fog_params[0] = fog.density;
+    uniforms.fog_params[1] = fog.height_falloff;
+    uniforms.fog_params[2] = fog.base_height;
+    uniforms.fog_params[3] = fog.anisotropy;
+    uniforms.fog_range[0] = fog.intensity;
+    uniforms.fog_range[1] = fog.start_distance;
+    uniforms.fog_range[2] = fog.max_distance;
+    uniforms.fog_range[3] = fog.max_opacity;
+    uniforms.fog_light[0] = fog.light_direction[0];
+    uniforms.fog_light[1] = fog.light_direction[1];
+    uniforms.fog_light[2] = fog.light_direction[2];
+    uniforms.fog_light[3] = static_cast<float>(fog.steps);
+    uniforms.camera[0] = camera_position[0];
+    uniforms.camera[1] = camera_position[1];
+    uniforms.camera[2] = camera_position[2];
+    std::memcpy(uniforms.inverse_vp, inverse_vp.data(),
+                sizeof(uniforms.inverse_vp));
     [encoder setRenderPipelineState:composite];
     [encoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
     [encoder setFragmentTexture:scene atIndex:0];
+    // Depth is always bound (white stand-in when fog is off, never read).
+    [encoder setFragmentTexture:fog_on ? depth : ctx.depth_white
+                        atIndex:1];
     [encoder setFragmentSamplerState:ctx.clamp_sampler atIndex:0];
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle
                 vertexStart:0
