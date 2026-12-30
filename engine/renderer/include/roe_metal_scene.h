@@ -1,6 +1,8 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -18,9 +20,11 @@ namespace roe {
 //
 // Sprite and material base-color textures (PNG/JPG via the shared
 // image decoder) load from the project root and are owned here.
-// Honest limits until Metal asset upload lands: imported models become
-// a placeholder cube, and text becomes a flat overlay quad (authored
-// color, no glyphs). Every substitution is reported in warnings.
+// Imported models (GLB/glTF/FBX) render their real meshes when a
+// model loader is supplied (roe_metal_asset_bridge); without one, or
+// when importing fails, a placeholder cube marks the object. Text is
+// still a flat overlay quad (authored color, no glyphs). Every
+// substitution is reported in warnings.
 struct MetalSceneGeometry {
     std::vector<MetalMeshVertex> vertices;
     std::vector<std::uint32_t> indices;
@@ -45,6 +49,32 @@ struct MetalSceneDrawList {
     MetalSceneDrawList& operator=(MetalSceneDrawList&&) = default;
 };
 
+// One imported-model mesh, backend-neutral: real geometry plus the
+// model's own material. node_transform is the mesh node's world matrix
+// inside the model; the scene conversion multiplies it by the object's
+// world matrix. Texture: embedded_image when the image lives inside
+// the model file (already decoded), otherwise texture_reference is a
+// portable project reference ("Assets/...") loaded like any material
+// texture. An editor Material on the object overrides all of it.
+struct MetalModelMeshDraw {
+    MetalSceneGeometry geometry;
+    Mat4 node_transform = Mat4::Identity();
+    std::array<float, 4> base_color{1.0f, 1.0f, 1.0f, 1.0f};
+    float metallic = 0.0f;
+    float roughness = 1.0f;
+    ImageData embedded_image;
+    std::string texture_reference;
+};
+
+// Loads an imported model by its portable scene reference
+// ("Assets/<name>.glb" / .gltf / .fbx) under project_root. Returns
+// false with a reason in error; the caller then shows a placeholder.
+// Kept as a callback so the renderer itself never depends on the
+// asset importer (Assimp); the bridge library supplies the loader.
+using MetalModelLoader = std::function<bool(
+    const std::string& source, const std::string& project_root,
+    std::vector<MetalModelMeshDraw>& out, std::string& error)>;
+
 // entities must be parallel to document.objects (InstantiateSceneDocument
 // output). A size mismatch yields an empty list plus one warning.
 // project_root resolves sprite/material texture references (the same
@@ -52,7 +82,8 @@ struct MetalSceneDrawList {
 // unloadable and flat colors are shown instead.
 MetalSceneDrawList BuildMetalSceneDraws(
     const SceneDocument& document, const std::vector<Entity>& entities,
-    const std::string& project_root = "");
+    const std::string& project_root = "",
+    const MetalModelLoader& model_loader = nullptr);
 
 // No-scene demo: ground plus a cube rotating with time, matching the
 // Vulkan viewport demo. draw_object_index is empty.

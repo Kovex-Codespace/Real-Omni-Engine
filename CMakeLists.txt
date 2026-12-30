@@ -140,6 +140,17 @@ if(TARGET roe_vulkan AND TARGET roe_assets)
  target_compile_features(roe_vulkan_assets PUBLIC cxx_std_20)
 endif()
 
+# Metal asset bridge: imported GLB/glTF/FBX models as real Metal mesh
+# draws. Pure CPU conversion, so it builds and tests on every platform;
+# only presentation needs Apple hardware.
+if(TARGET roe_assets)
+ add_library(roe_metal_assets STATIC engine/renderer/metal/src/roe_metal_asset_bridge.cpp)
+ add_library(ROE::MetalAssets ALIAS roe_metal_assets)
+ target_include_directories(roe_metal_assets PUBLIC engine/renderer/metal/include)
+ target_link_libraries(roe_metal_assets PUBLIC ROE::Renderer ROE::Assets)
+ target_compile_features(roe_metal_assets PUBLIC cxx_std_20)
+endif()
+
 # Native viewport: a real GLFW window presented by the Vulkan swapchain
 # path, or by Metal (CAMetalLayer) on Apple platforms, where there is no
 # native Vulkan. GLFW comes from the system when installed, otherwise from
@@ -181,6 +192,11 @@ if((TARGET roe_vulkan OR APPLE) AND ROE_ENABLE_NATIVE_VIEWPORT)
    add_executable(roe_native_viewport apps/roe_native_viewport/metal_main.mm)
    set_target_properties(roe_native_viewport PROPERTIES ENABLE_EXPORTS ON)
    target_link_libraries(roe_native_viewport PRIVATE ROE::Renderer ROE::Physics ROE::Core glfw "-framework Cocoa")
+   if(TARGET roe_metal_assets)
+    # Imported models in an editor scene render their real meshes.
+    target_link_libraries(roe_native_viewport PRIVATE ROE::MetalAssets)
+    target_compile_definitions(roe_native_viewport PRIVATE ROE_VIEWPORT_HAS_ASSETS)
+   endif()
    target_compile_features(roe_native_viewport PRIVATE cxx_std_20)
    message(STATUS "ROE native viewport enabled (GLFW window + Metal)")
   else()
@@ -223,6 +239,9 @@ target_compile_features(roe PRIVATE cxx_std_20)
 set(ROE_WARNING_TARGETS roe_core roe_scene roe_physics roe_audio roe_scripting roe_omnic roe_renderer roe_cli_core roe)
 if(TARGET roe_assets)
  list(APPEND ROE_WARNING_TARGETS roe_assets)
+ if(TARGET roe_metal_assets)
+  list(APPEND ROE_WARNING_TARGETS roe_metal_assets)
+ endif()
 endif()
 if(TARGET roe_vulkan)
  list(APPEND ROE_WARNING_TARGETS roe_vulkan)
@@ -374,6 +393,13 @@ if(BUILD_TESTING)
   target_compile_features(roe_vulkan_asset_tests PRIVATE cxx_std_20)
   add_test(NAME roe_vulkan_asset_tests COMMAND roe_vulkan_asset_tests)
   set_tests_properties(roe_vulkan_asset_tests PROPERTIES SKIP_RETURN_CODE 77)
+ endif()
+
+ if(TARGET roe_metal_assets)
+  add_executable(roe_metal_asset_tests engine/tests/metal_asset_tests.cpp)
+  target_link_libraries(roe_metal_asset_tests PRIVATE ROE::MetalAssets)
+  target_compile_features(roe_metal_asset_tests PRIVATE cxx_std_20)
+  add_test(NAME roe_metal_asset_tests COMMAND roe_metal_asset_tests)
  endif()
 
  add_executable(roe_tonemap_tests engine/tests/tonemap_tests.cpp)

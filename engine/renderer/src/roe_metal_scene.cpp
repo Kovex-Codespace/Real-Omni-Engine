@@ -171,6 +171,7 @@ struct PendingDraw {
     std::array<float, 16> model{1, 0, 0, 0, 0, 1, 0, 0,
                                 0, 0, 1, 0, 0, 0, 0, 1};
     std::array<float, 4> base_color{1.0f, 1.0f, 1.0f, 1.0f};
+    float metallic = 0.0f;
     float roughness = 1.0f;
     bool overlay2d = false;
     std::int32_t texture_index = -1;  // into list.textures
@@ -200,7 +201,7 @@ void FinishDraws(MetalSceneDrawList& list, std::vector<PendingDraw> pending) {
         draw.index_count = static_cast<std::uint32_t>(geometry.indices.size());
         draw.model = item.model;
         draw.base_color = item.base_color;
-        draw.metallic = 0.0f;  // scene Material has no metallic yet
+        draw.metallic = item.metallic;
         draw.roughness = item.roughness;
         draw.overlay2d = item.overlay2d;
         if (item.texture_index >= 0) {
@@ -219,7 +220,7 @@ void FinishDraws(MetalSceneDrawList& list, std::vector<PendingDraw> pending) {
 
 MetalSceneDrawList BuildMetalSceneDraws(
     const SceneDocument& document, const std::vector<Entity>& entities,
-    const std::string& project_root) {
+    const std::string& project_root, const MetalModelLoader& model_loader) {
     MetalSceneDrawList list;
     if (entities.size() != document.objects.size()) {
         list.warnings.push_back(
@@ -338,13 +339,68 @@ MetalSceneDrawList BuildMetalSceneDraws(
             continue;
         }
         if (object.source.empty()) continue;  // empty object: nothing to draw
-        // Imported models need Metal asset upload, which is later work.
-        draw.geometry = material ? shared.mat_cube : shared.cube;
-        draw.model = ToArray(world);
-        pending.push_back(draw);
-        list.warnings.push_back("metal scene: imported model '" +
-                                object.source +
-                                "' not on Metal yet, placeholder cube shown");
+        // Imported model (GLB/glTF/FBX): real meshes through the loader
+        // the asset bridge supplies, mirroring the Vulkan viewport. An
+        // editor Material overrides the model's own material/texture.
+        bool drew_model = false;
+        if (model_loader) {
+            std::vector<MetalModelMeshDraw> meshes;
+            std::string load_error;
+            if (model_loader(object.source, project_root, meshes,
+                             load_error) &&
+                !meshes.empty()) {
+                for (MetalModelMeshDraw& mesh : meshes) {
+                    if (mesh.geometry.vertices.empty() ||
+                        mesh.geometry.indices.empty())
+                        continue;
+                    PendingDraw model_draw;
+                    model_draw.geometry = list.geometries.size();
+                    list.geometries.push_back(std::move(mesh.geometry));
+                    model_draw.object_index = i;
+                    model_draw.model =
+                        ToArray(world * mesh.node_transform);
+                    if (material) {
+                        model_draw.base_color = draw.base_color;
+                        model_draw.roughness = draw.roughness;
+                        model_draw.texture_index = draw.texture_index;
+                    } else {
+                        model_draw.base_color = mesh.base_color;
+                        model_draw.metallic = mesh.metallic;
+                        model_draw.roughness = mesh.roughness;
+                        if (mesh.embedded_image.IsValid()) {
+                            model_draw.texture_index =
+                                static_cast<std::int32_t>(
+                                    list.textures.size());
+                            list.textures.push_back(
+                                std::move(mesh.embedded_image));
+                        } else if (!mesh.texture_reference.empty()) {
+                            model_draw.texture_index = load_texture(
+                                mesh.texture_reference, object.name);
+                        }
+                    }
+                    pending.push_back(model_draw);
+                    drew_model = true;
+                }
+            }
+            if (!drew_model) {
+                list.warnings.push_back(
+                    "metal scene: imported model '" + object.source +
+                    "' not loaded" +
+                    (load_error.empty() ? std::string{}
+                                        : ": " + load_error) +
+                    ", placeholder cube shown");
+            }
+        } else {
+            list.warnings.push_back("metal scene: imported model '" +
+                                    object.source +
+                                    "' has no model loader, "
+                                    "placeholder cube shown");
+        }
+        if (!drew_model) {
+            draw.geometry = material ? shared.mat_cube : shared.cube;
+            draw.model = ToArray(world);
+            pending.push_back(draw);
+        }
     }
     FinishDraws(list, std::move(pending));
     return list;

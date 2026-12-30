@@ -7,14 +7,17 @@
 // Run with --frames N to exit after N presented frames (smoke check).
 //
 // Honest limits: a real Mac screen is still unverified (CI has no
-// display); imported models and sprite/text textures are flat
-// placeholders until Metal asset upload/texturing lands, and each
-// substitution is printed. Play physics + WASD/Space match the Vulkan
-// viewport.
+// display); imported GLB/glTF/FBX models render their real meshes
+// when the asset bridge is linked, text is still a flat quad, and
+// each substitution is printed. Play physics + WASD/Space match the
+// Vulkan viewport.
 #include "roe_api.h"
 #include "roe_camera.h"
 #include "roe_metal.h"
 #include "roe_metal_scene.h"
+#ifdef ROE_VIEWPORT_HAS_ASSETS
+#include "roe_metal_asset_bridge.h"
+#endif
 #include "roe_play.h"
 #include "roe_scene_document.h"
 
@@ -229,7 +232,13 @@ int main(int argc, char** argv) {
         roe::PlaySession play;
         bool play_active = false;
         if (scene_mode) {
+#ifdef ROE_VIEWPORT_HAS_ASSETS
+            scene_draws = roe::BuildMetalSceneDraws(
+                document, scene_entities, project_root,
+                roe::MakeMetalModelLoader());
+#else
             scene_draws = roe::BuildMetalSceneDraws(document, scene_entities, project_root);
+#endif
             for (const std::string& warning : scene_draws.warnings)
                 std::fprintf(stderr, "native viewport: %s\n", warning.c_str());
             for (const roe::MetalMeshDraw& draw : scene_draws.draws)
