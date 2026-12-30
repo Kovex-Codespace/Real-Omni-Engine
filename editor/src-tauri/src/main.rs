@@ -2682,7 +2682,9 @@ fn embedded_host(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use raw_window_handle::{
+            HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
+        };
         let handle = window
             .window_handle()
             .map_err(|error| format!("No native window handle: {error}"))?;
@@ -2692,19 +2694,35 @@ fn embedded_host(
                 win32.hwnd.get() as *mut std::ffi::c_void,
                 std::ptr::null_mut(),
             )),
-            RawWindowHandle::Xlib(xlib) => Ok((
-                2,
-                xlib.display
-                    .map(|d| d.as_ptr())
-                    .unwrap_or(std::ptr::null_mut()),
-                xlib.window as *mut std::ffi::c_void,
-            )),
+            RawWindowHandle::Xlib(xlib) => {
+                // raw-window-handle 0.6: the Display* lives on the
+                // display handle, not the window handle.
+                let display = window
+                    .display_handle()
+                    .ok()
+                    .and_then(|handle| match handle.as_raw() {
+                        RawDisplayHandle::Xlib(display) => {
+                            display.display.map(|display| display.as_ptr())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(std::ptr::null_mut());
+                Ok((2, display, xlib.window as *mut std::ffi::c_void))
+            }
             RawWindowHandle::Xcb(xcb) => Err(format!(
                 "Embedded native viewport needs an Xlib window handle, got XCB ({})",
                 xcb.window.get()
             )),
             RawWindowHandle::Wayland(wayland) => {
-                Ok((3, wayland.display.as_ptr(), wayland.surface.as_ptr()))
+                let display = window
+                    .display_handle()
+                    .ok()
+                    .and_then(|handle| match handle.as_raw() {
+                        RawDisplayHandle::Wayland(display) => Some(display.display.as_ptr()),
+                        _ => None,
+                    })
+                    .unwrap_or(std::ptr::null_mut());
+                Ok((3, display, wayland.surface.as_ptr()))
             }
             other => Err(format!(
                 "Embedded native viewport does not support this window handle: {other:?}"
