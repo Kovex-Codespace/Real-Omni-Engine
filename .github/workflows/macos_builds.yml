@@ -28,8 +28,20 @@ jobs:
             -DROE_ENABLE_VULKAN=OFF -DROE_ENABLE_ASSIMP=OFF \
             -DROE_ENABLE_NATIVE_VIEWPORT=ON -DROE_REQUIRE_NATIVE_VIEWPORT=ON
           cmake --build build --config Release \
-            --target roe roe_build_target_tests roe_native_viewport roe_metal_tests --parallel 2
+            --target roe roe_build_target_tests roe_native_viewport roe_metal_tests roe_metal_screenshot --parallel 2
           test -x "$(find build -name roe_native_viewport -type f | head -1)"
+      - name: 📸 Metal offscreen screenshot (demo scene, Recommended)
+        run: |
+          SHOT=$(find build -name roe_metal_screenshot -type f | head -1)
+          "$SHOT" build/metal-screenshot.png
+          test -s build/metal-screenshot.png
+      - name: Upload Metal screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: metal-screenshot
+          path: build/metal-screenshot.png
+          if-no-files-found: warn
       - name: Generate proof project build
         run: |
           ROE=$(find build -name roe | head -1)
