@@ -236,7 +236,14 @@ add_executable(roe apps/roe_cli/main.cpp)
 target_link_libraries(roe PRIVATE ROE::Cli)
 target_compile_features(roe PRIVATE cxx_std_20)
 
-set(ROE_WARNING_TARGETS roe_core roe_scene roe_physics roe_audio roe_scripting roe_omnic roe_renderer roe_cli_core roe)
+# Offscreen Metal screenshot (demo scene -> PNG, no window). This is how
+# macOS CI produces a picture a human can look at; on machines without
+# a Metal device it exits nonzero and writes nothing.
+add_executable(roe_metal_screenshot apps/roe_metal_screenshot/main.cpp)
+target_link_libraries(roe_metal_screenshot PRIVATE ROE::Renderer)
+target_compile_features(roe_metal_screenshot PRIVATE cxx_std_20)
+
+set(ROE_WARNING_TARGETS roe_core roe_scene roe_physics roe_audio roe_scripting roe_omnic roe_renderer roe_cli_core roe roe_metal_screenshot)
 if(TARGET roe_assets)
  list(APPEND ROE_WARNING_TARGETS roe_assets)
  if(TARGET roe_metal_assets)

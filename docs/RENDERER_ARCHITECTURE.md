@@ -159,3 +159,7 @@ GTAO or fog is on) and reconstruct world positions with the inverse
 view-projection. Fog shadow occlusion is on Metal too (same
 screen-space depth march as Vulkan, bloom taps capped at 4 fog steps /
 2 shadow taps like Vulkan); a real Mac screen is still unverified.
+The macOS CI job also runs `roe_metal_screenshot`, which renders the
+viewport demo scene offscreen at Recommended and uploads
+`metal-screenshot.png` as the `metal-screenshot` artifact — a picture a
+human can look at, still not a shown window.
