@@ -89,4 +89,22 @@ MetalSceneDrawList BuildMetalSceneDraws(
 // Vulkan viewport demo. draw_object_index is empty.
 MetalSceneDrawList BuildMetalDemoDraws(float time_seconds);
 
+// Fog + shadow-occlusion test scene (v0.8): five tall dark pillars and
+// a top beam in front of a dark back wall, built so volumetric light
+// shafts are cut by the pillars at a glance instead of washing the
+// frame evenly. The demo scene cannot show this: its fog is the
+// conservative Recommended default and nothing occludes the shafts.
+// Camera for the intended framing: position (0, 3, 7.5), target
+// (0, 2.7, -6). draw_object_index is empty.
+MetalSceneDrawList BuildMetalFogShadowTestDraws();
+
+// Quality for the test scene: Recommended tier with deliberately
+// strong warm fog (density/intensity far above the shipping default,
+// light from the upper right behind the pillars, fog starting behind
+// the pillar plane so foreground air stays clear). This is a test
+// fixture, not a proposed shipping default. fog_on=false and
+// shadow_on=false give the comparison panels; shadow off is exactly
+// the legacy unoccluded fog (shadow_strength 0).
+MetalQualitySettings FogShadowTestQuality(bool fog_on, bool shadow_on);
+
 } // namespace roe

@@ -419,6 +419,66 @@ MetalSceneDrawList BuildMetalSceneDraws(
     return list;
 }
 
+MetalSceneDrawList BuildMetalFogShadowTestDraws() {
+    MetalSceneDrawList list;
+    const std::size_t cube = list.geometries.size();
+    list.geometries.push_back(CubeGeometry(true));  // white: base_color rules
+    auto box = [&](float cx, float cy, float cz, float sx, float sy,
+                   float sz, std::array<float, 4> color) {
+        PendingDraw draw;
+        draw.geometry = cube;
+        draw.model = {sx, 0, 0, 0, 0, sy, 0, 0,
+                      0, 0, sz, 0, cx, cy, cz, 1};
+        draw.base_color = color;
+        draw.roughness = 1.0f;
+        return draw;
+    };
+    std::vector<PendingDraw> pending;
+    // Back wall and ground first: dark, so warm fog reads against them.
+    pending.push_back(box(0.0f, 5.0f, -11.0f, 24.0f, 12.0f, 0.5f,
+                          {0.16f, 0.22f, 0.34f, 1.0f}));
+    pending.push_back(box(0.0f, -0.1f, -2.0f, 24.0f, 0.2f, 20.0f,
+                          {0.08f, 0.09f, 0.11f, 1.0f}));
+    // The occluders: five pillars plus a top beam. Gaps between them
+    // are where the shafts survive; behind each pillar the fog's
+    // direct inscatter is shadowed away.
+    for (int i = -2; i <= 2; ++i)
+        pending.push_back(box(3.2f * static_cast<float>(i), 4.5f, -2.0f,
+                              1.5f, 9.0f, 1.3f, {0.10f, 0.11f, 0.14f, 1.0f}));
+    pending.push_back(box(0.0f, 9.3f, -2.0f, 17.2f, 1.1f, 1.3f,
+                          {0.10f, 0.11f, 0.14f, 1.0f}));
+    FinishDraws(list, std::move(pending));
+    list.draw_object_index.clear();
+    return list;
+}
+
+MetalQualitySettings FogShadowTestQuality(bool fog_on, bool shadow_on) {
+    MetalQualitySettings quality =
+        ResolveMetalQuality(RuntimeProfile::Recommended);
+    VolumetricFogSettings& fog = quality.volumetric_fog;
+    fog.enabled = fog_on;
+    fog.color = {1.0f, 0.82f, 0.55f};
+    fog.density = 0.17f;
+    fog.height_falloff = 0.05f;
+    fog.base_height = 0.0f;
+    fog.anisotropy = 0.25f;
+    fog.intensity = 1.7f;
+    // Fog starts behind the pillar plane (camera z 7.5, pillars z -2):
+    // clear foreground air is what makes the cut shafts readable.
+    fog.start_distance = 7.0f;
+    fog.max_distance = 60.0f;
+    fog.max_opacity = 0.92f;
+    fog.steps = 32;
+    // Light from the upper right, behind the pillars, so each pillar's
+    // shadow falls down-left into the visible gaps.
+    fog.light_direction = {0.8f, 0.5f, -0.3f};
+    fog.shadow_strength = shadow_on ? 0.97f : 0.0f;
+    fog.shadow_length = 16.0f;
+    fog.shadow_steps = 12;
+    fog.shadow_bias = 0.18f;
+    return quality;
+}
+
 MetalSceneDrawList BuildMetalDemoDraws(float time_seconds) {
     MetalSceneDrawList list;
     const std::size_t ground = list.geometries.size();

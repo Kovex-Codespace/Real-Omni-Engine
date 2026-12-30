@@ -365,6 +365,24 @@ int main() {
         const MetalSceneDrawList demo = BuildMetalDemoDraws(0.0f);
         CHECK(demo.draws.size() == 2 && demo.draw_object_index.empty());
         CHECK(demo.warnings.empty());
+        // Fog/shadow test scene: back wall + ground + 5 pillars + beam,
+        // valid under its own strong-fog quality, and the shadow toggle
+        // is exactly shadow_strength 0.97 vs legacy 0.
+        const MetalSceneDrawList fog_test = BuildMetalFogShadowTestDraws();
+        CHECK(fog_test.draws.size() == 8);
+        CHECK(fog_test.draw_object_index.empty() && fog_test.warnings.empty());
+        const MetalQualitySettings shadow_on = FogShadowTestQuality(true, true);
+        const MetalQualitySettings shadow_off = FogShadowTestQuality(true, false);
+        const MetalQualitySettings fog_off = FogShadowTestQuality(false, true);
+        CHECK(IsValidMetalQualitySettings(shadow_on));
+        CHECK(shadow_on.volumetric_fog.enabled &&
+              shadow_on.volumetric_fog.shadow_strength == 0.97f);
+        CHECK(shadow_off.volumetric_fog.shadow_strength == 0.0f);
+        CHECK(!fog_off.volumetric_fog.enabled);
+        CHECK(IsValidMetalSceneRequest(
+            64, 64, clear, fog_test.draws.data(),
+            static_cast<std::uint32_t>(fog_test.draws.size()), identity,
+            camera, shadow_on));
     }
 
     // Textures: a textured overlay quad samples the borrowed RGBA

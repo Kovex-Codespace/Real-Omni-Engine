@@ -159,6 +159,17 @@ MetalFrame RenderMetalScene(std::uint32_t width, std::uint32_t height,
                             const std::array<float, 3>& camera_position,
                             RuntimeProfile profile);
 
+// Same scene path with explicit quality settings instead of a profile
+// tier (test fixtures such as the fog/shadow comparison, where the
+// shipping defaults are deliberately too subtle to judge by eye).
+// Settings are validated exactly like the profile path.
+MetalFrame RenderMetalScene(std::uint32_t width, std::uint32_t height,
+                            MetalColor clear, const MetalMeshDraw* draws,
+                            std::uint32_t draw_count,
+                            const std::array<float, 16>& view_projection,
+                            const std::array<float, 3>& camera_position,
+                            const MetalQualitySettings& quality);
+
 // A unit cube draw referencing static storage (safe to keep).
 MetalMeshDraw MakeMetalCubeDraw(const std::array<float, 16>& model,
                                 std::array<float, 4> base_color,
