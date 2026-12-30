@@ -15,3 +15,6 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
+# Host window handles for the embedded native viewport (already a
+# Tauri transitive dependency; named here to read the handle kinds).
+raw-window-handle = "0.6"
