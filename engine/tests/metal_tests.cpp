@@ -7,6 +7,7 @@
 
 #include "roe_metal.h"
 #include "roe_metal_scene.h"
+#include "roe_sprite_renderer.h"
 
 static int failures = 0;
 #define CHECK(cond)                                                     \
@@ -276,6 +277,72 @@ int main() {
                 64, 64, clear, list.draws.data(), 2, identity, camera, fast));
         }
         fs::remove_all(root);
+    }
+
+    // Text2D: baked glyph texture matching Vulkan rules (width, color,
+    // sort order, dedup by content, warning on invalid text).
+    {
+        SceneDocument document;
+        SceneDocumentObject first;
+        first.name = "LabelA";
+        first.has_text = true;
+        first.text.text = "HI";
+        first.text.size = 2.0f;
+        first.text.color = {0.2f, 0.8f, 0.4f, 0.75f};
+        first.text.sort_order = 10;
+        document.objects.push_back(first);
+
+        SceneDocumentObject second;
+        second.name = "LabelB";
+        second.has_text = true;
+        second.text.text = "HI";
+        second.text.size = 2.0f;
+        second.text.color = {1.0f, 1.0f, 1.0f, 1.0f};
+        second.text.sort_order = 1;
+        document.objects.push_back(second);
+
+        Scene scene("MetalTextTest");
+        std::string error;
+        std::vector<Entity> entities =
+            InstantiateSceneDocument(scene, document, error);
+        CHECK(entities.size() == 2);
+        SceneDocumentObject bad;
+        bad.name = "BadLabel";
+        bad.has_text = true;
+        bad.text.text = "日本語";
+        bad.text.size = 1.0f;
+        document.objects.push_back(bad);
+        Entity bad_entity = scene.CreateEntity("BadLabel");
+        Text2D bad_text;
+        bad_text.text = bad.text.text;
+        bad_text.size = bad.text.size;
+        bad_entity.AddComponent<Text2D>(bad_text);
+        entities.push_back(bad_entity);
+        MetalSceneDrawList list = BuildMetalSceneDraws(document, entities);
+        CHECK(list.draws.size() == 2);
+        CHECK(list.textures.size() == 1);  // repeated "HI" shares one texture
+        CHECK(list.warnings.size() == 1);  // invalid text warned and skipped
+        if (list.draws.size() == 2) {
+            // Sorted back-to-front: sort_order 1 (LabelB) before 10 (LabelA).
+            CHECK(list.draw_object_index[0] == 1);
+            CHECK(list.draw_object_index[1] == 0);
+            const MetalMeshDraw& label_a = list.draws[1];
+            CHECK(label_a.overlay2d);
+            CHECK(label_a.texture_rgba != nullptr);
+            CHECK(label_a.texture_width == (2u * 4u - 1u) * 4u);
+            CHECK(label_a.texture_height == kTextGlyphPixelHeight * 4u);
+            CHECK(label_a.texture_rgba == list.draws[0].texture_rgba);
+            const float expected_width = TextWorldWidth("HI", 2.0f);
+            CHECK(std::fabs(label_a.model[0] - expected_width) < 1e-5f);
+            CHECK(std::fabs(label_a.model[5] - 2.0f) < 1e-5f);
+            // Exact authored color (no 0.85 alpha darkening).
+            CHECK(std::fabs(label_a.base_color[0] - 0.2f) < 1e-5f);
+            CHECK(std::fabs(label_a.base_color[1] - 0.8f) < 1e-5f);
+            CHECK(std::fabs(label_a.base_color[2] - 0.4f) < 1e-5f);
+            CHECK(std::fabs(label_a.base_color[3] - 0.75f) < 1e-5f);
+            CHECK(IsValidMetalSceneRequest(
+                64, 64, clear, list.draws.data(), 2, identity, camera, fast));
+        }
     }
 
     if (failures == 0) std::printf("roe_metal_tests: all passed\n");
