@@ -48,6 +48,7 @@ constexpr const char* kUsage =
     "  roe script check <file.omni>\n"
     "  roe script build <file.omni> [-o <out.cpp>]\n"
     "  roe build --target <linux|windows|mac|android|web|iphone|ipad> --project <dir> [--out <dir>]\n"
+    "  roe build --target linux --project <dir> --package --engine-dir <engine> [--out <dir>]\n"
     "  roe --help\n"
     "\n"
     "The GUI editor is the main way to build a game; this CLI shares the\n"
@@ -705,11 +706,14 @@ int CommandScript(const std::vector<std::string>& args, std::ostream& out,
 
 int CommandBuild(const std::vector<std::string>& args, std::ostream& out,
                  std::ostream& err) {
-    std::string target_name, project, out_dir = "build-targets";
+    std::string target_name, project, out_dir = "build-targets", engine_dir;
+    bool package = false;
     for (std::size_t i = 1; i < args.size(); ++i) {
         if (args[i] == "--target" && i + 1 < args.size()) target_name = args[++i];
         else if (args[i] == "--project" && i + 1 < args.size()) project = args[++i];
         else if (args[i] == "--out" && i + 1 < args.size()) out_dir = args[++i];
+        else if (args[i] == "--engine-dir" && i + 1 < args.size()) engine_dir = args[++i];
+        else if (args[i] == "--package") package = true;
         else return UsageError(err, "unknown build option: " + args[i]);
     }
     if (target_name.empty() || project.empty())
@@ -727,7 +731,37 @@ int CommandBuild(const std::vector<std::string>& args, std::ostream& out,
         return 1;
     }
     out << "generated " << summary << "\n";
-    return 0;
+    if (!package) return 0;
+    // Packaging runs the generated build script. Linux is the finished
+    // package today; other targets stay generated trees until their own
+    // packaging lands, and say so instead of faking a finished app.
+    if (target != BuildTarget::Linux) {
+        err << "roe: --package is only finished for linux today; "
+            << target_name << " is a generated tree only\n";
+        return 1;
+    }
+    if (engine_dir.empty()) {
+        if (const char* env = std::getenv("ROE_ENGINE_DIR"); env && *env)
+            engine_dir = env;
+    }
+    if (engine_dir.empty())
+        return UsageError(err, "--package needs --engine-dir <engine> (or ROE_ENGINE_DIR)");
+    const fs::path script = fs::path(out_dir) / "linux" / "build.sh";
+    const std::string command = "sh " + Quote(script.string()) + " " + Quote(engine_dir);
+    out << "packaging linux: " << command << "\n";
+    out.flush();
+    const int status = std::system(command.c_str());
+    if (status == -1) {
+        err << "roe: failed to launch " << script.string() << "\n";
+        return 1;
+    }
+#ifdef _WIN32
+    return status;
+#else
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    err << "roe: linux packaging ended abnormally\n";
+    return 1;
+#endif
 }
 
 } // namespace

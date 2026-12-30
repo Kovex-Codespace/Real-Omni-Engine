@@ -6,6 +6,9 @@
 #include <sstream>
 namespace fs = std::filesystem;
 static std::string Read(const fs::path& p){std::ifstream in(p);std::stringstream s;s<<in.rdbuf();return s.str();}
+static bool Has(const fs::path& p,const std::string& needle){
+ return Read(p).find(needle)!=std::string::npos;
+}
 int main(){
  using namespace roe::cli;
  BuildTarget t;
@@ -22,24 +25,115 @@ int main(){
  fs::path base=fs::temp_directory_path()/"roe-build-target-tests";
  std::error_code ec; fs::remove_all(base,ec);
  fs::create_directories(base/"game/Scenes"); fs::create_directories(base/"game/Assets");
- {std::ofstream(base/"game/project.roe")<<"{\"name\":\"PinPush\"}\n";}
+ {std::ofstream(base/"game/project.roe")
+   <<"{\"name\":\"PinPush\",\"startScene\":\"Scenes/Main.rsc\"}\n";}
  {std::ofstream(base/"game/Scenes/Main.rsc")<<"{}\n";}
  std::string error,summary;
  for(const char* name:{"linux","windows","mac","android","web","iphone","ipad"}){
   assert(ParseBuildTarget(name,t));
   if(!GenerateBuildTarget(t,(base/"game").string(),(base/"out").string(),error,summary)){
    std::cerr<<name<<": "<<error<<"\n"; return 1;}
-  assert(fs::exists(base/"out"/name/"roe-build-manifest.json"));
-  assert(fs::exists(base/"out"/name/"game/project.roe"));
-  assert(Read(base/"out"/name/"roe-build-manifest.json").find(name)!=std::string::npos);
+  fs::path root=base/"out"/name;
+  assert(fs::exists(root/"roe-build-manifest.json"));
+  assert(fs::exists(root/"game/project.roe"));
+  // Manifest v2 is the common export contract for every target.
+  assert(Has(root/"roe-build-manifest.json","\"version\": 2"));
+  assert(Has(root/"roe-build-manifest.json",std::string("\"target\": \"")+name+"\""));
+  assert(Has(root/"roe-build-manifest.json","\"entryScene\": \"Scenes/Main.rsc\""));
+  assert(Has(root/"roe-build-manifest.json","\"node\": \"26\""));
+  assert(Has(root/"roe-build-manifest.json","\"Scenes/Main.rsc\""));
  }
+ // Desktop: a real generated build tree, not only a plan. Mac is Metal,
+ // Linux/Windows are Vulkan.
+ for(const char* name:{"linux","windows","mac"}){
+  fs::path root=base/"out"/name;
+  assert(Has(root/"CMakeLists.txt","ROE_ENGINE_DIR"));
+  assert(Has(root/"CMakeLists.txt","install(DIRECTORY game"));
+ }
+ assert(Has(base/"out/linux/CMakeLists.txt","ROE_ENABLE_VULKAN ON"));
+ assert(Has(base/"out/windows/CMakeLists.txt","ROE_ENABLE_VULKAN ON"));
+ assert(Has(base/"out/mac/CMakeLists.txt","ROE_ENABLE_VULKAN OFF"));
+ assert(Has(base/"out/mac/roe-build-manifest.json","\"renderer\": \"metal\""));
+ assert(Has(base/"out/linux/run.sh","--scene \"game/Scenes/Main.rsc\""));
+ // Linux is the finished package: game-named binary, shared core beside
+ // it found via $ORIGIN, launcher installed, clear failure when the
+ // Vulkan/viewport dependencies are missing, tar.gz + zip packages.
+ assert(Has(base/"out/linux/CMakeLists.txt","ROE_REQUIRE_VULKAN ON"));
+ assert(Has(base/"out/linux/CMakeLists.txt","ROE_REQUIRE_NATIVE_VIEWPORT ON"));
+ assert(Has(base/"out/linux/CMakeLists.txt","OUTPUT_NAME \"PinPush\""));
+ assert(Has(base/"out/linux/CMakeLists.txt","INSTALL_RPATH \"$ORIGIN\""));
+ assert(Has(base/"out/linux/CMakeLists.txt","install(TARGETS roe_core LIBRARY"));
+ assert(Has(base/"out/linux/CMakeLists.txt","install(PROGRAMS run.sh"));
+ assert(Has(base/"out/linux/CMakeLists.txt","PinPush-linux-x86_64"));
+ assert(Has(base/"out/linux/CMakeLists.txt","TGZ;ZIP"));
+ assert(Has(base/"out/linux/run.sh","./PinPush"));
+ assert(Has(base/"out/linux/run.sh","$@"));
+ assert(fs::exists(base/"out/linux/build.sh"));
+ assert(Has(base/"out/linux/build.sh","--target package"));
+ assert(Has(base/"out/linux/build.sh","dist/run.sh"));
+ assert((fs::status(base/"out/linux/run.sh").permissions() &
+         fs::perms::owner_exec) != fs::perms::none);
+ assert((fs::status(base/"out/linux/build.sh").permissions() &
+         fs::perms::owner_exec) != fs::perms::none);
+ // The other desktop targets keep their previous shape for now.
+ assert(!Has(base/"out/mac/CMakeLists.txt","ROE_REQUIRE_VULKAN"));
+ assert(!fs::exists(base/"out/windows/build.sh"));
+ assert(Has(base/"out/mac/run.sh","roe_native_viewport"));
+ assert(Has(base/"out/windows/run.bat","roe_native_viewport.exe"));
+ assert(Has(base/"out/windows/roe-build-manifest.json","\"artifact\": \"PinPush.exe\""));
+ // Android: game files ship in assets, JNI entry matches the Kotlin side,
+ // signing stays outside the generated tree.
  assert(fs::exists(base/"out/android/app/src/main/AndroidManifest.xml"));
- assert(Read(base/"out/android/app/src/main/cpp/CMakeLists.txt").find("ROE_ENGINE_DIR")!=std::string::npos);
+ assert(fs::exists(base/"out/android/app/src/main/assets/game/Scenes/Main.rsc"));
+ assert(fs::exists(base/"out/android/gradle/wrapper/gradle-wrapper.properties"));
+ assert(Has(base/"out/android/app/src/main/cpp/CMakeLists.txt","ROE_ENGINE_DIR"));
+ assert(Has(base/"out/android/app/src/main/cpp/native_main.cpp",
+            "Java_com_roe_pinpush_MainActivity_nativeStart"));
+ assert(Has(base/"out/android/app/build.gradle","keystore.properties"));
+ assert(Has(base/"out/android/app/build.gradle","abiFilters 'arm64-v8a'"));
+ // Web: Node.js 26 tooling, dependency-free server, preloaded game files,
+ // and the engine's own WebGL2 wasm player rendering the entry scene.
  assert(fs::exists(base/"out/web/index.html"));
- assert(Read(base/"out/web/CMakeLists.txt").find("roe_game")!=std::string::npos);
+ assert(Has(base/"out/web/CMakeLists.txt","roe_game"));
+ assert(Has(base/"out/web/CMakeLists.txt","--preload-file"));
+ assert(Has(base/"out/web/CMakeLists.txt","platform/web/roe_web_main.cpp"));
+ assert(Has(base/"out/web/CMakeLists.txt","ROE_WEB_ENTRY_SCENE=\"/game/Scenes/Main.rsc\""));
+ assert(Has(base/"out/web/CMakeLists.txt","-sMIN_WEBGL_VERSION=2"));
+ assert(Has(base/"out/web/roe-build-manifest.json","\"renderer\": \"webgl2\""));
+ assert(Has(base/"out/web/roe-build-manifest.json","\"status\": \"wasm-webgl2\""));
+ assert(!fs::exists(base/"out/web/web_main.cpp"));
+ assert(Has(base/"out/web/package.json","\"node\": \"26\""));
+ assert(Has(base/"out/web/serve.mjs","application/wasm"));
+ assert(Has(base/"out/web/index.html","roe_game.js"));
+ // iPhone/iPad: sources and the bundled game are in build phases, not only
+ // listed as file references.
  assert(fs::exists(base/"out/iphone/PinPush.xcodeproj/project.pbxproj"));
- assert(Read(base/"out/iphone/PinPush.xcodeproj/project.pbxproj").find("TARGETED_DEVICE_FAMILY = \"1\"")!=std::string::npos);
- assert(Read(base/"out/ipad/PinPush.xcodeproj/project.pbxproj").find("TARGETED_DEVICE_FAMILY = \"2\"")!=std::string::npos);
+ assert(fs::exists(base/"out/iphone/PinPush/game/Scenes/Main.rsc"));
+ assert(fs::exists(base/"out/ipad/PinPush/game/project.roe"));
+ assert(Has(base/"out/iphone/PinPush.xcodeproj/project.pbxproj","PBXSourcesBuildPhase"));
+ assert(Has(base/"out/iphone/PinPush.xcodeproj/project.pbxproj","PBXResourcesBuildPhase"));
+ assert(Has(base/"out/iphone/PinPush.xcodeproj/project.pbxproj","TARGETED_DEVICE_FAMILY = \"1\""));
+ assert(Has(base/"out/ipad/PinPush.xcodeproj/project.pbxproj","TARGETED_DEVICE_FAMILY = \"2\""));
+ // A custom startScene is honored; missing or escaping scenes fail clearly
+ // instead of shipping a tree that cannot start.
+ fs::create_directories(base/"custom/Scenes");
+ {std::ofstream(base/"custom/project.roe")
+   <<"{\"name\":\"Custom\",\"startScene\":\"Scenes/Level1.rsc\"}\n";}
+ {std::ofstream(base/"custom/Scenes/Level1.rsc")<<"{}\n";}
+ assert(GenerateBuildTarget(BuildTarget::Linux,(base/"custom").string(),
+                            (base/"out2").string(),error,summary));
+ assert(Has(base/"out2/linux/roe-build-manifest.json",
+            "\"entryScene\": \"Scenes/Level1.rsc\""));
+ {std::ofstream(base/"custom/project.roe")
+   <<"{\"name\":\"Custom\",\"startScene\":\"Scenes/Missing.rsc\"}\n";}
+ assert(!GenerateBuildTarget(BuildTarget::Linux,(base/"custom").string(),
+                             (base/"out2").string(),error,summary));
+ assert(!error.empty());
+ {std::ofstream(base/"custom/project.roe")
+   <<"{\"name\":\"Custom\",\"startScene\":\"../outside.rsc\"}\n";}
+ assert(!GenerateBuildTarget(BuildTarget::Linux,(base/"custom").string(),
+                             (base/"out2").string(),error,summary));
+ assert(!error.empty());
  // Missing project fails clearly, never fakes a build.
  assert(!GenerateBuildTarget(BuildTarget::Android,(base/"nope").string(),(base/"out").string(),error,summary));
  assert(!error.empty());
