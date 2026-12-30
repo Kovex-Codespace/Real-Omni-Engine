@@ -1,7 +1,9 @@
 // Native Metal backend (Apple platforms only, v0.8).
 // Real Metal, not a translation layer. Big milestone: MTLDevice probe,
 // first frame, scene meshes offscreen (depth, PBR, quality tiers, MSAA
-// resolve, pixel readback) and CAMetalLayer presentation for a window.
+// resolve, pixel readback), CAMetalLayer presentation for a window, and
+// the first post stage: bloom composite -> ACES, mirroring the Vulkan
+// order (2D overlay after the composite). Fog/shadow stages not yet.
 // A real shown Mac/iPhone window is still unverified.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -141,16 +143,74 @@ fragment float4 roe_scene_fragment(VertexOut in [[stage_in]],
     if (u.material.w > 0.5) result = aces(result);
     return float4(result, alpha);
 }
+// Bloom composite, mirroring bloom_composite.frag: 12 golden-angle taps
+// of pixels above threshold, added before ACES as the final stage.
+struct CompositeUniforms {
+    float4 bloom;    // intensity, threshold, radius px, enabled
+    float4 tonemap;  // exposure, aces on/off, unused x2
+};
+struct CompositeOut {
+    float4 position [[position]];
+    float2 uv;
+};
+vertex CompositeOut roe_composite_vertex(uint vertex_id [[vertex_id]]) {
+    float2 xy = float2(float((vertex_id << 1) & 2), float(vertex_id & 2));
+    CompositeOut out;
+    out.position = float4(xy * 2.0 - 1.0, 0.0, 1.0);
+    out.uv = float2(xy.x, 1.0 - xy.y);
+    return out;
+}
+fragment float4 roe_composite_fragment(
+        CompositeOut in [[stage_in]],
+        constant CompositeUniforms& u [[buffer(0)]],
+        texture2d<float> scene [[texture(0)]],
+        sampler scene_sampler [[sampler(0)]]) {
+    float2 texel = 1.0 / float2(float(scene.get_width()),
+                                float(scene.get_height()));
+    float3 base = scene.sample(scene_sampler, in.uv).rgb;
+    if (u.bloom.w > 0.5 && u.bloom.x > 0.0) {
+        float radius = max(u.bloom.z, 0.0);
+        const int kTaps = 12;
+        float3 glow = float3(0.0);
+        float weight_sum = 0.0;
+        for (int i = 0; i < kTaps; ++i) {
+            float angle = float(i) * 2.39996323;  // golden angle spiral
+            float r = sqrt((float(i) + 0.5) / float(kTaps)) * radius;
+            float2 offset = float2(cos(angle), sin(angle)) * texel * r;
+            float2 tap_uv = clamp(in.uv + offset, float2(0.0), float2(1.0));
+            float3 sample_color = scene.sample(scene_sampler, tap_uv).rgb;
+            float luminance = dot(sample_color,
+                                  float3(0.2126, 0.7152, 0.0722));
+            float contribution = max(luminance - u.bloom.y, 0.0) /
+                                 max(luminance, 1e-4);
+            float weight = 1.0 - 0.5 * (r / max(radius, 1e-5));
+            glow += sample_color * contribution * weight;
+            weight_sum += weight;
+        }
+        glow /= max(weight_sum, 1e-4);
+        base += glow * u.bloom.x;
+    }
+    // ACES last, no clamp before it (would double-crush highlights).
+    if (u.tonemap.y > 0.5) base = aces(base * u.tonemap.x);
+    return float4(clamp(base, 0.0, 1.0), 1.0);
+}
 )MSL";
+
+struct CompositeUniforms {
+    float bloom[4];
+    float tonemap[4];
+};
 
 struct Context {
     id<MTLDevice> device = nil;
     id<MTLCommandQueue> queue = nil;
     id<MTLLibrary> library = nil;
     std::map<std::uint64_t, id<MTLRenderPipelineState>> pipelines;
+    std::map<std::uint64_t, id<MTLRenderPipelineState>> composite_pipelines;
     id<MTLDepthStencilState> depth_on = nil;
     id<MTLDepthStencilState> depth_off = nil;
     id<MTLSamplerState> sampler = nil;
+    id<MTLSamplerState> clamp_sampler = nil;  // composite: clamp to edge
     id<MTLTexture> white = nil;  // bound when a draw is untextured
 };
 
@@ -193,13 +253,17 @@ bool MakeContext(Context& ctx, std::string& error) {
     sampler_desc.sAddressMode = MTLSamplerAddressModeRepeat;
     sampler_desc.tAddressMode = MTLSamplerAddressModeRepeat;
     ctx.sampler = [ctx.device newSamplerStateWithDescriptor:sampler_desc];
+    sampler_desc.sAddressMode = MTLSamplerAddressModeClampToEdge;
+    sampler_desc.tAddressMode = MTLSamplerAddressModeClampToEdge;
+    ctx.clamp_sampler =
+        [ctx.device newSamplerStateWithDescriptor:sampler_desc];
     MTLTextureDescriptor* white_desc = [MTLTextureDescriptor
         texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                      width:1 height:1 mipmapped:NO];
     white_desc.usage = MTLTextureUsageShaderRead;
     white_desc.storageMode = MTLStorageModeShared;
     ctx.white = [ctx.device newTextureWithDescriptor:white_desc];
-    if (ctx.sampler == nil || ctx.white == nil) {
+    if (ctx.sampler == nil || ctx.clamp_sampler == nil || ctx.white == nil) {
         error = "could not create Metal sampler";
         return false;
     }
@@ -254,6 +318,38 @@ id<MTLRenderPipelineState> PipelineFor(Context& ctx, MTLPixelFormat format,
     return pipeline;
 }
 
+id<MTLRenderPipelineState> CompositePipelineFor(Context& ctx,
+                                                MTLPixelFormat format,
+                                                std::string& error) {
+    const std::uint64_t key = static_cast<std::uint64_t>(format);
+    auto found = ctx.composite_pipelines.find(key);
+    if (found != ctx.composite_pipelines.end()) return found->second;
+    id<MTLFunction> vertex =
+        [ctx.library newFunctionWithName:@"roe_composite_vertex"];
+    id<MTLFunction> fragment =
+        [ctx.library newFunctionWithName:@"roe_composite_fragment"];
+    if (vertex == nil || fragment == nil) {
+        error = "Metal composite shader functions not found";
+        return nil;
+    }
+    MTLRenderPipelineDescriptor* desc =
+        [[MTLRenderPipelineDescriptor alloc] init];
+    desc.vertexFunction = vertex;
+    desc.fragmentFunction = fragment;
+    desc.rasterSampleCount = 1;
+    desc.depthAttachmentPixelFormat = MTLPixelFormatInvalid;
+    desc.colorAttachments[0].pixelFormat = format;
+    NSError* ns_error = nil;
+    id<MTLRenderPipelineState> pipeline =
+        [ctx.device newRenderPipelineStateWithDescriptor:desc error:&ns_error];
+    if (pipeline == nil) {
+        error = ErrorText(ns_error, "Metal composite pipeline failed");
+        return nil;
+    }
+    ctx.composite_pipelines[key] = pipeline;
+    return pipeline;
+}
+
 std::array<float, 16> Multiply(const std::array<float, 16>& a,
                                const std::array<float, 16>& b) {
     std::array<float, 16> r{};
@@ -269,7 +365,11 @@ bool EncodeScene(Context& ctx, id<MTLRenderCommandEncoder> encoder,
                  const MetalMeshDraw* draws, std::uint32_t draw_count,
                  const std::array<float, 16>& view_projection,
                  const std::array<float, 3>& camera_position,
-                 const MetalQualitySettings& quality, std::string& error) {
+                 const MetalQualitySettings& quality, std::string& error,
+                 int phase = 0) {
+    // phase: 0 = every draw, 1 = 3D only, 2 = 2D overlay only. The
+    // bloom path renders 3D into an intermediate, composites, then
+    // draws overlay on top untouched, like the Vulkan backend.
     // ROE camera matrices use the Vulkan clip convention (Y flipped for
     // Vulkan); Metal clip Y points up, so flip the Y row back.
     std::array<float, 16> vp = view_projection;
@@ -278,6 +378,10 @@ bool EncodeScene(Context& ctx, id<MTLRenderCommandEncoder> encoder,
     [encoder setCullMode:MTLCullModeNone];
     for (std::uint32_t i = 0; i < draw_count; ++i) {
         const MetalMeshDraw& draw = draws[i];
+        if ((phase == 1 && draw.overlay2d) ||
+            (phase == 2 && !draw.overlay2d)) {
+            continue;
+        }
         id<MTLRenderPipelineState> pipeline =
             PipelineFor(ctx, format, samples, draw.overlay2d, error);
         if (pipeline == nil) return false;
@@ -389,7 +493,8 @@ bool BeginPass(Context& ctx, id<MTLCommandBuffer> commands,
                std::uint32_t height, MetalColor clear,
                const MetalQualitySettings& quality,
                id<MTLRenderCommandEncoder>& encoder, std::uint32_t& samples,
-               std::string& error) {
+               std::string& error, bool clear_color = true,
+               bool with_depth = true) {
     samples = quality.sample_count;
     if (samples > 1 &&
         ![ctx.device supportsTextureSampleCount:samples]) {
@@ -413,26 +518,110 @@ bool BeginPass(Context& ctx, id<MTLCommandBuffer> commands,
         pass.colorAttachments[0].texture = target;
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     }
-    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].loadAction =
+        clear_color ? MTLLoadActionClear : MTLLoadActionLoad;
     pass.colorAttachments[0].clearColor =
         MTLClearColorMake(clear.r, clear.g, clear.b, clear.a);
-    id<MTLTexture> depth = MakeTexture(ctx.device, MTLPixelFormatDepth32Float,
-                                       width, height, samples,
-                                       MTLTextureUsageRenderTarget);
-    if (depth == nil) {
-        error = "could not create Metal depth target";
-        return false;
+    if (with_depth) {
+        id<MTLTexture> depth = MakeTexture(
+            ctx.device, MTLPixelFormatDepth32Float, width, height, samples,
+            MTLTextureUsageRenderTarget);
+        if (depth == nil) {
+            error = "could not create Metal depth target";
+            return false;
+        }
+        pass.depthAttachment.texture = depth;
+        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+        pass.depthAttachment.clearDepth = 1.0;
     }
-    pass.depthAttachment.texture = depth;
-    pass.depthAttachment.loadAction = MTLLoadActionClear;
-    pass.depthAttachment.storeAction = MTLStoreActionDontCare;
-    pass.depthAttachment.clearDepth = 1.0;
     encoder = [commands renderCommandEncoderWithDescriptor:pass];
     if (encoder == nil) {
         error = "could not create Metal command encoder";
         return false;
     }
     return true;
+}
+
+// One frame into `target`. Bloom off: the original direct path, ACES
+// per 3D draw, overlay exact. Bloom on: 3D into an 8-bit intermediate
+// (same storage limit as Vulkan today; half-float is future work) with
+// ACES held back, composite bloom -> ACES into the target (clear color
+// tonemapped too, like Vulkan), then overlay draws after, untouched.
+bool EncodeFrame(Context& ctx, id<MTLCommandBuffer> commands,
+                 id<MTLTexture> target, MTLPixelFormat format,
+                 std::uint32_t width, std::uint32_t height, MetalColor clear,
+                 const MetalMeshDraw* draws, std::uint32_t draw_count,
+                 const std::array<float, 16>& view_projection,
+                 const std::array<float, 3>& camera_position,
+                 const MetalQualitySettings& quality, std::string& error) {
+    id<MTLRenderCommandEncoder> encoder = nil;
+    std::uint32_t samples = 1;
+    if (!quality.bloom.enabled || quality.bloom.intensity <= 0.0f) {
+        if (!BeginPass(ctx, commands, target, width, height, clear, quality,
+                       encoder, samples, error)) {
+            return false;
+        }
+        const bool ok = EncodeScene(ctx, encoder, format, samples, draws,
+                                    draw_count, view_projection,
+                                    camera_position, quality, error);
+        [encoder endEncoding];
+        return ok;
+    }
+    id<MTLTexture> scene = MakeTexture(
+        ctx.device, MTLPixelFormatRGBA8Unorm, width, height, 1,
+        MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    if (scene == nil) {
+        error = "could not create Metal bloom scene target";
+        return false;
+    }
+    MetalQualitySettings scene_quality = quality;
+    scene_quality.aces_tonemap = false;  // ACES runs in the composite
+    if (!BeginPass(ctx, commands, scene, width, height, clear, scene_quality,
+                   encoder, samples, error)) {
+        return false;
+    }
+    bool ok = EncodeScene(ctx, encoder, MTLPixelFormatRGBA8Unorm, samples,
+                          draws, draw_count, view_projection, camera_position,
+                          scene_quality, error, 1);
+    [encoder endEncoding];
+    if (!ok) return false;
+    id<MTLRenderPipelineState> composite =
+        CompositePipelineFor(ctx, format, error);
+    if (composite == nil) return false;
+    MetalQualitySettings flat = quality;
+    flat.sample_count = 1;
+    if (!BeginPass(ctx, commands, target, width, height, clear, flat,
+                   encoder, samples, error, false, false)) {
+        return false;
+    }
+    CompositeUniforms uniforms{};
+    uniforms.bloom[0] = quality.bloom.intensity;
+    uniforms.bloom[1] = quality.bloom.threshold;
+    uniforms.bloom[2] = quality.bloom.radius;
+    uniforms.bloom[3] = 1.0f;
+    uniforms.tonemap[0] = 1.0f;  // exposure, matching the Vulkan default
+    uniforms.tonemap[1] = quality.aces_tonemap ? 1.0f : 0.0f;
+    [encoder setRenderPipelineState:composite];
+    [encoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+    [encoder setFragmentTexture:scene atIndex:0];
+    [encoder setFragmentSamplerState:ctx.clamp_sampler atIndex:0];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle
+                vertexStart:0
+                vertexCount:3];
+    [encoder endEncoding];
+    bool has_overlay = false;
+    for (std::uint32_t i = 0; i < draw_count; ++i)
+        has_overlay = has_overlay || draws[i].overlay2d;
+    if (!has_overlay) return true;
+    if (!BeginPass(ctx, commands, target, width, height, clear, flat,
+                   encoder, samples, error, false, true)) {
+        return false;
+    }
+    ok = EncodeScene(ctx, encoder, format, 1, draws, draw_count,
+                     view_projection, camera_position, quality, error, 2);
+    [encoder endEncoding];
+    return ok;
 }
 
 } // namespace
@@ -500,22 +689,16 @@ MetalFrame RenderMetalScene(std::uint32_t width, std::uint32_t height,
             return frame;
         }
         id<MTLCommandBuffer> commands = [ctx.queue commandBuffer];
-        id<MTLRenderCommandEncoder> encoder = nil;
-        std::uint32_t samples = 1;
-        if (commands == nil ||
-            !BeginPass(ctx, commands, target, width, height, clear, quality,
-                       encoder, samples, frame.error)) {
-            if (frame.error.empty())
-                frame.error = "could not create Metal command buffer";
+        if (commands == nil) {
+            frame.error = "could not create Metal command buffer";
             return frame;
         }
-        if (!EncodeScene(ctx, encoder, MTLPixelFormatRGBA8Unorm, samples,
-                         draws, draw_count, view_projection, camera_position,
-                         quality, frame.error)) {
-            [encoder endEncoding];
+        if (!EncodeFrame(ctx, commands, target, MTLPixelFormatRGBA8Unorm,
+                         width, height, clear, draws, draw_count,
+                         view_projection, camera_position, quality,
+                         frame.error)) {
             return frame;
         }
-        [encoder endEncoding];
         id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
         if (blit == nil) {
             frame.error = "could not create Metal blit encoder";
@@ -582,7 +765,8 @@ bool MetalPresenter::Attach(void* ca_metal_layer, std::uint32_t width,
         CAMetalLayer* metal_layer = (CAMetalLayer*)layer;
         metal_layer.device = impl_->ctx.device;
         metal_layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        metal_layer.framebufferOnly = YES;
+        // NO: bloom composite/overlay passes load the drawable.
+        metal_layer.framebufferOnly = NO;
         metal_layer.drawableSize = CGSizeMake(width, height);
         impl_->layer = metal_layer;
         impl_->width = width;
@@ -640,23 +824,16 @@ bool MetalPresenter::PresentScene(MetalColor clear,
             return fail("no Metal drawable available this frame");
         }
         id<MTLCommandBuffer> commands = [impl_->ctx.queue commandBuffer];
-        id<MTLRenderCommandEncoder> encoder = nil;
-        std::uint32_t samples = 1;
         std::string reason;
-        if (commands == nil ||
-            !BeginPass(impl_->ctx, commands, drawable.texture, impl_->width,
-                       impl_->height, clear, quality, encoder, samples,
-                       reason)) {
-            return fail(reason.empty() ? "could not begin Metal pass"
-                                       : reason);
+        if (commands == nil) {
+            return fail("could not create Metal command buffer");
         }
-        if (!EncodeScene(impl_->ctx, encoder, MTLPixelFormatBGRA8Unorm,
-                         samples, draws, draw_count, view_projection,
-                         camera_position, quality, reason)) {
-            [encoder endEncoding];
+        if (!EncodeFrame(impl_->ctx, commands, drawable.texture,
+                         MTLPixelFormatBGRA8Unorm, impl_->width,
+                         impl_->height, clear, draws, draw_count,
+                         view_projection, camera_position, quality, reason)) {
             return fail(reason);
         }
-        [encoder endEncoding];
         [commands presentDrawable:drawable];
         [commands commit];
         return true;

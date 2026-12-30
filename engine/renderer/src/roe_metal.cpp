@@ -50,7 +50,17 @@ bool IsValidMetalQualitySettings(const MetalQualitySettings& settings) noexcept 
         settings.pbr_mode != PbrMode::Full) {
         return false;
     }
-    return settings.sample_count == 1 || settings.sample_count == 4;
+    if (settings.sample_count != 1 && settings.sample_count != 4) {
+        return false;
+    }
+    // Same bloom ranges as ValidatePostProcessSettings; a disabled
+    // effect is still validated so broken settings cannot slip in.
+    const BloomSettings& bloom = settings.bloom;
+    return std::isfinite(bloom.intensity) && bloom.intensity >= 0.0f &&
+           bloom.intensity <= 4.0f && std::isfinite(bloom.threshold) &&
+           bloom.threshold >= 0.0f && bloom.threshold <= 1.0f &&
+           std::isfinite(bloom.radius) && bloom.radius >= 0.0f &&
+           bloom.radius <= 16.0f;
 }
 
 bool IsValidMetalSceneRequest(std::uint32_t width, std::uint32_t height,

@@ -97,13 +97,23 @@ int main() {
     CHECK(fast.pbr_mode == PbrMode::Cheap);
     CHECK(fast.sample_count == 1);
     CHECK(!fast.aces_tonemap);
+    CHECK(!fast.bloom.enabled);  // Fast Test baseline: bloom forced off
     const MetalQualitySettings rec = ResolveMetalQuality(RuntimeProfile::Recommended);
     CHECK(rec.pbr_mode == PbrMode::Full);
     CHECK(rec.sample_count == 4);
     CHECK(rec.aces_tonemap);
+    CHECK(rec.bloom.enabled);
+    CHECK(rec.bloom.intensity == 0.7f && rec.bloom.threshold == 0.75f);
+    CHECK(rec.bloom.radius == 6.0f);
     CHECK(IsValidMetalQualitySettings(fast));
     MetalQualitySettings bad_quality = fast;
     bad_quality.sample_count = 2;
+    CHECK(!IsValidMetalQualitySettings(bad_quality));
+    bad_quality = rec;
+    bad_quality.bloom.threshold = 2.0f;
+    CHECK(!IsValidMetalQualitySettings(bad_quality));
+    bad_quality.bloom.threshold =
+        std::numeric_limits<float>::quiet_NaN();
     CHECK(!IsValidMetalQualitySettings(bad_quality));
 
     // Scene validation + cube primitive + presenter guards.
@@ -152,6 +162,35 @@ int main() {
         if (scene.rgba.size() == 64u * 64u * 4u) {
             const std::uint8_t* center = scene.rgba.data() + (32u * 64u + 32u) * 4u;
             CHECK(center[0] > 200 && center[1] < 60);  // red wins by depth
+        }
+        // Bloom composite ran (Recommended): a bright scene draw glows
+        // into neighboring clear pixels, and an overlay draw on top
+        // stays exact (never bloomed/tonemapped).
+        MetalMeshVertex bright_tri[3] = {
+            {-0.25f,-0.25f,0.0f, 1,1,1},{0.25f,-0.25f,0.0f, 1,1,1},
+            {0.0f,0.25f,0.0f, 1,1,1}};
+        MetalMeshDraw bloom_draws[2]{};
+        bloom_draws[0].vertices = bright_tri;
+        bloom_draws[0].vertex_count = 3;
+        bloom_draws[0].roughness = 0.2f;
+        MetalMeshVertex hud_tri[3] = {
+            {-1,-1,0, 0,1,0},{-0.5f,-1,0, 0,1,0},{-1,-0.5f,0, 0,1,0}};
+        bloom_draws[1].vertices = hud_tri;
+        bloom_draws[1].vertex_count = 3;
+        bloom_draws[1].overlay2d = true;
+        const MetalFrame bloomed = RenderMetalScene(
+            64, 64, MetalColor{0, 0, 0, 1}, bloom_draws, 2, identity,
+            camera, RuntimeProfile::Recommended);
+        CHECK(bloomed.rendered);
+        if (bloomed.rgba.size() == 64u * 64u * 4u) {
+            // Beside the bright triangle: glow lifts it above black.
+            const std::uint8_t* beside =
+                bloomed.rgba.data() + (32u * 64u + 44u) * 4u;
+            CHECK(beside[0] > 4);
+            // Overlay corner stays authored green, exact.
+            const std::uint8_t* hud =
+                bloomed.rgba.data() + (4u * 64u + 4u) * 4u;
+            CHECK(hud[1] > 200 && hud[0] < 60);
         }
         std::printf("roe_metal_tests: scene rendered on %s\n", info.name.c_str());
     } else {

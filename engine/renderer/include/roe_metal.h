@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "roe_pbr.h"
+#include "roe_post_process.h"
 #include "roe_renderer.h"
 #include "roe_runtime_config.h"
 
@@ -100,20 +101,25 @@ struct MetalMeshDraw {
 
 // Quality tiers, resolved from the runtime profile exactly like the
 // Vulkan path: Fast Test is the minimum-spec baseline (cheap shading, no
-// MSAA, no tonemapping); Recommended gets full GGX PBR, 4x MSAA where
-// the device supports it, and ACES tonemapping.
+// MSAA, no tonemapping, no bloom); Recommended gets full GGX PBR, 4x
+// MSAA where the device supports it, bloom and ACES tonemapping.
+// Composite order mirrors Vulkan: bloom -> ACES, with 2D overlay draws
+// after the composite so sprites/HUD are never bloomed or tonemapped.
+// Fog/shadow composite stages are not on Metal yet.
 struct MetalQualitySettings {
     PbrMode pbr_mode = PbrMode::Cheap;
     std::uint32_t sample_count = 1;  // 1 or 4
     bool aces_tonemap = false;
+    BloomSettings bloom{};  // disabled by default (Fast Test baseline)
 };
 
-constexpr MetalQualitySettings ResolveMetalQuality(RuntimeProfile profile) noexcept {
+inline MetalQualitySettings ResolveMetalQuality(RuntimeProfile profile) noexcept {
     if (profile == RuntimeProfile::FastTest) return MetalQualitySettings{};
     MetalQualitySettings settings{};
     settings.pbr_mode = PbrMode::Full;
     settings.sample_count = 4;
     settings.aces_tonemap = true;
+    settings.bloom = DefaultPostProcessSettings(profile).bloom;
     return settings;
 }
 

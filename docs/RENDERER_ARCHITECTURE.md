@@ -148,5 +148,10 @@ drawn frame — `RenderMetalFirstFrame` clears offscreen, draws one
 triangle through a real command queue/pipeline, and reads the pixels
 back. The macOS CI job builds and runs `roe_metal_tests`, which checks
 the center pixel is the triangle color and the corner is the clear
-color when a device exists. Not yet: CAMetalLayer presentation or scene
-rendering — a real Mac screen is still unverified.
+color when a device exists. Scene meshes, textures, imported GLB/FBX
+meshes, text and CAMetalLayer presentation followed in the same
+milestone. Post stages on Metal: bloom composite -> ACES (Recommended;
+Fast Test forces bloom off), mirroring the Vulkan tap formula and order,
+with 2D overlay drawn after the composite untouched. Fog and shadow
+composite stages are not on Metal yet, and a real Mac screen is still
+unverified.
