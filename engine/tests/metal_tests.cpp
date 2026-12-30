@@ -5,6 +5,7 @@
 #include <limits>
 #include <utility>
 
+#include "roe_embedded_viewport.h"
 #include "roe_metal.h"
 #include "roe_metal_scene.h"
 #include "roe_sprite_renderer.h"
@@ -488,6 +489,102 @@ int main() {
             CHECK(IsValidMetalSceneRequest(
                 64, 64, clear, list.draws.data(), 2, identity, camera, fast));
         }
+    }
+
+    // Editor-embedded viewport: rect conversion and the selection/
+    // gizmo overlay are pure and tested everywhere; attaching
+    // without a host window fails with a reason and rendering while
+    // detached never fakes a frame. The real embedded pane (Mac
+    // Metal, Windows/Linux Vulkan child window) is unverified until
+    // a display shows it.
+    {
+        const roe::EmbeddedViewportRect rect{100.0, 50.0, 800.0, 600.0};
+        CHECK(roe::IsValidEmbeddedViewportRect(rect));
+        CHECK(!roe::IsValidEmbeddedViewportRect({0.0, 0.0, 0.0, 600.0}));
+        CHECK(!roe::IsValidEmbeddedViewportRect(
+            {0.0, 0.0, std::numeric_limits<double>::quiet_NaN(), 600.0}));
+        const roe::EmbeddedViewportRect frame =
+            roe::EmbeddedFrameFromTopLeftRect(rect, 900.0);
+        CHECK(frame.x == 100.0 && frame.y == 250.0 && frame.width == 800.0 &&
+              frame.height == 600.0);
+        roe::EmbeddedViewport viewport;
+        std::string error;
+        CHECK(!viewport.Attach(roe::EmbeddedHost{}, rect, 1.0, &error));
+        CHECK(!error.empty());
+        CHECK(!viewport.IsAttached());
+        CHECK(viewport.BackendName()[0] == '\0');
+        const float camera_position[3] = {8.0f, 6.0f, 10.0f};
+        const float camera_target[3] = {0.0f, 0.7f, 0.0f};
+        const roe::EmbeddedViewportFrame result = viewport.RenderSceneJson(
+            "{}", "", camera_position, camera_target);
+        CHECK(!result.presented && !result.error.empty());
+        void* handle = RoeEmbeddedViewport_Create();
+        CHECK(handle != nullptr);
+        char message[128] = {};
+        CHECK(RoeEmbeddedViewport_RenderSceneJson(
+                  handle, "{}", "", 8.0f, 6.0f, 10.0f, 0.0f, 0.7f, 0.0f,
+                  -1, 0, message, sizeof(message)) == -1);
+        CHECK(message[0] != '\0');
+        RoeEmbeddedViewport_Destroy(handle);
+
+        // Selection outline + gizmo handles: a selected cube gets
+        // the 12 outline edges plus tool handles, all overlay draws;
+        // no selection (or an unknown id) draws nothing.
+        roe::SceneDocument document;
+        roe::SceneDocumentObject cube;
+        cube.id = 7;
+        cube.has_id = true;
+        cube.name = "Cube";
+        cube.primitive_type = "cube";
+        document.objects.push_back(cube);
+        roe::Scene scene("OverlayTest");
+        std::string instantiate_error;
+        const std::vector<roe::Entity> entities =
+            roe::InstantiateSceneDocument(scene, document,
+                                          instantiate_error);
+        CHECK(entities.size() == 1);
+        const roe::MetalSceneDrawList draws =
+            roe::BuildMetalSceneDraws(document, entities);
+        CHECK(draws.draws.size() == 1);
+        roe::EmbeddedSelection selection;
+        selection.has_selection = true;
+        selection.object_id = 7;
+        selection.tool = roe::EmbeddedTool::Select;
+        const roe::EmbeddedOverlay outline =
+            roe::BuildEmbeddedSelectionOverlay(document, entities, draws,
+                                               selection, camera_position);
+        CHECK(outline.draws.size() == 12);
+        for (const roe::MetalMeshDraw& draw : outline.draws) {
+            CHECK(draw.overlay2d);
+            CHECK(draw.vertices != nullptr && draw.vertex_count == 8);
+        }
+        selection.tool = roe::EmbeddedTool::Translate;
+        const roe::EmbeddedOverlay translate =
+            roe::BuildEmbeddedSelectionOverlay(document, entities, draws,
+                                               selection, camera_position);
+        // 12 edges + 3 shafts + 3 arrow heads + center box.
+        CHECK(translate.draws.size() == 19);
+        selection.tool = roe::EmbeddedTool::Rotate;
+        const roe::EmbeddedOverlay rotate =
+            roe::BuildEmbeddedSelectionOverlay(document, entities, draws,
+                                               selection, camera_position);
+        CHECK(rotate.draws.size() == 12 + 3 * 28);
+        selection.tool = roe::EmbeddedTool::Scale;
+        const roe::EmbeddedOverlay scale =
+            roe::BuildEmbeddedSelectionOverlay(document, entities, draws,
+                                               selection, camera_position);
+        CHECK(scale.draws.size() == 19);
+        selection.object_id = 99;
+        const roe::EmbeddedOverlay missing =
+            roe::BuildEmbeddedSelectionOverlay(document, entities, draws,
+                                               selection, camera_position);
+        CHECK(missing.draws.empty());
+        selection.has_selection = false;
+        selection.object_id = 7;
+        const roe::EmbeddedOverlay none =
+            roe::BuildEmbeddedSelectionOverlay(document, entities, draws,
+                                               selection, camera_position);
+        CHECK(none.draws.empty());
     }
 
     if (failures == 0) std::printf("roe_metal_tests: all passed\n");
