@@ -167,11 +167,17 @@ fn main() {
         "../../engine/assets/src/roe_model_scene.cpp",
         "../../engine/assets/src/roe_assets_c_api.cpp",
         "../../engine/assets/src/roe_assets_c_api_stub.cpp",
+        "../../engine/renderer/include/roe_embedded_viewport.h",
+        "../../engine/renderer/src/roe_embedded_viewport.cpp",
+        "../../engine/renderer/src/roe_embedded_viewport_macos.mm",
+        "../../engine/renderer/src/roe_metal_scene.cpp",
+        "../../engine/renderer/metal/src/roe_metal_device.mm",
     ] {
         println!("cargo:rerun-if-changed={path}");
     }
 
     let assimp = probe_env_dir().or_else(probe_pkg_config).or_else(probe_system);
+    let has_assimp = assimp.is_some();
     match assimp {
         Some(paths) => {
             let mut build = cc::Build::new();
@@ -226,6 +232,54 @@ fn main() {
                 .include("../../engine/assets/include")
                 .file("../../engine/assets/src/roe_assets_c_api_stub.cpp")
                 .compile("roe_assets_native");
+        }
+    }
+
+    // Embedded native viewport (v0.8): the renderer is compiled into
+    // the editor shell so the scene pane can present natively inside
+    // the editor window instead of through the Three.js preview.
+    // macOS gets the real Metal device + NSView/CAMetalLayer child
+    // view; other platforms compile the same bridge, whose Attach
+    // fails with a named reason until their embedding lands.
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let mut renderer = cc::Build::new();
+    renderer
+        .cpp(true)
+        .std("c++20")
+        .flag_if_supported("/utf-8")
+        .include("../../engine/renderer/include")
+        .include("../../engine/renderer/metal/include")
+        .include("../../engine/config/include")
+        .include("../../engine/scene/include")
+        .include("../../engine/assets/include")
+        .file("../../engine/renderer/src/roe_renderer.cpp")
+        .file("../../engine/renderer/src/roe_camera.cpp")
+        .file("../../engine/renderer/src/roe_image.cpp")
+        .file("../../engine/renderer/src/roe_post_process.cpp")
+        .file("../../engine/renderer/src/roe_metal.cpp")
+        .file("../../engine/renderer/src/roe_metal_scene.cpp")
+        .file("../../engine/renderer/src/roe_embedded_viewport.cpp");
+    if has_assimp {
+        // Imported models render their real meshes in the pane.
+        renderer
+            .define("ROE_EMBEDDED_HAS_ASSETS", None)
+            .file("../../engine/renderer/metal/src/roe_metal_asset_bridge.cpp");
+    }
+    renderer.compile("roe_renderer_native");
+    if target_os == "macos" {
+        cc::Build::new()
+            .cpp(true)
+            .std("c++20")
+            .include("../../engine/renderer/include")
+            .include("../../engine/renderer/metal/include")
+            .include("../../engine/config/include")
+            .include("../../engine/scene/include")
+            .include("../../engine/assets/include")
+            .file("../../engine/renderer/metal/src/roe_metal_device.mm")
+            .file("../../engine/renderer/src/roe_embedded_viewport_macos.mm")
+            .compile("roe_metal_native");
+        for framework in ["Metal", "Foundation", "QuartzCore", "Cocoa"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
         }
     }
 }

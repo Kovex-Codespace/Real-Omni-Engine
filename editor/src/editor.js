@@ -432,7 +432,49 @@ document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{const tab=b.da
 view.ondragover=e=>{e.preventDefault();view.classList.add('dragover')};view.ondragleave=()=>view.classList.remove('dragover');function handleDrop(e){e.preventDefault();view.classList.remove('dragover');if(e.dataTransfer.files.length){[...e.dataTransfer.files].forEach(importFile);return}const asset=findDraggedAsset(assets,e.dataTransfer.getData('text/plain'));if(asset&&classifyAsset(asset.name)==='model'){placeAsset(asset)}else if(asset&&classifyAsset(asset.name)==='texture'){if(selected)applyMaterialEdit(selected,materialWithTexture(selected.userData.material,asset.sourcePath));else placeSprite(asset)}}view.ondrop=handleDrop;$('assets').ondragover=e=>e.preventDefault();$('assets').ondrop=e=>{if(e.dataTransfer.files.length){e.preventDefault();[...e.dataTransfer.files].forEach(importFile)}};
 window.addEventListener('keydown',e=>{if(e.target.matches('input,textarea,select'))return;const k=e.key.toLowerCase();if(playing){if(['w','a','s','d',' '].includes(k)){playKeys.add(k);e.preventDefault()}if(e.key==='Escape')playMode(false);return}if(k==='q')setTool('select');if(k==='w')setTool('translate');if(k==='e')setTool('rotate');if(k==='r')setTool('scale');if(k==='f'&&selected)frame(selected);if(k==='delete'&&selected&&!playing){const gone=selected;const subtree=new Set(collectSubtreeIds(objects,gone.userData.id));for(const o of objects.filter(x=>subtree.has(x.userData.id)))o.removeFromParent();for(let i=objects.length-1;i>=0;i--)if(subtree.has(objects[i].userData.id))objects.splice(i,1);flushTransform();selected=null;gizmo.detach();renderTree();renderInspector();status('Ready · Drop a model into the viewport to import');$('hint').classList.toggle('hide',objects.length>0);if(window.__TAURI_INTERNALS__?.invoke&&projectQuery.get('path')){window.__TAURI_INTERNALS__.invoke('native_destroy_entity',{editorId:gone.userData.id}).catch(error=>log('Native entity destroy failed: '+String(error),'error'))}log(subtree.size>1?'Object and '+(subtree.size-1)+' descendant(s) deleted.':'Object deleted.')}if((e.ctrlKey||e.metaKey)&&k==='s'){e.preventDefault();save()}if(e.key==='Escape'){if(playing)playMode(false);else select(null)}});
 window.addEventListener('keyup',e=>playKeys.delete(e.key.toLowerCase()));
-function animate(now=performance.now()){requestAnimationFrame(animate);stepPlay(now);if(!paused){orbit.update();renderer.render(scene,camera)}$('campos').textContent='Camera · '+camera.position.toArray().map(v=>v.toFixed(1)).join(', ')}animate();
+// Editor-embedded native viewport (v0.8): on macOS the engine presents
+// Metal directly inside this pane, replacing the Three.js picture.
+// The native child view passes pointer events through, so orbit and
+// selection keep working underneath; gizmo handles are not drawn by
+// the native view yet. Where embedding is unavailable the preview
+// stays and is labeled as a preview, with the reason in the console.
+const embeddedViewport={state:'unknown',busy:false,sceneSignature:'',sceneSentAt:0,message:''};
+async function renderEmbeddedViewport(now){
+ const invoke=tauriInvoke();
+ if(!invoke||embeddedViewport.busy||embeddedViewport.state==='failed')return;
+ const rect=view.getBoundingClientRect();
+ if(rect.width<2||rect.height<2)return;
+ const document=sceneDocument();
+ const signature=JSON.stringify(document.objects)+'|'+projectPath();
+ const sceneChanged=signature!==embeddedViewport.sceneSignature;
+ const sendScene=sceneChanged&&(embeddedViewport.state!=='native'||now-embeddedViewport.sceneSentAt>=100);
+ embeddedViewport.busy=true;
+ try{
+  const result=await invoke('embedded_viewport_render',{
+   rect:{x:rect.left,y:rect.top,width:rect.width,height:rect.height},
+   sceneJson:sendScene?JSON.stringify(document):null,
+   projectPath:projectPath(),
+   cameraPosition:camera.position.toArray(),
+   cameraTarget:orbit.target.toArray()});
+  if(sendScene){embeddedViewport.sceneSignature=signature;embeddedViewport.sceneSentAt=now}
+  if(result.message&&result.message!==embeddedViewport.message){
+   embeddedViewport.message=result.message;
+   result.message.split('\n').forEach(line=>log('Native viewport: '+line,'warn'));
+  }
+  if(embeddedViewport.state!=='native'){
+   embeddedViewport.state='native';
+   renderer.domElement.style.visibility='hidden';
+   $('hint').classList.add('hide');
+   $('viewport-backend').textContent='Native Metal';
+   log('Embedded native viewport presenting in the scene pane ('+result.draw_count+' draws). Three.js picture replaced.','ok');
+  }
+ }catch(error){
+  embeddedViewport.state='failed';
+  $('viewport-backend').textContent='Three.js preview';
+  log('Embedded native viewport unavailable: '+String(error),'error');
+ }finally{embeddedViewport.busy=false}
+}
+function animate(now=performance.now()){requestAnimationFrame(animate);stepPlay(now);if(!paused){orbit.update();if(embeddedViewport.state!=='native')renderer.render(scene,camera);renderEmbeddedViewport(now)}$('campos').textContent='Camera · '+camera.position.toArray().map(v=>v.toFixed(1)).join(', ')}animate();
 const projectQuery=new URLSearchParams(location.search);
 const activeProject=projectQuery.get('project')||'Untitled Project';
 document.querySelector('.project-label span:nth-child(2)').textContent=activeProject;

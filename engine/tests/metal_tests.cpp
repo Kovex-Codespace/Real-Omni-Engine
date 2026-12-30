@@ -5,6 +5,7 @@
 #include <limits>
 #include <utility>
 
+#include "roe_embedded_viewport.h"
 #include "roe_metal.h"
 #include "roe_metal_scene.h"
 #include "roe_sprite_renderer.h"
@@ -407,6 +408,40 @@ int main() {
             CHECK(IsValidMetalSceneRequest(
                 64, 64, clear, list.draws.data(), 2, identity, camera, fast));
         }
+    }
+
+    // Editor-embedded viewport: rect conversion is pure and tested
+    // everywhere; attaching without a host window fails with a reason
+    // and rendering while detached never fakes a frame. The real
+    // embedded Mac pane is unverified until a display shows it.
+    {
+        const roe::EmbeddedViewportRect rect{100.0, 50.0, 800.0, 600.0};
+        CHECK(roe::IsValidEmbeddedViewportRect(rect));
+        CHECK(!roe::IsValidEmbeddedViewportRect({0.0, 0.0, 0.0, 600.0}));
+        CHECK(!roe::IsValidEmbeddedViewportRect(
+            {0.0, 0.0, std::numeric_limits<double>::quiet_NaN(), 600.0}));
+        const roe::EmbeddedViewportRect frame =
+            roe::EmbeddedFrameFromTopLeftRect(rect, 900.0);
+        CHECK(frame.x == 100.0 && frame.y == 250.0 && frame.width == 800.0 &&
+              frame.height == 600.0);
+        roe::EmbeddedMetalViewport viewport;
+        std::string error;
+        CHECK(!viewport.Attach(nullptr, rect, &error));
+        CHECK(!error.empty());
+        CHECK(!viewport.IsAttached());
+        const float camera_position[3] = {8.0f, 6.0f, 10.0f};
+        const float camera_target[3] = {0.0f, 0.7f, 0.0f};
+        const roe::EmbeddedViewportFrame result = viewport.RenderSceneJson(
+            "{}", "", camera_position, camera_target);
+        CHECK(!result.presented && !result.error.empty());
+        void* handle = RoeEmbeddedViewport_Create();
+        CHECK(handle != nullptr);
+        char message[128] = {};
+        CHECK(RoeEmbeddedViewport_RenderSceneJson(
+                  handle, "{}", "", 8.0f, 6.0f, 10.0f, 0.0f, 0.7f, 0.0f,
+                  message, sizeof(message)) == -1);
+        CHECK(message[0] != '\0');
+        RoeEmbeddedViewport_Destroy(handle);
     }
 
     if (failures == 0) std::printf("roe_metal_tests: all passed\n");
