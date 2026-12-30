@@ -47,6 +47,7 @@ struct Uniforms {
     float material[4];       // metallic, roughness, overlay, aces
     float light[4];          // direction xyz, intensity
     float camera_mode[4];    // camera xyz, PbrMode as float
+    float texture_params[4]; // has_texture, unused x3
 };
 
 const char* kSceneShader = R"MSL(
@@ -64,11 +65,13 @@ struct Uniforms {
     float4 material;
     float4 light;
     float4 camera_mode;
+    float4 texture_params;
 };
 struct VertexOut {
     float4 position [[position]];
     float3 world_position;
     float3 color;
+    float2 uv;
 };
 vertex VertexOut roe_scene_vertex(const device VertexIn* vertices [[buffer(0)]],
                                   constant Uniforms& u [[buffer(1)]],
@@ -78,6 +81,7 @@ vertex VertexOut roe_scene_vertex(const device VertexIn* vertices [[buffer(0)]],
     out.position = u.mvp * float4(float3(in.position), 1.0);
     out.world_position = (u.model * float4(float3(in.position), 1.0)).xyz;
     out.color = float3(in.color);
+    out.uv = float2(in.uv);
     return out;
 }
 float3 aces(float3 x) {
@@ -85,9 +89,16 @@ float3 aces(float3 x) {
                  0.0, 1.0);
 }
 fragment float4 roe_scene_fragment(VertexOut in [[stage_in]],
-                                   constant Uniforms& u [[buffer(0)]]) {
+                                   constant Uniforms& u [[buffer(0)]],
+                                   texture2d<float> base_texture [[texture(0)]],
+                                   sampler base_sampler [[sampler(0)]]) {
     float3 albedo = in.color * u.base_color.rgb;
     float alpha = u.base_color.a;
+    if (u.texture_params.x > 0.5) {
+        float4 sampled = base_texture.sample(base_sampler, in.uv);
+        albedo *= sampled.rgb;
+        alpha *= sampled.a;
+    }
     if (u.material.z > 0.5 || u.camera_mode.w < 0.5) {
         return float4(albedo, alpha);  // overlay / PBR off: exact albedo
     }
@@ -139,6 +150,8 @@ struct Context {
     std::map<std::uint64_t, id<MTLRenderPipelineState>> pipelines;
     id<MTLDepthStencilState> depth_on = nil;
     id<MTLDepthStencilState> depth_off = nil;
+    id<MTLSamplerState> sampler = nil;
+    id<MTLTexture> white = nil;  // bound when a draw is untextured
 };
 
 bool MakeContext(Context& ctx, std::string& error) {
@@ -173,6 +186,26 @@ bool MakeContext(Context& ctx, std::string& error) {
         error = "could not create Metal depth states";
         return false;
     }
+    // Same sampling as the Vulkan texture sampler: linear, repeat wrap.
+    MTLSamplerDescriptor* sampler_desc = [[MTLSamplerDescriptor alloc] init];
+    sampler_desc.minFilter = MTLSamplerMinMagFilterLinear;
+    sampler_desc.magFilter = MTLSamplerMinMagFilterLinear;
+    sampler_desc.sAddressMode = MTLSamplerAddressModeRepeat;
+    sampler_desc.tAddressMode = MTLSamplerAddressModeRepeat;
+    ctx.sampler = [ctx.device newSamplerStateWithDescriptor:sampler_desc];
+    MTLTextureDescriptor* white_desc = [MTLTextureDescriptor
+        texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                     width:1 height:1 mipmapped:NO];
+    white_desc.usage = MTLTextureUsageShaderRead;
+    white_desc.storageMode = MTLStorageModeShared;
+    ctx.white = [ctx.device newTextureWithDescriptor:white_desc];
+    if (ctx.sampler == nil || ctx.white == nil) {
+        error = "could not create Metal sampler";
+        return false;
+    }
+    const std::uint8_t white_pixel[4] = {255, 255, 255, 255};
+    [ctx.white replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
+                 mipmapLevel:0 withBytes:white_pixel bytesPerRow:4];
     return true;
 }
 
@@ -276,6 +309,29 @@ bool EncodeScene(Context& ctx, id<MTLRenderCommandEncoder> encoder,
         uniforms.camera_mode[2] = camera_position[2];
         uniforms.camera_mode[3] =
             static_cast<float>(static_cast<std::uint8_t>(quality.pbr_mode));
+        uniforms.texture_params[0] = draw.texture_rgba != nullptr ? 1.0f : 0.0f;
+        // Upload like the vertices (borrowed for this call). A cached
+        // texture store is later work; correctness first.
+        id<MTLTexture> texture = ctx.white;
+        if (draw.texture_rgba != nullptr) {
+            MTLTextureDescriptor* desc = [MTLTextureDescriptor
+                texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                             width:draw.texture_width
+                                            height:draw.texture_height
+                                         mipmapped:NO];
+            desc.usage = MTLTextureUsageShaderRead;
+            desc.storageMode = MTLStorageModeShared;
+            texture = [ctx.device newTextureWithDescriptor:desc];
+            if (texture == nil) {
+                error = "could not upload Metal texture";
+                return false;
+            }
+            [texture replaceRegion:MTLRegionMake2D(0, 0, draw.texture_width,
+                                                   draw.texture_height)
+                       mipmapLevel:0
+                         withBytes:draw.texture_rgba
+                       bytesPerRow:static_cast<NSUInteger>(draw.texture_width) * 4];
+        }
         [encoder setRenderPipelineState:pipeline];
         [encoder setDepthStencilState:draw.overlay2d ? ctx.depth_off
                                                      : ctx.depth_on];
@@ -284,6 +340,8 @@ bool EncodeScene(Context& ctx, id<MTLRenderCommandEncoder> encoder,
         [encoder setFragmentBytes:&uniforms
                            length:sizeof(uniforms)
                           atIndex:0];
+        [encoder setFragmentTexture:texture atIndex:0];
+        [encoder setFragmentSamplerState:ctx.sampler atIndex:0];
         if (draw.index_count > 0) {
             id<MTLBuffer> indices = [ctx.device
                 newBufferWithBytes:draw.indices

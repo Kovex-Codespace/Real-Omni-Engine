@@ -229,7 +229,7 @@ int main(int argc, char** argv) {
         roe::PlaySession play;
         bool play_active = false;
         if (scene_mode) {
-            scene_draws = roe::BuildMetalSceneDraws(document, scene_entities);
+            scene_draws = roe::BuildMetalSceneDraws(document, scene_entities, project_root);
             for (const std::string& warning : scene_draws.warnings)
                 std::fprintf(stderr, "native viewport: %s\n", warning.c_str());
             for (const roe::MetalMeshDraw& draw : scene_draws.draws)

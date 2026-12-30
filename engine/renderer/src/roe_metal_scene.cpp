@@ -1,6 +1,7 @@
 #include "roe_metal_scene.h"
 
 #include <algorithm>
+#include <map>
 #include <cmath>
 #include <utility>
 
@@ -172,6 +173,7 @@ struct PendingDraw {
     std::array<float, 4> base_color{1.0f, 1.0f, 1.0f, 1.0f};
     float roughness = 1.0f;
     bool overlay2d = false;
+    std::int32_t texture_index = -1;  // into list.textures
     std::int32_t sort_order = 0;
 };
 
@@ -201,6 +203,13 @@ void FinishDraws(MetalSceneDrawList& list, std::vector<PendingDraw> pending) {
         draw.metallic = 0.0f;  // scene Material has no metallic yet
         draw.roughness = item.roughness;
         draw.overlay2d = item.overlay2d;
+        if (item.texture_index >= 0) {
+            const ImageData& image =
+                list.textures[static_cast<std::size_t>(item.texture_index)];
+            draw.texture_rgba = image.pixels.data();
+            draw.texture_width = image.width;
+            draw.texture_height = image.height;
+        }
         list.draws.push_back(draw);
         list.draw_object_index.push_back(item.object_index);
     }
@@ -209,7 +218,8 @@ void FinishDraws(MetalSceneDrawList& list, std::vector<PendingDraw> pending) {
 } // namespace
 
 MetalSceneDrawList BuildMetalSceneDraws(
-    const SceneDocument& document, const std::vector<Entity>& entities) {
+    const SceneDocument& document, const std::vector<Entity>& entities,
+    const std::string& project_root) {
     MetalSceneDrawList list;
     if (entities.size() != document.objects.size()) {
         list.warnings.push_back(
@@ -218,6 +228,34 @@ MetalSceneDrawList BuildMetalSceneDraws(
     }
     const SharedGeometries shared = AddSharedGeometries(list);
     std::vector<PendingDraw> pending;
+    // Texture references resolve/load exactly like the Vulkan sprite
+    // path (project containment, shared PNG/JPG decoder), deduped by
+    // reference. Failure is a warning plus flat color, never a crash.
+    std::map<std::string, std::int32_t> texture_cache;
+    auto load_texture = [&](const std::string& reference,
+                            const std::string& owner) -> std::int32_t {
+        const auto cached = texture_cache.find(reference);
+        if (cached != texture_cache.end()) return cached->second;
+        std::int32_t index = -1;
+        const TextureRefCheck check =
+            ResolveTextureAssetPath(project_root, reference);
+        ImageData image;
+        std::string decode_error;
+        if (!check.Ok()) {
+            list.warnings.push_back("metal scene: texture '" + reference +
+                                    "' on '" + owner + "' not loaded: " +
+                                    check.error);
+        } else if (!LoadImageFile(check.resolved_path, image, decode_error)) {
+            list.warnings.push_back("metal scene: texture '" + reference +
+                                    "' on '" + owner + "' not decoded: " +
+                                    decode_error);
+        } else {
+            index = static_cast<std::int32_t>(list.textures.size());
+            list.textures.push_back(std::move(image));
+        }
+        texture_cache[reference] = index;
+        return index;
+    };
     bool warned_sprite = false;
     bool warned_text = false;
     for (std::size_t i = 0; i < document.objects.size(); ++i) {
@@ -230,17 +268,24 @@ MetalSceneDrawList BuildMetalSceneDraws(
             draw.object_index = i;
             draw.model = ToArray(world * ScaleMatrix(sprite->width,
                                                      sprite->height, 1.0f));
-            // No Metal texturing yet: a flat quad marks the sprite.
-            draw.base_color = {0.85f, 0.85f, 0.90f, 0.85f};
             draw.overlay2d = true;
             draw.sort_order = sprite->sort_order;
-            pending.push_back(draw);
-            if (!warned_sprite) {
-                warned_sprite = true;
-                list.warnings.push_back(
-                    "metal scene: sprite textures not on Metal yet, "
-                    "flat quads shown");
+            if (sprite->HasTexture()) {
+                draw.texture_index = load_texture(sprite->texture, object.name);
             }
+            if (draw.texture_index >= 0) {
+                draw.base_color = {1.0f, 1.0f, 1.0f, 1.0f};
+            } else {
+                // No loadable texture: a flat quad marks the sprite.
+                draw.base_color = {0.85f, 0.85f, 0.90f, 0.85f};
+                if (!sprite->HasTexture() && !warned_sprite) {
+                    warned_sprite = true;
+                    list.warnings.push_back(
+                        "metal scene: sprite without a loadable texture, "
+                        "flat quad shown");
+                }
+            }
+            pending.push_back(draw);
             continue;
         }
         if (const Text2D* text = entity.GetComponent<Text2D>()) {
@@ -271,9 +316,8 @@ MetalSceneDrawList BuildMetalSceneDraws(
             draw.base_color = material->base_color;
             draw.roughness = material->roughness;
             if (material->HasTexture()) {
-                list.warnings.push_back(
-                    "metal scene: material texture on '" + object.name +
-                    "' not on Metal yet, base color shown");
+                draw.texture_index =
+                    load_texture(material->base_color_texture, object.name);
             }
         }
         if (object.primitive_type == "cube" ||

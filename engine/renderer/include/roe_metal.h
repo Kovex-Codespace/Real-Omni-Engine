@@ -74,7 +74,7 @@ MetalFrame RenderMetalFirstFrame(std::uint32_t width, std::uint32_t height,
 struct MetalMeshVertex {
     float x = 0.0f, y = 0.0f, z = 0.0f;
     float r = 1.0f, g = 1.0f, b = 1.0f;
-    float u = 0.0f, v = 0.0f;  // carried; texturing is later work
+    float u = 0.0f, v = 0.0f;  // texture coordinates (repeat wrap)
 };
 
 struct MetalMeshDraw {
@@ -89,6 +89,13 @@ struct MetalMeshDraw {
     float roughness = 1.0f;
     // 2D overlay: depth test/write off, alpha blending on, unshaded.
     bool overlay2d = false;
+    // Optional base-color texture: borrowed RGBA8 pixels, top row
+    // first (the roe_image decoder output shape, PNG/JPG included).
+    // Null with 0x0 means untextured; sampled color multiplies vertex
+    // color and base_color, sampled alpha multiplies base alpha.
+    const std::uint8_t* texture_rgba = nullptr;
+    std::uint32_t texture_width = 0;
+    std::uint32_t texture_height = 0;
 };
 
 // Quality tiers, resolved from the runtime profile exactly like the

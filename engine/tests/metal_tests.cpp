@@ -1,4 +1,6 @@
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <cstdio>
 #include <limits>
 #include <utility>
@@ -113,6 +115,9 @@ int main() {
     broken.roughness = 2.0f;
     CHECK(!IsValidMetalSceneRequest(64, 64, clear, &broken, 1, identity, camera, fast));
     broken = cube;
+    broken.texture_width = 4;  // dims without pixels are invalid
+    CHECK(!IsValidMetalSceneRequest(64, 64, clear, &broken, 1, identity, camera, fast));
+    broken = cube;
     broken.vertices = nullptr;
     CHECK(!IsValidMetalSceneRequest(64, 64, clear, &broken, 1, identity, camera, fast));
     CHECK(!IsValidMetalSceneRequest(64, 64, clear, nullptr, 1, identity, camera, fast));
@@ -213,6 +218,64 @@ int main() {
         const MetalSceneDrawList demo = BuildMetalDemoDraws(0.0f);
         CHECK(demo.draws.size() == 2 && demo.draw_object_index.empty());
         CHECK(demo.warnings.empty());
+    }
+
+    // Textures: a textured overlay quad samples the borrowed RGBA
+    // pixels (left red, right green), and scene conversion loads a
+    // sprite/material texture file from the project root, deduped.
+    {
+        const std::uint8_t pixels[8] = {255,0,0,255, 0,255,0,255};
+        MetalMeshVertex quad[6] = {
+            {-1,-1,0, 1,1,1, 0,1},{1,-1,0, 1,1,1, 1,1},{1,1,0, 1,1,1, 1,0},
+            {-1,-1,0, 1,1,1, 0,1},{1,1,0, 1,1,1, 1,0},{-1,1,0, 1,1,1, 0,0}};
+        MetalMeshDraw draw{};
+        draw.vertices = quad; draw.vertex_count = 6; draw.overlay2d = true;
+        draw.texture_rgba = pixels; draw.texture_width = 2; draw.texture_height = 1;
+        CHECK(IsValidMetalSceneRequest(64, 64, clear, &draw, 1, identity, camera, fast));
+        const MetalFrame textured = RenderMetalScene(
+            64, 64, clear, &draw, 1, identity, camera, RuntimeProfile::FastTest);
+        if (info.available) {
+            CHECK(textured.rendered);
+            if (textured.rgba.size() == 64u * 64u * 4u) {
+                const std::uint8_t* left = textured.rgba.data() + (32u * 64u + 8u) * 4u;
+                const std::uint8_t* right = textured.rgba.data() + (32u * 64u + 56u) * 4u;
+                CHECK(left[0] > 200 && left[1] < 60);
+                CHECK(right[1] > 200 && right[0] < 60);
+            }
+        } else {
+            CHECK(!textured.rendered && !textured.error.empty());
+        }
+        namespace fs = std::filesystem;
+        const fs::path root = fs::temp_directory_path() / "roe_metal_texture_test";
+        fs::create_directories(root / "Assets");
+        { std::ofstream out(root / "Assets" / "hero.ppm", std::ios::binary);
+          out << "P6\n2 1\n255\n"; const char rgb[6] = {(char)255,0,0, 0,(char)255,0};
+          out.write(rgb, 6); }
+        SceneDocument document;
+        SceneDocumentObject sprite_object;
+        sprite_object.name = "Hero"; sprite_object.has_sprite = true;
+        sprite_object.sprite.texture = "Assets/hero.ppm";
+        document.objects.push_back(sprite_object);
+        SceneDocumentObject cube_object;
+        cube_object.name = "Cube"; cube_object.primitive_type = "cube";
+        cube_object.has_material = true;
+        cube_object.material.base_color_texture = "Assets/hero.ppm";
+        document.objects.push_back(cube_object);
+        Scene scene("MetalTextureTest"); std::string error;
+        const std::vector<Entity> entities =
+            InstantiateSceneDocument(scene, document, error);
+        MetalSceneDrawList list =
+            BuildMetalSceneDraws(document, entities, root.string());
+        CHECK(list.warnings.empty());
+        CHECK(list.textures.size() == 1);  // same reference deduped
+        CHECK(list.draws.size() == 2);
+        if (list.draws.size() == 2) {
+            CHECK(list.draws[0].texture_width == 2);
+            CHECK(list.draws[1].texture_rgba != nullptr);
+            CHECK(IsValidMetalSceneRequest(
+                64, 64, clear, list.draws.data(), 2, identity, camera, fast));
+        }
+        fs::remove_all(root);
     }
 
     if (failures == 0) std::printf("roe_metal_tests: all passed\n");

@@ -71,6 +71,7 @@ bool IsValidMetalSceneRequest(std::uint32_t width, std::uint32_t height,
     }
     std::uint64_t total_vertices = 0;
     std::uint64_t total_indices = 0;
+    std::uint64_t total_texture_pixels = 0;
     for (std::uint32_t i = 0; i < draw_count; ++i) {
         const MetalMeshDraw& draw = draws[i];
         if (draw.vertices == nullptr || draw.vertex_count == 0 ||
@@ -87,6 +88,14 @@ bool IsValidMetalSceneRequest(std::uint32_t width, std::uint32_t height,
         }
         for (float channel : draw.base_color)
             if (!IsUnit(channel)) return false;
+        const bool textured = draw.texture_rgba != nullptr;
+        if (textured != (draw.texture_width > 0 && draw.texture_height > 0) ||
+            draw.texture_width > 8192 || draw.texture_height > 8192) {
+            return false;
+        }
+        total_texture_pixels += static_cast<std::uint64_t>(draw.texture_width) *
+                                draw.texture_height;
+        if (total_texture_pixels > 67108864) return false;  // 64M pixels
         for (std::uint32_t v = 0; v < draw.vertex_count; ++v) {
             const MetalMeshVertex& vertex = draw.vertices[v];
             if (!std::isfinite(vertex.x) || !std::isfinite(vertex.y) ||
@@ -112,12 +121,12 @@ MetalMeshDraw MakeMetalCubeDraw(const std::array<float, 16>& model,
                                 float metallic, float roughness) noexcept {
     // Unit cube centered on the origin, 24 white vertices, 36 indices.
     static const MetalMeshVertex kVertices[24] = {
-        {-0.5f,-0.5f, 0.5f},{ 0.5f,-0.5f, 0.5f},{ 0.5f, 0.5f, 0.5f},{-0.5f, 0.5f, 0.5f},
-        { 0.5f,-0.5f,-0.5f},{-0.5f,-0.5f,-0.5f},{-0.5f, 0.5f,-0.5f},{ 0.5f, 0.5f,-0.5f},
-        {-0.5f, 0.5f, 0.5f},{ 0.5f, 0.5f, 0.5f},{ 0.5f, 0.5f,-0.5f},{-0.5f, 0.5f,-0.5f},
-        {-0.5f,-0.5f,-0.5f},{ 0.5f,-0.5f,-0.5f},{ 0.5f,-0.5f, 0.5f},{-0.5f,-0.5f, 0.5f},
-        { 0.5f,-0.5f, 0.5f},{ 0.5f,-0.5f,-0.5f},{ 0.5f, 0.5f,-0.5f},{ 0.5f, 0.5f, 0.5f},
-        {-0.5f,-0.5f,-0.5f},{-0.5f,-0.5f, 0.5f},{-0.5f, 0.5f, 0.5f},{-0.5f, 0.5f,-0.5f},
+        {-0.5f,-0.5f, 0.5f, 1, 1, 1, 0.0f, 1.0f},{ 0.5f,-0.5f, 0.5f, 1, 1, 1, 1.0f, 1.0f},{ 0.5f, 0.5f, 0.5f, 1, 1, 1, 1.0f, 0.0f},{-0.5f, 0.5f, 0.5f, 1, 1, 1, 0.0f, 0.0f},
+        { 0.5f,-0.5f,-0.5f, 1, 1, 1, 0.0f, 1.0f},{-0.5f,-0.5f,-0.5f, 1, 1, 1, 1.0f, 1.0f},{-0.5f, 0.5f,-0.5f, 1, 1, 1, 1.0f, 0.0f},{ 0.5f, 0.5f,-0.5f, 1, 1, 1, 0.0f, 0.0f},
+        {-0.5f, 0.5f, 0.5f, 1, 1, 1, 0.0f, 1.0f},{ 0.5f, 0.5f, 0.5f, 1, 1, 1, 1.0f, 1.0f},{ 0.5f, 0.5f,-0.5f, 1, 1, 1, 1.0f, 0.0f},{-0.5f, 0.5f,-0.5f, 1, 1, 1, 0.0f, 0.0f},
+        {-0.5f,-0.5f,-0.5f, 1, 1, 1, 0.0f, 1.0f},{ 0.5f,-0.5f,-0.5f, 1, 1, 1, 1.0f, 1.0f},{ 0.5f,-0.5f, 0.5f, 1, 1, 1, 1.0f, 0.0f},{-0.5f,-0.5f, 0.5f, 1, 1, 1, 0.0f, 0.0f},
+        { 0.5f,-0.5f, 0.5f, 1, 1, 1, 0.0f, 1.0f},{ 0.5f,-0.5f,-0.5f, 1, 1, 1, 1.0f, 1.0f},{ 0.5f, 0.5f,-0.5f, 1, 1, 1, 1.0f, 0.0f},{ 0.5f, 0.5f, 0.5f, 1, 1, 1, 0.0f, 0.0f},
+        {-0.5f,-0.5f,-0.5f, 1, 1, 1, 0.0f, 1.0f},{-0.5f,-0.5f, 0.5f, 1, 1, 1, 1.0f, 1.0f},{-0.5f, 0.5f, 0.5f, 1, 1, 1, 1.0f, 0.0f},{-0.5f, 0.5f,-0.5f, 1, 1, 1, 0.0f, 0.0f},
     };
     static const std::uint32_t kIndices[36] = {
         0,1,2, 0,2,3, 4,5,6, 4,6,7, 8,9,10, 8,10,11,
