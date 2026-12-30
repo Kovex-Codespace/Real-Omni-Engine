@@ -153,14 +153,14 @@ back. The macOS CI job builds and runs `roe_metal_tests`, which checks
 the center pixel is the triangle color and the corner is the clear
 color when a device exists. Scene meshes, textures, imported GLB/FBX
 meshes, text and CAMetalLayer presentation followed in the same
-milestone. Post stages on Metal: volumetric fog -> bloom composite -> ACES
-(Recommended; Fast Test forces fog and bloom off), mirroring the Vulkan
-raymarch/tap formulas and order, with 2D overlay drawn after the
-composite untouched. The fog composite reads a stored single-sample
-depth target (MSAA is held at 1x while fog is on) and reconstructs
-world positions with the inverse view-projection; shadow occlusion of
-the shafts is not on Metal yet. Contact shadow/GTAO composite stages
-are not on Metal yet, and a real Mac screen is still unverified.
+milestone. Post stages on Metal: contact shadow -> GTAO -> volumetric fog ->
+bloom composite -> ACES (Recommended; Fast Test forces all of them
+off), mirroring the Vulkan formulas and order, with 2D overlay drawn
+after the composite untouched. The depth stages share one stored
+single-sample depth target (MSAA is held at 1x while contact shadow,
+GTAO or fog is on) and reconstruct world positions with the inverse
+view-projection; shadow occlusion of the fog shafts is not on Metal
+yet, and a real Mac screen is still unverified.
 
 ## Editor-embedded native viewport (v0.8)
 
@@ -171,7 +171,8 @@ it directly (`engine/renderer/include/roe_embedded_viewport.h`).
 First OS is macOS: the child view is an NSView whose layer is a
 CAMetalLayer presented by `MetalPresenter`, so the pane shows the same
 Metal scene as the standalone Mac viewport (meshes, textures, imported
-models when the asset bridge is linked, text, fog -> bloom -> ACES).
+models when the asset bridge is linked, text, contact shadow -> GTAO ->
+fog -> bloom -> ACES).
 The editor reports the pane rectangle and camera each frame; the scene
 document is cached in the bridge and rebuilt only when it changes, so
 camera-only frames do not rebuild geometry or reload models. Pointer

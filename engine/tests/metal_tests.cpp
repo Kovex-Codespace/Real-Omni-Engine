@@ -100,6 +100,8 @@ int main() {
     CHECK(!fast.aces_tonemap);
     CHECK(!fast.bloom.enabled);  // Fast Test baseline: bloom forced off
     CHECK(!fast.volumetric_fog.enabled);  // fog forced off too
+    CHECK(!fast.contact_shadow.enabled);  // contact shadow off too
+    CHECK(!fast.gtao.enabled);  // GTAO forced off too
     const MetalQualitySettings rec = ResolveMetalQuality(RuntimeProfile::Recommended);
     CHECK(rec.pbr_mode == PbrMode::Full);
     CHECK(rec.sample_count == 4);
@@ -110,6 +112,17 @@ int main() {
     CHECK(rec.volumetric_fog.enabled);
     CHECK(rec.volumetric_fog.density == 0.02f);
     CHECK(rec.volumetric_fog.steps == 16);
+    CHECK(rec.contact_shadow.enabled);
+    CHECK(rec.contact_shadow.strength == 0.6f);
+    CHECK(rec.contact_shadow.length == 0.35f);
+    CHECK(rec.contact_shadow.thickness == 0.08f);
+    CHECK(rec.contact_shadow.bias == 0.02f);
+    CHECK(rec.contact_shadow.direction[0] == 0.4f &&
+          rec.contact_shadow.direction[1] == 0.8f &&
+          rec.contact_shadow.direction[2] == 0.3f);
+    CHECK(rec.gtao.enabled);
+    CHECK(rec.gtao.radius == 0.5f && rec.gtao.intensity == 1.0f);
+    CHECK(rec.gtao.bias == 0.02f && rec.gtao.samples == 8);
     CHECK(IsValidMetalQualitySettings(fast));
     MetalQualitySettings bad_quality = fast;
     bad_quality.sample_count = 2;
@@ -125,6 +138,26 @@ int main() {
     CHECK(!IsValidMetalQualitySettings(bad_quality));
     bad_quality = rec;
     bad_quality.volumetric_fog.light_direction = {0.0f, 0.0f, 0.0f};
+    CHECK(!IsValidMetalQualitySettings(bad_quality));
+    bad_quality = rec;
+    bad_quality.contact_shadow.strength = 1.5f;
+    CHECK(!IsValidMetalQualitySettings(bad_quality));
+    bad_quality = rec;
+    bad_quality.contact_shadow.length =
+        std::numeric_limits<float>::quiet_NaN();
+    CHECK(!IsValidMetalQualitySettings(bad_quality));
+    bad_quality = rec;
+    bad_quality.contact_shadow.direction = {0.0f, 0.0f, 0.0f};
+    CHECK(!IsValidMetalQualitySettings(bad_quality));
+    bad_quality = rec;
+    bad_quality.gtao.radius = 0.0f;
+    CHECK(!IsValidMetalQualitySettings(bad_quality));
+    bad_quality = rec;
+    bad_quality.gtao.intensity =
+        std::numeric_limits<float>::quiet_NaN();
+    CHECK(!IsValidMetalQualitySettings(bad_quality));
+    bad_quality = rec;
+    bad_quality.gtao.samples = 33;
     CHECK(!IsValidMetalQualitySettings(bad_quality));
 
     // Scene validation + cube primitive + presenter guards.
@@ -217,6 +250,36 @@ int main() {
             const std::uint8_t* hud =
                 fogged.rgba.data() + (4u * 64u + 4u) * 4u;
             CHECK(hud[1] > 200 && hud[0] < 60);
+        }
+        // Contact shadow + GTAO (Recommended, with fog also on): a receiver
+        // pixel whose short march toward the light direction hits a
+        // slightly nearer occluder is darker than a distant pixel on
+        // the same flat receiver. Both post stages share one depth.
+        MetalMeshVertex receiver_quad[6] = {
+            {-1,-1,0.50f, 0.55f,0.55f,0.55f},{ 1,-1,0.50f, 0.55f,0.55f,0.55f},
+            { 1, 1,0.50f, 0.55f,0.55f,0.55f},{-1,-1,0.50f, 0.55f,0.55f,0.55f},
+            { 1, 1,0.50f, 0.55f,0.55f,0.55f},{-1, 1,0.50f, 0.55f,0.55f,0.55f}};
+        MetalMeshVertex occluder_quad[6] = {
+            {-0.2f,0.02f,0.45f, 0.55f,0.55f,0.55f},{ 0.6f,0.02f,0.45f, 0.55f,0.55f,0.55f},
+            { 0.6f,0.60f,0.45f, 0.55f,0.55f,0.55f},{-0.2f,0.02f,0.45f, 0.55f,0.55f,0.55f},
+            { 0.6f,0.60f,0.45f, 0.55f,0.55f,0.55f},{-0.2f,0.60f,0.45f, 0.55f,0.55f,0.55f}};
+        MetalMeshDraw contact_draws[2]{};
+        contact_draws[0].vertices = receiver_quad;
+        contact_draws[0].vertex_count = 6;
+        contact_draws[0].roughness = 0.9f;
+        contact_draws[1].vertices = occluder_quad;
+        contact_draws[1].vertex_count = 6;
+        contact_draws[1].roughness = 0.9f;
+        const MetalFrame contacted = RenderMetalScene(
+            64, 64, MetalColor{0, 0, 0, 1}, contact_draws, 2, identity,
+            camera, RuntimeProfile::Recommended);
+        CHECK(contacted.rendered);
+        if (contacted.rgba.size() == 64u * 64u * 4u) {
+            const std::uint8_t* shadowed =
+                contacted.rgba.data() + (31u * 64u + 32u) * 4u;
+            const std::uint8_t* lit =
+                contacted.rgba.data() + (8u * 64u + 8u) * 4u;
+            CHECK(shadowed[0] < lit[0]);
         }
         std::printf("roe_metal_tests: scene rendered on %s\n", info.name.c_str());
     } else {

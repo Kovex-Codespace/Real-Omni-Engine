@@ -53,6 +53,9 @@ bool IsValidMetalQualitySettings(const MetalQualitySettings& settings) noexcept 
     if (settings.sample_count != 1 && settings.sample_count != 4) {
         return false;
     }
+    auto range = [](float v, float lo, float hi) {
+        return std::isfinite(v) && v >= lo && v <= hi;
+    };
     // Same bloom ranges as ValidatePostProcessSettings; a disabled
     // effect is still validated so broken settings cannot slip in.
     const BloomSettings& bloom = settings.bloom;
@@ -61,6 +64,30 @@ bool IsValidMetalQualitySettings(const MetalQualitySettings& settings) noexcept 
           bloom.threshold >= 0.0f && bloom.threshold <= 1.0f &&
           std::isfinite(bloom.radius) && bloom.radius >= 0.0f &&
           bloom.radius <= 16.0f)) {
+        return false;
+    }
+    // Same contact shadow ranges as ValidatePostProcessSettings.
+    const ContactShadowSettings& contact = settings.contact_shadow;
+    if (!(range(contact.strength, 0.0f, 1.0f) &&
+          range(contact.length, 0.0f, 4.0f) &&
+          range(contact.thickness, 0.0f, 1.0f) &&
+          range(contact.bias, 0.0f, 1.0f))) {
+        return false;
+    }
+    double contact_direction_length_sq = 0.0;
+    for (float channel : contact.direction) {
+        if (!std::isfinite(channel) || channel < -1.0f || channel > 1.0f)
+            return false;
+        contact_direction_length_sq +=
+            static_cast<double>(channel) * channel;
+    }
+    if (contact_direction_length_sq <= 1e-6) return false;
+    // Same GTAO ranges as ValidatePostProcessSettings.
+    const GtaoSettings& gtao = settings.gtao;
+    if (!(range(gtao.radius, 0.01f, 10.0f) &&
+          range(gtao.intensity, 0.0f, 4.0f) &&
+          range(gtao.bias, 0.0f, 0.5f) && gtao.samples >= 1 &&
+          gtao.samples <= 32)) {
         return false;
     }
     // Same volumetric fog ranges as ValidatePostProcessSettings.
@@ -74,9 +101,6 @@ bool IsValidMetalQualitySettings(const MetalQualitySettings& settings) noexcept 
         fog.light_direction[0] * fog.light_direction[0] +
         fog.light_direction[1] * fog.light_direction[1] +
         fog.light_direction[2] * fog.light_direction[2]);
-    auto range = [](float v, float lo, float hi) {
-        return std::isfinite(v) && v >= lo && v <= hi;
-    };
     return range(fog.density, 0.0f, 1.0f) &&
            range(fog.height_falloff, 0.0f, 10.0f) &&
            range(fog.base_height, -10000.0f, 10000.0f) &&
