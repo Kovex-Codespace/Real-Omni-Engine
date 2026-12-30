@@ -2,16 +2,19 @@
 // Real Metal, not a translation layer. Big milestone: MTLDevice probe,
 // first frame, scene meshes offscreen (depth, PBR, quality tiers, MSAA
 // resolve, pixel readback), CAMetalLayer presentation for a window, and
-// the first post stage: bloom composite -> ACES, mirroring the Vulkan
-// order (2D overlay after the composite). Fog/shadow stages not yet.
-// A real shown Mac/iPhone window is still unverified.
+// the post stages: contact shadow -> (GTAO) -> (fog) -> bloom -> ACES,
+// mirroring the Vulkan order (2D overlay after the composite). GTAO and
+// fog stages are not on Metal yet. A real shown Mac/iPhone window is
+// still unverified.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <map>
+#include <utility>
 
 #include "roe_metal.h"
 
@@ -143,16 +146,27 @@ fragment float4 roe_scene_fragment(VertexOut in [[stage_in]],
     if (u.material.w > 0.5) result = aces(result);
     return float4(result, alpha);
 }
-// Bloom composite, mirroring bloom_composite.frag: 12 golden-angle taps
-// of pixels above threshold, added before ACES as the final stage.
+// Composite pass, mirroring bloom_composite.frag order:
+// contact shadow -> (GTAO) -> (fog) -> bloom -> ACES.
+// GTAO and volumetric fog are not on Metal yet.
 struct CompositeUniforms {
     float4 bloom;    // intensity, threshold, radius px, enabled
     float4 tonemap;  // exposure, aces on/off, unused x2
+    float4 contact;  // strength, length world, thickness, enabled
+    float4x4 inv_view_projection;
 };
 struct CompositeOut {
     float4 position [[position]];
     float2 uv;
 };
+float3 worldAt(float2 sample_uv, float depth, float4x4 inv_vp) {
+    // Metal clip Y points up while texture UV (0, 0) is top-left.
+    float4 clip = float4(sample_uv.x * 2.0 - 1.0,
+                         1.0 - sample_uv.y * 2.0,
+                         depth, 1.0);
+    float4 world = inv_vp * clip;
+    return world.xyz / max(abs(world.w), 1e-6);
+}
 vertex CompositeOut roe_composite_vertex(uint vertex_id [[vertex_id]]) {
     float2 xy = float2(float((vertex_id << 1) & 2), float(vertex_id & 2));
     CompositeOut out;
@@ -164,10 +178,41 @@ fragment float4 roe_composite_fragment(
         CompositeOut in [[stage_in]],
         constant CompositeUniforms& u [[buffer(0)]],
         texture2d<float> scene [[texture(0)]],
-        sampler scene_sampler [[sampler(0)]]) {
+        depth2d<float> depth_tex [[texture(1)]],
+        sampler scene_sampler [[sampler(0)]],
+        sampler depth_sampler [[sampler(1)]]) {
     float2 texel = 1.0 / float2(float(scene.get_width()),
                                 float(scene.get_height()));
     float3 base = scene.sample(scene_sampler, in.uv).rgb;
+    float center_depth = depth_tex.sample(depth_sampler, in.uv);
+    // Order: contact shadow -> (GTAO) -> (fog) -> bloom -> ACES.
+    // Contact shadow first: short screen-space march toward the key light.
+    if (u.contact.w > 0.5 && u.contact.x > 0.0 && center_depth < 0.9999) {
+        float3 world_pos = worldAt(in.uv, center_depth, u.inv_view_projection);
+        float3 world_dx = dfdx(world_pos);
+        float3 world_dy = dfdy(world_pos);
+        float pixel_world = max(length(world_dx) + length(world_dy), 1e-5);
+        float2 light_dir = normalize(float2(0.45, 0.89));
+        float length_px = clamp(u.contact.y / pixel_world, 1.0, 64.0);
+        const int steps = 8;
+        float occluded = 0.0;
+        for (int i = 1; i <= steps; ++i) {
+            float t = float(i) / float(steps);
+            float2 sample_uv = clamp(in.uv + light_dir * texel * length_px * t,
+                                     float2(0.0), float2(1.0));
+            float sample_depth = depth_tex.sample(depth_sampler, sample_uv);
+            if (sample_depth >= 0.9999 || sample_depth >= center_depth) continue;
+            float3 sample_world = worldAt(sample_uv, sample_depth, u.inv_view_projection);
+            float dist = length(sample_world - world_pos);
+            if (dist > u.contact.y || dist <= 1e-4) continue;
+            float depth_delta = center_depth - sample_depth;
+            float thickness = clamp(u.contact.z, 1e-4, 1.0);
+            float weight = clamp(1.0 - depth_delta / thickness, 0.0, 1.0);
+            occluded = max(occluded, (1.0 - t) * weight);
+        }
+        base *= 1.0 - clamp(u.contact.x * occluded, 0.0, 1.0);
+    }
+    // Bloom after contact shadow (and future GTAO/fog), before ACES.
     if (u.bloom.w > 0.5 && u.bloom.x > 0.0) {
         float radius = max(u.bloom.z, 0.0);
         const int kTaps = 12;
@@ -199,7 +244,10 @@ fragment float4 roe_composite_fragment(
 struct CompositeUniforms {
     float bloom[4];
     float tonemap[4];
+    float contact[4];
+    float inv_view_projection[16];
 };
+static_assert(sizeof(CompositeUniforms) == sizeof(float) * 28);
 
 struct Context {
     id<MTLDevice> device = nil;
@@ -210,7 +258,8 @@ struct Context {
     id<MTLDepthStencilState> depth_on = nil;
     id<MTLDepthStencilState> depth_off = nil;
     id<MTLSamplerState> sampler = nil;
-    id<MTLSamplerState> clamp_sampler = nil;  // composite: clamp to edge
+    id<MTLSamplerState> clamp_sampler = nil;          // composite color: clamp to edge
+    id<MTLSamplerState> nearest_clamp_sampler = nil;  // composite depth: nearest clamp
     id<MTLTexture> white = nil;  // bound when a draw is untextured
 };
 
@@ -257,13 +306,18 @@ bool MakeContext(Context& ctx, std::string& error) {
     sampler_desc.tAddressMode = MTLSamplerAddressModeClampToEdge;
     ctx.clamp_sampler =
         [ctx.device newSamplerStateWithDescriptor:sampler_desc];
+    sampler_desc.minFilter = MTLSamplerMinMagFilterNearest;
+    sampler_desc.magFilter = MTLSamplerMinMagFilterNearest;
+    ctx.nearest_clamp_sampler =
+        [ctx.device newSamplerStateWithDescriptor:sampler_desc];
     MTLTextureDescriptor* white_desc = [MTLTextureDescriptor
         texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                      width:1 height:1 mipmapped:NO];
     white_desc.usage = MTLTextureUsageShaderRead;
     white_desc.storageMode = MTLStorageModeShared;
     ctx.white = [ctx.device newTextureWithDescriptor:white_desc];
-    if (ctx.sampler == nil || ctx.clamp_sampler == nil || ctx.white == nil) {
+    if (ctx.sampler == nil || ctx.clamp_sampler == nil ||
+        ctx.nearest_clamp_sampler == nil || ctx.white == nil) {
         error = "could not create Metal sampler";
         return false;
     }
@@ -358,6 +412,46 @@ std::array<float, 16> Multiply(const std::array<float, 16>& a,
             for (int k = 0; k < 4; ++k)
                 r[c * 4 + row] += a[k * 4 + row] * b[c * 4 + k];
     return r;
+}
+
+// Column-major 4x4 inverse via Gauss-Jordan elimination, matching the
+// Vulkan backend. Falls back to identity for singular or non-finite input.
+void InvertMat4(const float* in, float* out) noexcept {
+    double aug[4][8]{};
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            if (!std::isfinite(in[c * 4 + r])) {
+                for (int i = 0; i < 16; ++i) out[i] = (i % 5 == 0) ? 1.0f : 0.0f;
+                return;
+            }
+            aug[r][c] = static_cast<double>(in[c * 4 + r]);
+            aug[r][4 + c] = (r == c) ? 1.0 : 0.0;
+        }
+    }
+    for (int col = 0; col < 4; ++col) {
+        int pivot = col;
+        for (int r = col + 1; r < 4; ++r)
+            if (std::fabs(aug[r][col]) > std::fabs(aug[pivot][col])) pivot = r;
+        if (std::fabs(aug[pivot][col]) < 1e-12) {
+            for (int i = 0; i < 16; ++i) out[i] = (i % 5 == 0) ? 1.0f : 0.0f;
+            return;
+        }
+        if (pivot != col)
+            for (int c = 0; c < 8; ++c) std::swap(aug[col][c], aug[pivot][c]);
+        const double divisor = aug[col][col];
+        for (int c = 0; c < 8; ++c) aug[col][c] /= divisor;
+        for (int r = 0; r < 4; ++r) {
+            if (r == col) continue;
+            const double factor = aug[r][col];
+            if (factor == 0.0) continue;
+            for (int c = 0; c < 8; ++c) aug[r][c] -= factor * aug[col][c];
+        }
+    }
+    for (int c = 0; c < 4; ++c)
+        for (int r = 0; r < 4; ++r)
+            out[c * 4 + r] = std::isfinite(aug[r][4 + c])
+                                 ? static_cast<float>(aug[r][4 + c])
+                                 : 0.0f;
 }
 
 bool EncodeScene(Context& ctx, id<MTLRenderCommandEncoder> encoder,
@@ -487,18 +581,28 @@ id<MTLTexture> MakeTexture(id<MTLDevice> device, MTLPixelFormat format,
 }
 
 // Builds a render pass into `target`, with MSAA + depth when the tier
-// asks for it. Returns false with a reason on allocation failure.
+// asks for it. When `depth_out` is non-null, depth is resolved or stored
+// into that single-sample Depth32Float texture for post-process sampling.
+// Returns false with a reason on allocation failure.
 bool BeginPass(Context& ctx, id<MTLCommandBuffer> commands,
                id<MTLTexture> target, std::uint32_t width,
                std::uint32_t height, MetalColor clear,
                const MetalQualitySettings& quality,
                id<MTLRenderCommandEncoder>& encoder, std::uint32_t& samples,
                std::string& error, bool clear_color = true,
-               bool with_depth = true) {
+               bool with_depth = true, id<MTLTexture> depth_out = nil) {
     samples = quality.sample_count;
     if (samples > 1 &&
         ![ctx.device supportsTextureSampleCount:samples]) {
         samples = 1;  // tier degrades, frame still renders honestly
+    }
+    if (samples > 1 && depth_out != nil) {
+        const bool supports_depth_resolve =
+            [ctx.device supportsFamily:MTLGPUFamilyApple3] ||
+            [ctx.device supportsFamily:MTLGPUFamilyMac2];
+        if (!supports_depth_resolve) {
+            samples = 1;
+        }
     }
     MTLRenderPassDescriptor* pass =
         [MTLRenderPassDescriptor renderPassDescriptor];
@@ -523,17 +627,32 @@ bool BeginPass(Context& ctx, id<MTLCommandBuffer> commands,
     pass.colorAttachments[0].clearColor =
         MTLClearColorMake(clear.r, clear.g, clear.b, clear.a);
     if (with_depth) {
-        id<MTLTexture> depth = MakeTexture(
-            ctx.device, MTLPixelFormatDepth32Float, width, height, samples,
-            MTLTextureUsageRenderTarget);
-        if (depth == nil) {
-            error = "could not create Metal depth target";
-            return false;
+        if (depth_out != nil && samples == 1) {
+            pass.depthAttachment.texture = depth_out;
+            pass.depthAttachment.loadAction = MTLLoadActionClear;
+            pass.depthAttachment.storeAction = MTLStoreActionStore;
+            pass.depthAttachment.clearDepth = 1.0;
+        } else {
+            id<MTLTexture> depth = MakeTexture(
+                ctx.device, MTLPixelFormatDepth32Float, width, height, samples,
+                MTLTextureUsageRenderTarget);
+            if (depth == nil) {
+                error = "could not create Metal depth target";
+                return false;
+            }
+            pass.depthAttachment.texture = depth;
+            pass.depthAttachment.loadAction = MTLLoadActionClear;
+            if (depth_out != nil && samples > 1) {
+                pass.depthAttachment.resolveTexture = depth_out;
+                pass.depthAttachment.depthResolveFilter =
+                    MTLMultisampleDepthResolveFilterSample0;
+                pass.depthAttachment.storeAction =
+                    MTLStoreActionMultisampleResolve;
+            } else {
+                pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+            }
+            pass.depthAttachment.clearDepth = 1.0;
         }
-        pass.depthAttachment.texture = depth;
-        pass.depthAttachment.loadAction = MTLLoadActionClear;
-        pass.depthAttachment.storeAction = MTLStoreActionDontCare;
-        pass.depthAttachment.clearDepth = 1.0;
     }
     encoder = [commands renderCommandEncoderWithDescriptor:pass];
     if (encoder == nil) {
@@ -543,11 +662,14 @@ bool BeginPass(Context& ctx, id<MTLCommandBuffer> commands,
     return true;
 }
 
-// One frame into `target`. Bloom off: the original direct path, ACES
-// per 3D draw, overlay exact. Bloom on: 3D into an 8-bit intermediate
-// (same storage limit as Vulkan today; half-float is future work) with
-// ACES held back, composite bloom -> ACES into the target (clear color
-// tonemapped too, like Vulkan), then overlay draws after, untouched.
+// One frame into `target`. Composite effects off (Fast Test): the direct
+// path, ACES per 3D draw, overlay exact. Composite effects on (contact
+// shadow / bloom): 3D into an 8-bit intermediate (same storage limit as
+// Vulkan today; half-float is future work) with ACES held back and depth
+// preserved when contact shadows are enabled, composite in Vulkan order
+// contact shadow -> (GTAO) -> (fog) -> bloom -> ACES into the target
+// (clear color tonemapped too, like Vulkan), then overlay draws after,
+// untouched.
 bool EncodeFrame(Context& ctx, id<MTLCommandBuffer> commands,
                  id<MTLTexture> target, MTLPixelFormat format,
                  std::uint32_t width, std::uint32_t height, MetalColor clear,
@@ -557,7 +679,11 @@ bool EncodeFrame(Context& ctx, id<MTLCommandBuffer> commands,
                  const MetalQualitySettings& quality, std::string& error) {
     id<MTLRenderCommandEncoder> encoder = nil;
     std::uint32_t samples = 1;
-    if (!quality.bloom.enabled || quality.bloom.intensity <= 0.0f) {
+    const bool use_bloom =
+        quality.bloom.enabled && quality.bloom.intensity > 0.0f;
+    const bool use_contact = quality.contact_shadow.enabled &&
+                             quality.contact_shadow.strength > 0.0f;
+    if (!use_bloom && !use_contact) {
         if (!BeginPass(ctx, commands, target, width, height, clear, quality,
                        encoder, samples, error)) {
             return false;
@@ -572,13 +698,23 @@ bool EncodeFrame(Context& ctx, id<MTLCommandBuffer> commands,
         ctx.device, MTLPixelFormatRGBA8Unorm, width, height, 1,
         MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     if (scene == nil) {
-        error = "could not create Metal bloom scene target";
+        error = "could not create Metal composite scene target";
+        return false;
+    }
+    const std::uint32_t depth_w = use_contact ? width : 1;
+    const std::uint32_t depth_h = use_contact ? height : 1;
+    id<MTLTexture> scene_depth = MakeTexture(
+        ctx.device, MTLPixelFormatDepth32Float, depth_w, depth_h, 1,
+        MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    if (scene_depth == nil) {
+        error = "could not create Metal composite depth target";
         return false;
     }
     MetalQualitySettings scene_quality = quality;
     scene_quality.aces_tonemap = false;  // ACES runs in the composite
     if (!BeginPass(ctx, commands, scene, width, height, clear, scene_quality,
-                   encoder, samples, error)) {
+                   encoder, samples, error, true, true,
+                   use_contact ? scene_depth : nil)) {
         return false;
     }
     bool ok = EncodeScene(ctx, encoder, MTLPixelFormatRGBA8Unorm, samples,
@@ -595,17 +731,30 @@ bool EncodeFrame(Context& ctx, id<MTLCommandBuffer> commands,
                    encoder, samples, error, false, false)) {
         return false;
     }
+    // Match the Y-flipped Metal view-projection used in EncodeScene.
+    std::array<float, 16> metal_vp = view_projection;
+    metal_vp[1] = -metal_vp[1];
+    metal_vp[5] = -metal_vp[5];
+    metal_vp[9] = -metal_vp[9];
+    metal_vp[13] = -metal_vp[13];
     CompositeUniforms uniforms{};
     uniforms.bloom[0] = quality.bloom.intensity;
     uniforms.bloom[1] = quality.bloom.threshold;
     uniforms.bloom[2] = quality.bloom.radius;
-    uniforms.bloom[3] = 1.0f;
+    uniforms.bloom[3] = use_bloom ? 1.0f : 0.0f;
     uniforms.tonemap[0] = 1.0f;  // exposure, matching the Vulkan default
     uniforms.tonemap[1] = quality.aces_tonemap ? 1.0f : 0.0f;
+    uniforms.contact[0] = quality.contact_shadow.strength;
+    uniforms.contact[1] = quality.contact_shadow.length;
+    uniforms.contact[2] = quality.contact_shadow.thickness;
+    uniforms.contact[3] = use_contact ? 1.0f : 0.0f;
+    InvertMat4(metal_vp.data(), uniforms.inv_view_projection);
     [encoder setRenderPipelineState:composite];
     [encoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
     [encoder setFragmentTexture:scene atIndex:0];
+    [encoder setFragmentTexture:scene_depth atIndex:1];
     [encoder setFragmentSamplerState:ctx.clamp_sampler atIndex:0];
+    [encoder setFragmentSamplerState:ctx.nearest_clamp_sampler atIndex:1];
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle
                 vertexStart:0
                 vertexCount:3];

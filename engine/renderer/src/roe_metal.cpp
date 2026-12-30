@@ -53,14 +53,33 @@ bool IsValidMetalQualitySettings(const MetalQualitySettings& settings) noexcept 
     if (settings.sample_count != 1 && settings.sample_count != 4) {
         return false;
     }
-    // Same bloom ranges as ValidatePostProcessSettings; a disabled
-    // effect is still validated so broken settings cannot slip in.
+    // Same bloom and contact shadow ranges as ValidatePostProcessSettings;
+    // disabled effects are still validated so broken settings cannot slip in.
     const BloomSettings& bloom = settings.bloom;
-    return std::isfinite(bloom.intensity) && bloom.intensity >= 0.0f &&
-           bloom.intensity <= 4.0f && std::isfinite(bloom.threshold) &&
-           bloom.threshold >= 0.0f && bloom.threshold <= 1.0f &&
-           std::isfinite(bloom.radius) && bloom.radius >= 0.0f &&
-           bloom.radius <= 16.0f;
+    if (!std::isfinite(bloom.intensity) || bloom.intensity < 0.0f ||
+        bloom.intensity > 4.0f || !std::isfinite(bloom.threshold) ||
+        bloom.threshold < 0.0f || bloom.threshold > 1.0f ||
+        !std::isfinite(bloom.radius) || bloom.radius < 0.0f ||
+        bloom.radius > 16.0f) {
+        return false;
+    }
+    const ContactShadowSettings& contact = settings.contact_shadow;
+    if (!std::isfinite(contact.strength) || contact.strength < 0.0f ||
+        contact.strength > 1.0f || !std::isfinite(contact.length) ||
+        contact.length < 0.0f || contact.length > 4.0f ||
+        !std::isfinite(contact.thickness) || contact.thickness < 0.0f ||
+        contact.thickness > 1.0f || !std::isfinite(contact.bias) ||
+        contact.bias < 0.0f || contact.bias > 1.0f) {
+        return false;
+    }
+    double direction_length_sq = 0.0;
+    for (float channel : contact.direction) {
+        if (!std::isfinite(channel) || channel < -1.0f || channel > 1.0f) {
+            return false;
+        }
+        direction_length_sq += static_cast<double>(channel) * channel;
+    }
+    return direction_length_sq > 1e-6;
 }
 
 bool IsValidMetalSceneRequest(std::uint32_t width, std::uint32_t height,
