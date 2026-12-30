@@ -22,9 +22,9 @@ namespace roe {
 // image decoder) load from the project root and are owned here.
 // Imported models (GLB/glTF/FBX) render their real meshes when a
 // model loader is supplied (roe_metal_asset_bridge); without one, or
-// when importing fails, a placeholder cube marks the object. Text is
-// still a flat overlay quad (authored color, no glyphs). Every
-// substitution is reported in warnings.
+// when importing fails, a placeholder cube marks the object. Text2D
+// uses the shared 3x5 ASCII glyph rasterizer (same width, color, and
+// caching rules as Vulkan). Every substitution is reported in warnings.
 struct MetalSceneGeometry {
     std::vector<MetalMeshVertex> vertices;
     std::vector<std::uint32_t> indices;

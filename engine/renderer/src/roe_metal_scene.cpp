@@ -1,4 +1,5 @@
 #include "roe_metal_scene.h"
+#include "roe_sprite_renderer.h"
 
 #include <algorithm>
 #include <map>
@@ -258,7 +259,6 @@ MetalSceneDrawList BuildMetalSceneDraws(
         return index;
     };
     bool warned_sprite = false;
-    bool warned_text = false;
     for (std::size_t i = 0; i < document.objects.size(); ++i) {
         const SceneDocumentObject& object = document.objects[i];
         const Entity& entity = entities[i];
@@ -290,24 +290,37 @@ MetalSceneDrawList BuildMetalSceneDraws(
             continue;
         }
         if (const Text2D* text = entity.GetComponent<Text2D>()) {
+            // Same glyph image, world width, color, and cache key as Vulkan.
+            const std::string key = "roe-text:" + text->text;
+            std::int32_t texture_index = -1;
+            const auto cached = texture_cache.find(key);
+            if (cached != texture_cache.end()) {
+                texture_index = cached->second;
+            } else {
+                ImageData image;
+                std::string image_error;
+                if (RenderTextImage(text->text, image, &image_error)) {
+                    texture_index =
+                        static_cast<std::int32_t>(list.textures.size());
+                    list.textures.push_back(std::move(image));
+                } else {
+                    list.warnings.push_back("metal scene: text on '" +
+                                            object.name + "' not rendered: " +
+                                            image_error);
+                }
+                texture_cache[key] = texture_index;
+            }
+            if (texture_index < 0) continue;
             PendingDraw draw;
             draw.geometry = shared.quad;
             draw.object_index = i;
-            const float width =
-                text->size * 0.6f *
-                static_cast<float>(std::max<std::size_t>(text->text.size(), 1));
-            draw.model = ToArray(world * ScaleMatrix(width, text->size, 1.0f));
+            draw.model = ToArray(world * ScaleMatrix(
+                TextWorldWidth(text->text, text->size), text->size, 1.0f));
             draw.base_color = text->color;
-            draw.base_color[3] *= 0.85f;
             draw.overlay2d = true;
+            draw.texture_index = texture_index;
             draw.sort_order = text->sort_order;
             pending.push_back(draw);
-            if (!warned_text) {
-                warned_text = true;
-                list.warnings.push_back(
-                    "metal scene: text glyphs not on Metal yet, "
-                    "flat quads shown");
-            }
             continue;
         }
         const Material* material = entity.GetComponent<Material>();
