@@ -109,7 +109,12 @@ bool IsValidMetalQualitySettings(const MetalQualitySettings& settings) noexcept 
            range(fog.start_distance, 0.0f, 100000.0f) &&
            range(fog.max_distance, 1.0f, 100000.0f) &&
            range(fog.max_opacity, 0.0f, 1.0f) && fog.steps >= 4 &&
-           fog.steps <= 32 && light_length > 1e-6f;
+           fog.steps <= 32 && light_length > 1e-6f &&
+           // Same shadow-occlusion ranges as ValidatePostProcessSettings.
+           range(fog.shadow_strength, 0.0f, 1.0f) &&
+           range(fog.shadow_length, 0.0f, 1000.0f) &&
+           fog.shadow_steps >= 1 && fog.shadow_steps <= 16 &&
+           range(fog.shadow_bias, 0.0f, 4.0f);
 }
 
 bool IsValidMetalSceneRequest(std::uint32_t width, std::uint32_t height,

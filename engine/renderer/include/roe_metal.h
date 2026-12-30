@@ -105,7 +105,8 @@ struct MetalMeshDraw {
 // Recommended gets full GGX PBR, 4x MSAA where the device supports it,
 // contact shadows, GTAO, volumetric fog, bloom and ACES tonemapping.
 // Composite order mirrors Vulkan: contact shadow -> GTAO ->
-// volumetric fog -> bloom -> ACES, with 2D overlay draws after the
+// volumetric fog (with shadow occlusion of the shafts) -> bloom ->
+// ACES, with 2D overlay draws after the
 // composite so sprites/HUD are never shadowed, occluded, fogged,
 // bloomed or tonemapped.
 struct MetalQualitySettings {

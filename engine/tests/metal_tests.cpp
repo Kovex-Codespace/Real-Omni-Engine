@@ -99,6 +99,7 @@ int main() {
     CHECK(!fast.aces_tonemap);
     CHECK(!fast.bloom.enabled);  // Fast Test baseline: bloom forced off
     CHECK(!fast.volumetric_fog.enabled);  // fog forced off too
+    CHECK(fast.volumetric_fog.shadow_strength == 0.0f);  // no shafts
     CHECK(!fast.contact_shadow.enabled);  // contact shadow off too
     CHECK(!fast.gtao.enabled);  // GTAO forced off too
     const MetalQualitySettings rec = ResolveMetalQuality(RuntimeProfile::Recommended);
@@ -111,6 +112,10 @@ int main() {
     CHECK(rec.volumetric_fog.enabled);
     CHECK(rec.volumetric_fog.density == 0.02f);
     CHECK(rec.volumetric_fog.steps == 16);
+    CHECK(rec.volumetric_fog.shadow_strength == 0.85f);
+    CHECK(rec.volumetric_fog.shadow_length == 12.0f);
+    CHECK(rec.volumetric_fog.shadow_steps == 6);
+    CHECK(rec.volumetric_fog.shadow_bias == 0.25f);
     CHECK(rec.contact_shadow.enabled);
     CHECK(rec.contact_shadow.strength == 0.6f);
     CHECK(rec.contact_shadow.length == 0.35f);
@@ -137,6 +142,19 @@ int main() {
     CHECK(!IsValidMetalQualitySettings(bad_quality));
     bad_quality = rec;
     bad_quality.volumetric_fog.light_direction = {0.0f, 0.0f, 0.0f};
+    CHECK(!IsValidMetalQualitySettings(bad_quality));
+    bad_quality = rec;
+    bad_quality.volumetric_fog.shadow_strength = 1.5f;
+    CHECK(!IsValidMetalQualitySettings(bad_quality));
+    bad_quality = rec;
+    bad_quality.volumetric_fog.shadow_length =
+        std::numeric_limits<float>::quiet_NaN();
+    CHECK(!IsValidMetalQualitySettings(bad_quality));
+    bad_quality = rec;
+    bad_quality.volumetric_fog.shadow_steps = 17;
+    CHECK(!IsValidMetalQualitySettings(bad_quality));
+    bad_quality = rec;
+    bad_quality.volumetric_fog.shadow_bias = 5.0f;
     CHECK(!IsValidMetalQualitySettings(bad_quality));
     bad_quality = rec;
     bad_quality.contact_shadow.strength = 1.5f;

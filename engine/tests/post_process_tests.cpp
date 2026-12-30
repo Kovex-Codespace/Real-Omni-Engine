@@ -42,6 +42,10 @@ void QualityProfileDefaults() {
             "Recommended defaults height fog off (volumetric replaces it)");
     require(recommended.volumetric_fog.enabled,
             "Recommended defaults volumetric fog on");
+    require(recommended.volumetric_fog.shadow_strength > 0.0f,
+            "Recommended defaults volumetric fog shadow occlusion on");
+    require(roe::VolumetricFogSettings{}.shadow_strength == 0.0f,
+            "volumetric fog shadow occlusion defaults off (legacy look)");
     require(recommended.gtao.enabled, "Recommended defaults GTAO on");
     require(recommended.contact_shadow.enabled,
             "Recommended defaults contact shadows on");
@@ -129,6 +133,10 @@ void SettingsRoundTrip() {
     settings.volumetric_fog.max_opacity = 0.7f;
     settings.volumetric_fog.steps = 24;
     settings.volumetric_fog.light_direction = {0.2f, 0.9f, 0.1f};
+    settings.volumetric_fog.shadow_strength = 0.85f;
+    settings.volumetric_fog.shadow_length = 18.0f;
+    settings.volumetric_fog.shadow_steps = 8;
+    settings.volumetric_fog.shadow_bias = 0.4f;
     settings.gtao.enabled = true;
     settings.gtao.radius = 0.75f;
     settings.gtao.intensity = 1.5f;
@@ -172,7 +180,15 @@ void SettingsRoundTrip() {
                      settings.volumetric_fog.max_distance) &&
                 parsed.volumetric_fog.steps == settings.volumetric_fog.steps &&
                 near(parsed.volumetric_fog.light_direction[1],
-                     settings.volumetric_fog.light_direction[1]),
+                     settings.volumetric_fog.light_direction[1]) &&
+                near(parsed.volumetric_fog.shadow_strength,
+                     settings.volumetric_fog.shadow_strength) &&
+                near(parsed.volumetric_fog.shadow_length,
+                     settings.volumetric_fog.shadow_length) &&
+                parsed.volumetric_fog.shadow_steps ==
+                    settings.volumetric_fog.shadow_steps &&
+                near(parsed.volumetric_fog.shadow_bias,
+                     settings.volumetric_fog.shadow_bias),
             "volumetric fog settings round-trip");
     require(parsed.gtao.enabled == settings.gtao.enabled &&
                 near(parsed.gtao.radius, settings.gtao.radius) &&
@@ -540,6 +556,58 @@ void VolumetricFogBehavior() {
         roe::EvaluateVolumetricFog(camera, {0, 0, 0}, 40.0f, fog);
     require(invalid.transmittance == 1.0f && invalid.inscatter[0] == 0.0f,
             "zero ray direction contributes no volumetric fog");
+
+    // Shadow occlusion: light straight up, a sphere above the fog layer
+    // blocks the direct inscatter of samples under it. Extinction
+    // (transmittance) must not change.
+    roe::VolumetricFogSettings shadowed = fog;
+    shadowed.light_direction = {0.0f, 1.0f, 0.0f};
+    shadowed.anisotropy = 0.0f;
+    shadowed.shadow_strength = 1.0f;
+    shadowed.shadow_length = 12.0f;
+    shadowed.shadow_steps = 6;
+    shadowed.shadow_bias = 0.25f;
+    const roe::VolumetricFogOccluder blocker{{0.0f, 6.0f, -20.0f}, 5.0f};
+    const auto unoccluded =
+        roe::EvaluateVolumetricFog(camera, {0, 0, -1}, 40.0f, shadowed);
+    const auto occluded = roe::EvaluateVolumetricFog(
+        camera, {0, 0, -1}, 40.0f, shadowed, &blocker, 1);
+    require(occluded.inscatter[2] < unoccluded.inscatter[2] * 0.85f,
+            "shadow occlusion darkens inscatter behind an occluder");
+    require(occluded.inscatter[2] > 0.0f,
+            "shadow occlusion keeps some inscatter outside the shadow");
+    require(near(occluded.transmittance, unoccluded.transmittance, 1e-6f),
+            "shadow occlusion leaves transmittance unchanged");
+    // Strength 0 and an occluder away from the light path are legacy.
+    roe::VolumetricFogSettings no_shadow = shadowed;
+    no_shadow.shadow_strength = 0.0f;
+    const auto legacy = roe::EvaluateVolumetricFog(
+        camera, {0, 0, -1}, 40.0f, no_shadow, &blocker, 1);
+    require(near(legacy.inscatter[2], unoccluded.inscatter[2], 1e-6f),
+            "shadow strength 0 reproduces unoccluded fog");
+    const roe::VolumetricFogOccluder below{{0.0f, -8.0f, -20.0f}, 5.0f};
+    const auto clear = roe::EvaluateVolumetricFog(
+        camera, {0, 0, -1}, 40.0f, shadowed, &below, 1);
+    require(near(clear.inscatter[2], unoccluded.inscatter[2], 1e-6f),
+            "occluder away from the light path does not darken fog");
+    // Half strength darkens less than full strength.
+    roe::VolumetricFogSettings half = shadowed;
+    half.shadow_strength = 0.5f;
+    const auto half_occluded = roe::EvaluateVolumetricFog(
+        camera, {0, 0, -1}, 40.0f, half, &blocker, 1);
+    require(half_occluded.inscatter[2] > occluded.inscatter[2] &&
+                half_occluded.inscatter[2] < unoccluded.inscatter[2],
+            "shadow strength scales the occlusion");
+    // Invalid shadow settings are rejected.
+    roe::PostProcessSettings broken{};
+    broken.volumetric_fog.shadow_strength = 1.5f;
+    std::string error;
+    require(!roe::ValidatePostProcessSettings(broken, &error) && !error.empty(),
+            "out-of-range shadow strength rejected");
+    broken = roe::PostProcessSettings{};
+    broken.volumetric_fog.shadow_steps = 0;
+    require(!roe::ValidatePostProcessSettings(broken, &error),
+            "out-of-range shadow steps rejected");
 }
 
 int main() {

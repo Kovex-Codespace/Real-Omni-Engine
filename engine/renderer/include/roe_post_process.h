@@ -4,6 +4,7 @@
 #include "roe_runtime_config.h"
 
 #include <array>
+#include <cstddef>
 #include <string>
 
 namespace roe {
@@ -38,7 +39,14 @@ struct HeightFogSettings {
 // intensity curve). Composite order is contact shadows -> GTAO ->
 // volumetric fog -> bloom -> ACES, and bloom samples the fogged image.
 // Recommended enables volumetric fog instead of height fog so the two
-// never stack. Fast Test always forces it off.
+// never stack. Fast Test always forces it off. Shadow occlusion darkens
+// the inscatter of samples whose path to the key light is blocked, so
+// light shafts break up behind geometry instead of shining through it.
+// There is no shadow map yet: the Vulkan composite marches each fog
+// sample toward the light through the scene depth buffer (the same
+// screen-space basis as contact shadows/GTAO), and the CPU reference
+// tests analytic sphere occluders. shadow_strength 0 keeps the legacy
+// unoccluded fog exactly.
 struct VolumetricFogSettings {
     bool enabled = false;
     std::array<float, 3> color{0.62f, 0.70f, 0.80f};
@@ -53,6 +61,13 @@ struct VolumetricFogSettings {
     int steps = 16; // raymarch steps, [4, 32]
     // Direction TO the key light, world space (finite, [-1, 1], non-zero).
     std::array<float, 3> light_direction{0.4f, 0.8f, 0.3f};
+    // Shadow occlusion of the inscatter: 0 = off (legacy), 1 = fully
+    // shadowed samples add no direct inscatter (extinction is unchanged,
+    // so shadowed fog still dims what is behind it).
+    float shadow_strength = 0.0f; // [0, 1]
+    float shadow_length = 12.0f; // march toward the light, world units [0, 1000]
+    int shadow_steps = 6; // depth taps per fog sample, [1, 16]
+    float shadow_bias = 0.25f; // soft-edge / tolerance width, world units [0, 4]
 };
 
 // GTAO: screen-space ambient occlusion from the scene depth buffer. The
@@ -136,6 +151,20 @@ VolumetricFogSample EvaluateVolumetricFog(
     const std::array<float, 3>& camera_position,
     const std::array<float, 3>& ray_direction, float distance,
     const VolumetricFogSettings& settings) noexcept;
+
+// Analytic sphere occluder for the CPU reference shadow occlusion (tests
+// and offline renders). The Vulkan composite instead marches the scene
+// depth buffer; both reduce a sample's inscatter by
+// 1 - shadow_strength * occlusion and leave transmittance unchanged.
+struct VolumetricFogOccluder {
+    std::array<float, 3> center{0.0f, 0.0f, 0.0f};
+    float radius = 0.0f;
+};
+VolumetricFogSample EvaluateVolumetricFog(
+    const std::array<float, 3>& camera_position,
+    const std::array<float, 3>& ray_direction, float distance,
+    const VolumetricFogSettings& settings,
+    const VolumetricFogOccluder* occluders, std::size_t occluder_count) noexcept;
 
 // CPU reference bloom over an RGBA8 image, used for tests and offline image
 // passes. Returns immediately without touching pixels when bloom is disabled.

@@ -156,8 +156,10 @@ struct CompositeUniforms {
     float4 fog_params; // density, height falloff, base height, anisotropy
     float4 fog_range;  // intensity, start, max distance, max opacity
     float4 fog_light;  // direction to key light xyz, steps
+    float4 fog_shadow; // strength, march length, taps, bias
     float4 camera;     // camera position xyz, unused
     float4x4 inverse_vp;
+    float4x4 view_projection;  // Y-flipped, matching inverse_vp
 };
 float3 world_at(float2 sample_uv, float depth, float4x4 inverse_vp) {
     // Metal clip Y points up while texture UV (0, 0) is top-left.
@@ -252,14 +254,61 @@ float3 apply_gtao(float3 scene_color, float2 uv,
         1.0 - u.gtao.y * occlusion / float(taps), 0.0, 1.0);
     return scene_color * visibility;
 }
+// Shadow occlusion for one fog sample, same screen-space march as
+// bloom_composite.frag fogShadowVisibility: probe from the sample
+// toward the key light and test the scene depth (no shadow map yet;
+// occluders outside the frame or hidden cannot block). Returns
+// visibility in [1 - strength, 1]; strength 0 returns 1 exactly, so
+// legacy unoccluded fog is unchanged. Extinction is never touched.
+float fog_shadow_visibility(float3 pos, float3 light_dir,
+                            constant CompositeUniforms& u,
+                            depth2d<float> depth_texture,
+                            sampler depth_sampler, int max_taps) {
+    float strength = clamp(u.fog_shadow.x, 0.0, 1.0);
+    float length_world = u.fog_shadow.y;
+    if (strength <= 0.0 || length_world <= 0.0 || max_taps <= 0)
+        return 1.0;
+    int taps = clamp(min(int(u.fog_shadow.z + 0.5), max_taps), 1, 16);
+    float bias = max(u.fog_shadow.w, 0.0);
+    float occlusion = 0.0;
+    for (int k = 1; k <= taps; ++k) {
+        float s = length_world * float(k) / float(taps);
+        float3 probe = pos + light_dir * s;
+        float4 clip = u.view_projection * float4(probe, 1.0);
+        if (clip.w <= 1e-6) continue;
+        float3 ndc = clip.xyz / clip.w;
+        if (ndc.x < -1.0 || ndc.x > 1.0 || ndc.y < -1.0 ||
+            ndc.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0)
+            continue;
+        // view_projection is the Y-flipped matrix inverse_vp inverts,
+        // so texture UV flips Y back (see world_at).
+        float2 probe_uv = float2(ndc.x * 0.5 + 0.5,
+                                 0.5 - ndc.y * 0.5);
+        float scene_depth = depth_texture.sample(depth_sampler, probe_uv);
+        if (scene_depth >= 0.9999) continue;
+        if (ndc.z <= scene_depth) continue;
+        float3 occluder = world_at(probe_uv, scene_depth, u.inverse_vp);
+        float3 to_occluder = occluder - pos;
+        float along = dot(to_occluder, light_dir);
+        if (along <= bias || along > length_world) continue;
+        float perp = length(to_occluder - light_dir * along);
+        float thickness = max(0.08, s * 0.05) + bias;
+        float hit = clamp(1.0 - perp / thickness, 0.0, 1.0);
+        occlusion = max(occlusion, hit);
+        if (occlusion >= 0.999) break;
+    }
+    return 1.0 - strength * occlusion;
+}
 // Volumetric fog, same raymarch as EvaluateVolumetricFog / the Vulkan
 // composite: height-attenuated density, Henyey-Greenstein phase with
-// the same soft cap, opacity capped by max_opacity. Returns
+// the same soft cap, opacity capped by max_opacity, and each sample's
+// inscatter reduced by fog_shadow_visibility. Returns
 // scene * transmittance + inscatter.
 float3 apply_fog(float3 scene_color, float2 uv,
                  constant CompositeUniforms& u,
                  depth2d<float> depth_texture,
-                 sampler depth_sampler) {
+                 sampler depth_sampler, int max_steps,
+                 int max_shadow_taps) {
     if (u.fog_color.w < 0.5) return scene_color;
     float depth = depth_texture.sample(depth_sampler, uv);
     float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
@@ -280,19 +329,24 @@ float3 apply_fog(float3 scene_color, float2 uv,
     float far_distance = min(distance, u.fog_range.z);
     float near_distance = min(u.fog_range.y, far_distance);
     if (far_distance <= near_distance) return scene_color;
-    int steps = int(clamp(u.fog_light.w, 4.0, 32.0));
+    int steps = int(clamp(min(u.fog_light.w, float(max_steps)),
+                          4.0, 32.0));
     float step_length = (far_distance - near_distance) / float(steps);
     float transmittance = 1.0;
     float3 inscatter = float3(0.0);
     for (int i = 0; i < steps; ++i) {
         float t = near_distance + (float(i) + 0.5) * step_length;
-        float height = u.camera.y + dir.y * t;
-        float above_base = max(height - u.fog_params.z, 0.0);
+        float3 pos = u.camera.xyz + dir * t;
+        float above_base = max(pos.y - u.fog_params.z, 0.0);
         float density = u.fog_params.x *
                         exp(-u.fog_params.y * above_base);
         if (density <= 0.0) continue;
         float step_transmittance = exp(-density * step_length);
-        float scattered = (1.0 - step_transmittance) * transmittance;
+        float visibility = fog_shadow_visibility(
+            pos, light, u, depth_texture, depth_sampler,
+            max_shadow_taps);
+        float scattered = (1.0 - step_transmittance) * transmittance *
+                          visibility;
         inscatter += u.fog_color.rgb * scattered;
         transmittance *= step_transmittance;
         if (transmittance < 0.01) break;
@@ -335,7 +389,7 @@ fragment float4 roe_composite_fragment(
                                  in.uv, u, depth_texture, depth_sampler,
                                  texel),
             in.uv, u, depth_texture, depth_sampler, texel),
-        in.uv, u, depth_texture, depth_sampler);
+        in.uv, u, depth_texture, depth_sampler, 32, 16);
     if (u.bloom.w > 0.5 && u.bloom.x > 0.0) {
         float radius = max(u.bloom.z, 0.0);
         const int kTaps = 12;
@@ -352,7 +406,7 @@ fragment float4 roe_composite_fragment(
                         scene.sample(scene_sampler, tap_uv).rgb, tap_uv, u,
                         depth_texture, depth_sampler, texel),
                     tap_uv, u, depth_texture, depth_sampler, texel),
-                tap_uv, u, depth_texture, depth_sampler);
+                tap_uv, u, depth_texture, depth_sampler, 4, 2);
             float luminance = dot(sample_color,
                                   float3(0.2126, 0.7152, 0.0722));
             float contribution = max(luminance - u.bloom.y, 0.0) /
@@ -380,11 +434,14 @@ struct CompositeUniforms {
     float fog_params[4];
     float fog_range[4];
     float fog_light[4];
+    float fog_shadow[4];
     float camera[4];
     float inverse_vp[16];
+    float view_projection[16];
 };
-// bloom+tonemap+contact+contact_light+gtao+fog(4x4)+camera+inverse_vp.
-static_assert(sizeof(CompositeUniforms) == sizeof(float) * 56);
+// bloom+tonemap+contact+contact_light+gtao+fog(5x4)+camera+inverse_vp
+// +view_projection (for shadow-occlusion probes).
+static_assert(sizeof(CompositeUniforms) == sizeof(float) * 76);
 
 // Column-major 4x4 inverse (adjugate); false when singular.
 bool InvertMatrix(const std::array<float, 16>& m,
@@ -824,10 +881,14 @@ bool EncodeFrame(Context& ctx, id<MTLCommandBuffer> commands,
                          quality.gtao.samples >= 1;
     const bool depth_on = fog_on || contact_on || gtao_on;
     std::array<float, 16> inverse_vp{};
+    std::array<float, 16> flipped_vp{};
     if (depth_on) {
-        // Inverse of the Y-flipped VP EncodeScene renders with.
+        // Inverse of the Y-flipped VP EncodeScene renders with. The
+        // flipped VP itself goes to the composite too, so shadow
+        // probes project with the exact matrix inverse_vp inverts.
         std::array<float, 16> vp = view_projection;
         vp[1] = -vp[1]; vp[5] = -vp[5]; vp[9] = -vp[9]; vp[13] = -vp[13];
+        flipped_vp = vp;
         if (!InvertMatrix(vp, inverse_vp)) {
             error = "view-projection is not invertible for post depth";
             return false;
@@ -912,11 +973,19 @@ bool EncodeFrame(Context& ctx, id<MTLCommandBuffer> commands,
     uniforms.fog_light[1] = fog.light_direction[1];
     uniforms.fog_light[2] = fog.light_direction[2];
     uniforms.fog_light[3] = static_cast<float>(fog.steps);
+    // Shadow occlusion rides on fog: off with fog (Fast Test forces
+    // fog off, so shafts and their shadows stay off together).
+    uniforms.fog_shadow[0] = fog_on ? fog.shadow_strength : 0.0f;
+    uniforms.fog_shadow[1] = fog.shadow_length;
+    uniforms.fog_shadow[2] = static_cast<float>(fog.shadow_steps);
+    uniforms.fog_shadow[3] = fog.shadow_bias;
     uniforms.camera[0] = camera_position[0];
     uniforms.camera[1] = camera_position[1];
     uniforms.camera[2] = camera_position[2];
     std::memcpy(uniforms.inverse_vp, inverse_vp.data(),
                 sizeof(uniforms.inverse_vp));
+    std::memcpy(uniforms.view_projection, flipped_vp.data(),
+                sizeof(uniforms.view_projection));
     [encoder setRenderPipelineState:composite];
     [encoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
     [encoder setFragmentTexture:scene atIndex:0];
