@@ -70,14 +70,17 @@ in the GTAO and contact shadows section below.
 - `RenderIndexedMeshes` records multiple indexed meshes in one render pass and shares the depth buffer across those draws. Imported UVs and metallic/roughness values are consumed by the Vulkan shader (PBR, below); imported smooth normals and texture paths are retained by the importer but not yet consumed -- shading uses face normals and the bridge uses material base color only for textures.
 - The 2D sprite foundation draws sprites as alpha-blended textured quads on the overlay pipeline; there is no sprite animation, atlas/tiling, 2D physics, or editor 2D authoring UI yet.
 - Vulkan remains off-screen; there is no native window, surface, swapchain or presentation loop.
-- The editor viewport is a separate Three.js/WebView preview, not yet connected to native Vulkan. Play/Pause/Stop are preview UI state only.
+- The editor scene pane embeds native presentation (below): Metal on macOS, Vulkan child window on Windows/Linux-X11. Wayland and builds without the Vulkan SDK still show the labeled Three.js/WebView preview.
 - DirectX 12 backend, automatic hardware probing and Omni-GI renderer are not implemented.
 - The backend-independent RenderCommandList is not yet connected to Vulkan execution.
 - Scene component storage is a typed-pool foundation, not a cache-optimized production ECS.
 
 ## Next integration milestone
 
-Add native window/surface/swapchain presentation, then connect the editor viewport to the native renderer. The editor shell should use the same runtime scene/asset APIs rather than a separate mock scene model.
+Native window presentation exists (Vulkan and Metal viewports) and the
+editor pane embeds it on macOS and Windows/Linux-X11 (below). Remaining
+editor integration: Wayland embedding and a real shown-pane check on
+each OS.
 
 ## Tonemapping and PBR state (v0.8 first slice)
 
@@ -159,3 +162,37 @@ GTAO or fog is on) and reconstruct world positions with the inverse
 view-projection. Fog shadow occlusion is on Metal too (same
 screen-space depth march as Vulkan, bloom taps capped at 4 fog steps /
 2 shadow taps like Vulkan); a real Mac screen is still unverified.
+
+## Editor-embedded native viewport (v0.8)
+
+The finished editor form is embedding, not a linked second window and
+not a copied frame: a native child view sits inside the editor window
+exactly over the web viewport rectangle and the engine presents into
+it directly (`engine/renderer/include/roe_embedded_viewport.h`,
+`roe_embedded` library). macOS embeds an NSView whose layer is a
+CAMetalLayer presented by `MetalPresenter`; Windows and Linux/X11
+embed a native child window presented by the Vulkan swapchain path
+(`roe_embedded_viewport_vulkan.cpp`). Both show the same scene as the
+standalone viewport (meshes, textures, imported models when the asset
+bridge is linked, text, contact shadow -> GTAO -> fog -> bloom ->
+ACES) at the Recommended tier. The editor build compiles the Vulkan
+embedding when the Vulkan SDK (headers, library, glslc) is found at
+build time and the named-reason stub otherwise, like the Assimp
+probe; nothing is downloaded.
+The editor reports the pane rectangle, scale factor, camera,
+selection and active tool each frame; the scene document is cached
+in the bridge and rebuilt only when it changes, so camera-only
+frames do not rebuild geometry or reload models (the Vulkan side
+uploads scene geometry/textures once per scene generation). Pointer
+events pass through the child view (AppKit hitTest, Win32
+HTTRANSPARENT, empty X11 input shape), so web orbit/selection/gizmo
+dragging keep working underneath, while the native picture draws
+the selection outline and the active tool's gizmo handles itself as
+overlay draws (`BuildEmbeddedSelectionOverlay`, pure CPU geometry
+tested on every platform). The pane toolbar/hint are covered by the
+native picture. Where embedding is unavailable (Linux/Wayland, or
+an editor build without the Vulkan SDK) Attach fails with a named
+reason, the editor logs it and keeps the Three.js picture labeled
+as a preview. Real editor screens are still unverified on every
+platform; CI proves compilation and the pure rectangle/overlay
+logic, not a shown pane.

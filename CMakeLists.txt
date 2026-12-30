@@ -151,6 +151,50 @@ if(TARGET roe_assets)
  target_compile_features(roe_metal_assets PUBLIC cxx_std_20)
 endif()
 
+# Editor-embedded native viewport (v0.8): the scene pane presents
+# natively inside the editor window. macOS embeds an NSView/
+# CAMetalLayer child view (Metal); Windows and Linux/X11 embed a
+# native child window presented by the Vulkan swapchain. Builds
+# without that path get the stub, whose Attach fails with a named
+# reason so the editor keeps its labeled Three.js preview.
+add_library(roe_embedded STATIC engine/renderer/src/roe_embedded_viewport.cpp)
+add_library(ROE::Embedded ALIAS roe_embedded)
+target_include_directories(roe_embedded PUBLIC engine/renderer/include engine/config/include)
+target_link_libraries(roe_embedded PUBLIC ROE::Renderer)
+target_compile_features(roe_embedded PUBLIC cxx_std_20)
+if(APPLE)
+ target_sources(roe_embedded PRIVATE engine/renderer/src/roe_embedded_viewport_macos.mm)
+ target_link_libraries(roe_embedded PUBLIC "-framework Metal" "-framework Foundation" "-framework QuartzCore" "-framework Cocoa")
+ message(STATUS "ROE embedded viewport enabled (macOS Metal child view)")
+elseif(TARGET roe_vulkan AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+ target_sources(roe_embedded PRIVATE engine/renderer/src/roe_embedded_viewport_vulkan.cpp)
+ target_include_directories(roe_embedded PRIVATE engine/renderer/vulkan/include)
+ target_link_libraries(roe_embedded PUBLIC ROE::Vulkan)
+ if(WIN32)
+  target_link_libraries(roe_embedded PUBLIC user32 gdi32)
+ else()
+  find_package(X11 QUIET)
+  if(X11_FOUND)
+   target_link_libraries(roe_embedded PUBLIC X11::X11)
+   if(X11_Xext_FOUND)
+    # Empty X11 input shape = pointer pass-through to the web view.
+    target_compile_definitions(roe_embedded PRIVATE ROE_EMBEDDED_HAS_XSHAPE)
+    target_link_libraries(roe_embedded PUBLIC X11::Xext)
+   endif()
+  endif()
+ endif()
+ message(STATUS "ROE embedded viewport enabled (child window + Vulkan)")
+else()
+ target_sources(roe_embedded PRIVATE engine/renderer/src/roe_embedded_viewport_stub.cpp)
+ message(STATUS "ROE embedded viewport stub (Attach reports the reason)")
+endif()
+if(TARGET roe_metal_assets)
+ # Imported models render their real meshes in the pane (the bridge
+ # is CPU conversion, so it feeds the Vulkan pane too).
+ target_link_libraries(roe_embedded PUBLIC ROE::MetalAssets)
+ target_compile_definitions(roe_embedded PRIVATE ROE_EMBEDDED_HAS_ASSETS)
+endif()
+
 # Native viewport: a real GLFW window presented by the Vulkan swapchain
 # path, or by Metal (CAMetalLayer) on Apple platforms, where there is no
 # native Vulkan. GLFW comes from the system when installed, otherwise from
@@ -236,7 +280,7 @@ add_executable(roe apps/roe_cli/main.cpp)
 target_link_libraries(roe PRIVATE ROE::Cli)
 target_compile_features(roe PRIVATE cxx_std_20)
 
-set(ROE_WARNING_TARGETS roe_core roe_scene roe_physics roe_audio roe_scripting roe_omnic roe_renderer roe_cli_core roe)
+set(ROE_WARNING_TARGETS roe_core roe_scene roe_physics roe_audio roe_scripting roe_omnic roe_renderer roe_embedded roe_cli_core roe)
 if(TARGET roe_assets)
  list(APPEND ROE_WARNING_TARGETS roe_assets)
  if(TARGET roe_metal_assets)
@@ -419,7 +463,7 @@ if(BUILD_TESTING)
 
  # Build targets (linux/windows/mac/android/web/iphone/ipad generation).
  add_executable(roe_metal_tests engine/tests/metal_tests.cpp)
- target_link_libraries(roe_metal_tests PRIVATE ROE::Renderer)
+ target_link_libraries(roe_metal_tests PRIVATE ROE::Renderer ROE::Embedded)
  target_compile_features(roe_metal_tests PRIVATE cxx_std_20)
  add_test(NAME roe_metal_tests COMMAND roe_metal_tests)
 
