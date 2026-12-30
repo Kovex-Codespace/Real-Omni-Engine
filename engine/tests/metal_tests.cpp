@@ -100,6 +100,7 @@ int main() {
     CHECK(!fast.bloom.enabled);  // Fast Test baseline: bloom forced off
     CHECK(!fast.volumetric_fog.enabled);  // fog forced off too
     CHECK(!fast.contact_shadow.enabled);  // contact shadow off too
+    CHECK(!fast.gtao.enabled);  // GTAO forced off too
     const MetalQualitySettings rec = ResolveMetalQuality(RuntimeProfile::Recommended);
     CHECK(rec.pbr_mode == PbrMode::Full);
     CHECK(rec.sample_count == 4);
@@ -118,6 +119,9 @@ int main() {
     CHECK(rec.contact_shadow.direction[0] == 0.4f &&
           rec.contact_shadow.direction[1] == 0.8f &&
           rec.contact_shadow.direction[2] == 0.3f);
+    CHECK(rec.gtao.enabled);
+    CHECK(rec.gtao.radius == 0.5f && rec.gtao.intensity == 1.0f);
+    CHECK(rec.gtao.bias == 0.02f && rec.gtao.samples == 8);
     CHECK(IsValidMetalQualitySettings(fast));
     MetalQualitySettings bad_quality = fast;
     bad_quality.sample_count = 2;
@@ -143,6 +147,16 @@ int main() {
     CHECK(!IsValidMetalQualitySettings(bad_quality));
     bad_quality = rec;
     bad_quality.contact_shadow.direction = {0.0f, 0.0f, 0.0f};
+    CHECK(!IsValidMetalQualitySettings(bad_quality));
+    bad_quality = rec;
+    bad_quality.gtao.radius = 0.0f;
+    CHECK(!IsValidMetalQualitySettings(bad_quality));
+    bad_quality = rec;
+    bad_quality.gtao.intensity =
+        std::numeric_limits<float>::quiet_NaN();
+    CHECK(!IsValidMetalQualitySettings(bad_quality));
+    bad_quality = rec;
+    bad_quality.gtao.samples = 33;
     CHECK(!IsValidMetalQualitySettings(bad_quality));
 
     // Scene validation + cube primitive + presenter guards.
@@ -236,7 +250,7 @@ int main() {
                 fogged.rgba.data() + (4u * 64u + 4u) * 4u;
             CHECK(hud[1] > 200 && hud[0] < 60);
         }
-        // Contact shadow (Recommended, with fog also on): a receiver
+        // Contact shadow + GTAO (Recommended, with fog also on): a receiver
         // pixel whose short march toward the light direction hits a
         // slightly nearer occluder is darker than a distant pixel on
         // the same flat receiver. Both post stages share one depth.

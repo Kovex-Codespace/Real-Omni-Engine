@@ -103,11 +103,11 @@ struct MetalMeshDraw {
 // Vulkan path: Fast Test is the minimum-spec baseline (cheap shading, no
 // MSAA, no tonemapping, no contact shadows, no fog, no bloom);
 // Recommended gets full GGX PBR, 4x MSAA where the device supports it,
-// contact shadows, volumetric fog, bloom and ACES tonemapping.
-// Composite order mirrors Vulkan: contact shadow -> volumetric fog ->
-// bloom -> ACES, with 2D overlay draws after the composite so
-// sprites/HUD are never shadowed, fogged, bloomed or tonemapped. The
-// GTAO stage is not on Metal yet.
+// contact shadows, GTAO, volumetric fog, bloom and ACES tonemapping.
+// Composite order mirrors Vulkan: contact shadow -> GTAO ->
+// volumetric fog -> bloom -> ACES, with 2D overlay draws after the
+// composite so sprites/HUD are never shadowed, occluded, fogged,
+// bloomed or tonemapped.
 struct MetalQualitySettings {
     PbrMode pbr_mode = PbrMode::Cheap;
     std::uint32_t sample_count = 1;  // 1 or 4
@@ -115,6 +115,7 @@ struct MetalQualitySettings {
     BloomSettings bloom{};  // disabled by default (Fast Test baseline)
     VolumetricFogSettings volumetric_fog{};  // disabled by default
     ContactShadowSettings contact_shadow{};  // disabled by default
+    GtaoSettings gtao{};  // disabled by default
 };
 
 inline MetalQualitySettings ResolveMetalQuality(RuntimeProfile profile) noexcept {
@@ -127,6 +128,7 @@ inline MetalQualitySettings ResolveMetalQuality(RuntimeProfile profile) noexcept
     settings.bloom = post.bloom;
     settings.volumetric_fog = post.volumetric_fog;
     settings.contact_shadow = post.contact_shadow;
+    settings.gtao = post.gtao;
     return settings;
 }
 

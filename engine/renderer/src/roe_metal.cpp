@@ -82,6 +82,14 @@ bool IsValidMetalQualitySettings(const MetalQualitySettings& settings) noexcept 
             static_cast<double>(channel) * channel;
     }
     if (contact_direction_length_sq <= 1e-6) return false;
+    // Same GTAO ranges as ValidatePostProcessSettings.
+    const GtaoSettings& gtao = settings.gtao;
+    if (!(range(gtao.radius, 0.01f, 10.0f) &&
+          range(gtao.intensity, 0.0f, 4.0f) &&
+          range(gtao.bias, 0.0f, 0.5f) && gtao.samples >= 1 &&
+          gtao.samples <= 32)) {
+        return false;
+    }
     // Same volumetric fog ranges as ValidatePostProcessSettings.
     const VolumetricFogSettings& fog = settings.volumetric_fog;
     for (float channel : fog.color)

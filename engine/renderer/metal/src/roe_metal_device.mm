@@ -2,9 +2,8 @@
 // Real Metal, not a translation layer. Big milestone: MTLDevice probe,
 // first frame, scene meshes offscreen (depth, PBR, quality tiers, MSAA
 // resolve, pixel readback), CAMetalLayer presentation for a window, and
-// post stages: contact shadow -> volumetric fog -> bloom -> ACES,
-// mirroring the Vulkan order (2D overlay after the composite). The
-// GTAO stage is not on Metal yet.
+// post stages: contact shadow -> GTAO -> volumetric fog -> bloom ->
+// ACES, mirroring the Vulkan order (2D overlay after the composite).
 // A real shown Mac/iPhone window is still unverified.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -145,12 +144,14 @@ fragment float4 roe_scene_fragment(VertexOut in [[stage_in]],
     return float4(result, alpha);
 }
 // Composite pass, mirroring bloom_composite.frag order: contact
-// shadow -> volumetric fog -> bloom (12 golden-angle taps) -> ACES.
+// shadow -> GTAO -> volumetric fog -> bloom (12 golden-angle taps)
+// -> ACES.
 struct CompositeUniforms {
     float4 bloom;    // intensity, threshold, radius px, enabled
     float4 tonemap;  // exposure, aces on/off, unused x2
     float4 contact;  // strength, length world, thickness, enabled
     float4 contact_light;  // direction to key light xyz, bias
+    float4 gtao;  // radius world, intensity, bias, samples (0 = off)
     float4 fog_color;  // rgb, enabled
     float4 fog_params; // density, height falloff, base height, anisotropy
     float4 fog_range;  // intensity, start, max distance, max opacity
@@ -205,6 +206,51 @@ float3 apply_contact_shadow(float3 scene_color, float2 uv,
     }
     return scene_color *
            (1.0 - clamp(u.contact.x * occluded, 0.0, 1.0));
+}
+// GTAO, same depth-reconstructed screen-space occlusion as
+// bloom_composite.frag: spiral taps within the world radius, horizon
+// measured against the derivative normal (flipped toward the camera).
+float3 apply_gtao(float3 scene_color, float2 uv,
+                  constant CompositeUniforms& u,
+                  depth2d<float> depth_texture,
+                  sampler depth_sampler, float2 texel) {
+    if (u.gtao.w < 1.0 || u.gtao.y <= 0.0) return scene_color;
+    float center_depth = depth_texture.sample(depth_sampler, uv);
+    if (center_depth >= 0.9999) return scene_color;
+    float3 world_pos = world_at(uv, center_depth, u.inverse_vp);
+    float3 world_dx = dfdx(world_pos);
+    float3 world_dy = dfdy(world_pos);
+    float pixel_world = max(length(world_dx) + length(world_dy), 1e-5);
+    float3 normal_cross = cross(world_dx, world_dy);
+    float normal_length = length(normal_cross);
+    float3 normal = normal_length > 1e-8
+                        ? normal_cross / normal_length
+                        : float3(0.0, 1.0, 0.0);
+    if (dot(normal, u.camera.xyz - world_pos) < 0.0) normal = -normal;
+    int taps = int(clamp(u.gtao.w + 0.5, 1.0, 16.0));
+    float radius_world = max(u.gtao.x, 1e-4);
+    float radius_px = clamp(radius_world / pixel_world, 1.0, 64.0);
+    float occlusion = 0.0;
+    for (int i = 0; i < taps; ++i) {
+        float angle = (float(i) + 0.5) / float(taps) * 6.2831853;
+        float r = sqrt((float(i) + 0.5) / float(taps)) * radius_px;
+        float2 sample_uv = clamp(
+            uv + float2(cos(angle), sin(angle)) * texel * r,
+            float2(0.0), float2(1.0));
+        float sample_depth = depth_texture.sample(depth_sampler, sample_uv);
+        if (sample_depth >= 0.9999) continue;
+        float3 sample_world = world_at(sample_uv, sample_depth,
+                                       u.inverse_vp);
+        float3 to_sample = sample_world - world_pos;
+        float dist = length(to_sample);
+        if (dist <= 1e-4 || dist >= radius_world) continue;
+        float ndl = dot(to_sample / dist, normal);
+        float horizon = clamp(ndl - u.gtao.z, 0.0, 1.0);
+        occlusion += horizon * (1.0 - dist / radius_world);
+    }
+    float visibility = clamp(
+        1.0 - u.gtao.y * occlusion / float(taps), 0.0, 1.0);
+    return scene_color * visibility;
 }
 // Volumetric fog, same raymarch as EvaluateVolumetricFog / the Vulkan
 // composite: height-attenuated density, Henyey-Greenstein phase with
@@ -281,11 +327,14 @@ fragment float4 roe_composite_fragment(
         sampler depth_sampler [[sampler(1)]]) {
     float2 texel = 1.0 / float2(float(scene.get_width()),
                                 float(scene.get_height()));
-    // Contact shadow first, then fog; bloom below samples the
-    // shadowed+fogged image, like Vulkan.
+    // Contact shadow, then GTAO, then fog; bloom below samples the
+    // shadowed+occluded+fogged image, like Vulkan.
     float3 base = apply_fog(
-        apply_contact_shadow(scene.sample(scene_sampler, in.uv).rgb,
-                             in.uv, u, depth_texture, depth_sampler, texel),
+        apply_gtao(
+            apply_contact_shadow(scene.sample(scene_sampler, in.uv).rgb,
+                                 in.uv, u, depth_texture, depth_sampler,
+                                 texel),
+            in.uv, u, depth_texture, depth_sampler, texel),
         in.uv, u, depth_texture, depth_sampler);
     if (u.bloom.w > 0.5 && u.bloom.x > 0.0) {
         float radius = max(u.bloom.z, 0.0);
@@ -298,9 +347,11 @@ fragment float4 roe_composite_fragment(
             float2 offset = float2(cos(angle), sin(angle)) * texel * r;
             float2 tap_uv = clamp(in.uv + offset, float2(0.0), float2(1.0));
             float3 sample_color = apply_fog(
-                apply_contact_shadow(
-                    scene.sample(scene_sampler, tap_uv).rgb, tap_uv, u,
-                    depth_texture, depth_sampler, texel),
+                apply_gtao(
+                    apply_contact_shadow(
+                        scene.sample(scene_sampler, tap_uv).rgb, tap_uv, u,
+                        depth_texture, depth_sampler, texel),
+                    tap_uv, u, depth_texture, depth_sampler, texel),
                 tap_uv, u, depth_texture, depth_sampler);
             float luminance = dot(sample_color,
                                   float3(0.2126, 0.7152, 0.0722));
@@ -324,6 +375,7 @@ struct CompositeUniforms {
     float tonemap[4];
     float contact[4];
     float contact_light[4];
+    float gtao[4];
     float fog_color[4];
     float fog_params[4];
     float fog_range[4];
@@ -331,8 +383,8 @@ struct CompositeUniforms {
     float camera[4];
     float inverse_vp[16];
 };
-// bloom+tonemap+contact+contact_light+fog(4x4)+camera+inverse_vp.
-static_assert(sizeof(CompositeUniforms) == sizeof(float) * 52);
+// bloom+tonemap+contact+contact_light+gtao+fog(4x4)+camera+inverse_vp.
+static_assert(sizeof(CompositeUniforms) == sizeof(float) * 56);
 
 // Column-major 4x4 inverse (adjugate); false when singular.
 bool InvertMatrix(const std::array<float, 16>& m,
@@ -741,14 +793,14 @@ bool BeginPass(Context& ctx, id<MTLCommandBuffer> commands,
 }
 
 // One frame into `target`. Post off: the original direct path, ACES
-// per 3D draw, overlay exact. Contact/fog/bloom on: 3D into an 8-bit
-// intermediate (same storage limit as Vulkan today; half-float is
-// future work) with ACES held back, composite contact shadow ->
-// volumetric fog -> bloom -> ACES into the target (clear color
-// fogged/tonemapped too, like Vulkan), then overlay draws after,
-// untouched. Contact shadow and fog share one stored depth target
-// and one inverse view-projection, so MSAA is held at 1x while either
-// is on (depth resolve is future work).
+// per 3D draw, overlay exact. Contact/GTAO/fog/bloom on: 3D into an
+// 8-bit intermediate (same storage limit as Vulkan today; half-float
+// is future work) with ACES held back, composite contact shadow ->
+// GTAO -> volumetric fog -> bloom -> ACES into the target (clear
+// color fogged/tonemapped too, like Vulkan), then overlay draws
+// after, untouched. Contact shadow, GTAO and fog share one stored
+// depth target and one inverse view-projection, so MSAA is held at
+// 1x while any of them is on (depth resolve is future work).
 bool EncodeFrame(Context& ctx, id<MTLCommandBuffer> commands,
                  id<MTLTexture> target, MTLPixelFormat format,
                  std::uint32_t width, std::uint32_t height, MetalColor clear,
@@ -767,7 +819,10 @@ bool EncodeFrame(Context& ctx, id<MTLCommandBuffer> commands,
     const bool contact_on = quality.contact_shadow.enabled &&
                             quality.contact_shadow.strength > 0.0f &&
                             quality.contact_shadow.length > 0.0f;
-    const bool depth_on = fog_on || contact_on;
+    const bool gtao_on = quality.gtao.enabled &&
+                         quality.gtao.intensity > 0.0f &&
+                         quality.gtao.samples >= 1;
+    const bool depth_on = fog_on || contact_on || gtao_on;
     std::array<float, 16> inverse_vp{};
     if (depth_on) {
         // Inverse of the Y-flipped VP EncodeScene renders with.
@@ -835,6 +890,11 @@ bool EncodeFrame(Context& ctx, id<MTLCommandBuffer> commands,
     uniforms.contact_light[1] = contact.direction[1];
     uniforms.contact_light[2] = contact.direction[2];
     uniforms.contact_light[3] = contact.bias;
+    const GtaoSettings& gtao = quality.gtao;
+    uniforms.gtao[0] = gtao.radius;
+    uniforms.gtao[1] = gtao.intensity;
+    uniforms.gtao[2] = gtao.bias;
+    uniforms.gtao[3] = gtao_on ? static_cast<float>(gtao.samples) : 0.0f;
     const VolumetricFogSettings& fog = quality.volumetric_fog;
     uniforms.fog_color[0] = fog.color[0];
     uniforms.fog_color[1] = fog.color[1];
@@ -860,8 +920,8 @@ bool EncodeFrame(Context& ctx, id<MTLCommandBuffer> commands,
     [encoder setRenderPipelineState:composite];
     [encoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
     [encoder setFragmentTexture:scene atIndex:0];
-    // Depth is always bound (white stand-in when contact/fog are off,
-    // never read then).
+    // Depth is always bound (white stand-in when contact/GTAO/fog are
+    // off, never read then).
     [encoder setFragmentTexture:depth_on ? depth : ctx.depth_white
                         atIndex:1];
     [encoder setFragmentSamplerState:ctx.clamp_sampler atIndex:0];
