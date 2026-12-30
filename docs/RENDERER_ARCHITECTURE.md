@@ -70,14 +70,17 @@ in the GTAO and contact shadows section below.
 - `RenderIndexedMeshes` records multiple indexed meshes in one render pass and shares the depth buffer across those draws. Imported UVs and metallic/roughness values are consumed by the Vulkan shader (PBR, below); imported smooth normals and texture paths are retained by the importer but not yet consumed -- shading uses face normals and the bridge uses material base color only for textures.
 - The 2D sprite foundation draws sprites as alpha-blended textured quads on the overlay pipeline; there is no sprite animation, atlas/tiling, 2D physics, or editor 2D authoring UI yet.
 - Vulkan remains off-screen; there is no native window, surface, swapchain or presentation loop.
-- The editor viewport is a separate Three.js/WebView preview, not yet connected to native Vulkan. Play/Pause/Stop are preview UI state only.
+- The editor scene pane embeds native Metal presentation on macOS (below); other platforms still show the labeled Three.js/WebView preview until their embedding lands.
 - DirectX 12 backend, automatic hardware probing and Omni-GI renderer are not implemented.
 - The backend-independent RenderCommandList is not yet connected to Vulkan execution.
 - Scene component storage is a typed-pool foundation, not a cache-optimized production ECS.
 
 ## Next integration milestone
 
-Add native window/surface/swapchain presentation, then connect the editor viewport to the native renderer. The editor shell should use the same runtime scene/asset APIs rather than a separate mock scene model.
+Native window presentation exists (Vulkan and Metal viewports). The editor
+pane embedding is landing OS by OS, macOS first; Windows/Linux embedding
+and native gizmo/selection drawing in the pane are the remaining editor
+integration work.
 
 ## Tonemapping and PBR state (v0.8 first slice)
 
@@ -158,3 +161,25 @@ single-sample depth target (MSAA is held at 1x while contact shadow,
 GTAO or fog is on) and reconstruct world positions with the inverse
 view-projection; shadow occlusion of the fog shafts is not on Metal
 yet, and a real Mac screen is still unverified.
+
+## Editor-embedded native viewport (v0.8)
+
+The finished editor form is embedding, not a linked second window and
+not a copied frame: a native child view sits inside the editor window
+exactly over the web viewport rectangle and the engine presents into
+it directly (`engine/renderer/include/roe_embedded_viewport.h`).
+First OS is macOS: the child view is an NSView whose layer is a
+CAMetalLayer presented by `MetalPresenter`, so the pane shows the same
+Metal scene as the standalone Mac viewport (meshes, textures, imported
+models when the asset bridge is linked, text, contact shadow -> GTAO ->
+fog -> bloom -> ACES).
+The editor reports the pane rectangle and camera each frame; the scene
+document is cached in the bridge and rebuilt only when it changes, so
+camera-only frames do not rebuild geometry or reload models. Pointer
+events pass through the child view, so web orbit/selection keep
+working underneath; gizmo handles and the selection outline are not
+drawn by the native view yet. Where embedding is unavailable (other
+platforms today) Attach fails with a named reason, the editor logs it
+and keeps the Three.js picture labeled as a preview. A real Mac
+editor screen is still unverified; CI proves compilation and the pure
+rectangle conversion, not a shown pane.
