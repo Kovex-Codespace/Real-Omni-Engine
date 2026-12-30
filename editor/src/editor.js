@@ -432,12 +432,14 @@ document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{const tab=b.da
 view.ondragover=e=>{e.preventDefault();view.classList.add('dragover')};view.ondragleave=()=>view.classList.remove('dragover');function handleDrop(e){e.preventDefault();view.classList.remove('dragover');if(e.dataTransfer.files.length){[...e.dataTransfer.files].forEach(importFile);return}const asset=findDraggedAsset(assets,e.dataTransfer.getData('text/plain'));if(asset&&classifyAsset(asset.name)==='model'){placeAsset(asset)}else if(asset&&classifyAsset(asset.name)==='texture'){if(selected)applyMaterialEdit(selected,materialWithTexture(selected.userData.material,asset.sourcePath));else placeSprite(asset)}}view.ondrop=handleDrop;$('assets').ondragover=e=>e.preventDefault();$('assets').ondrop=e=>{if(e.dataTransfer.files.length){e.preventDefault();[...e.dataTransfer.files].forEach(importFile)}};
 window.addEventListener('keydown',e=>{if(e.target.matches('input,textarea,select'))return;const k=e.key.toLowerCase();if(playing){if(['w','a','s','d',' '].includes(k)){playKeys.add(k);e.preventDefault()}if(e.key==='Escape')playMode(false);return}if(k==='q')setTool('select');if(k==='w')setTool('translate');if(k==='e')setTool('rotate');if(k==='r')setTool('scale');if(k==='f'&&selected)frame(selected);if(k==='delete'&&selected&&!playing){const gone=selected;const subtree=new Set(collectSubtreeIds(objects,gone.userData.id));for(const o of objects.filter(x=>subtree.has(x.userData.id)))o.removeFromParent();for(let i=objects.length-1;i>=0;i--)if(subtree.has(objects[i].userData.id))objects.splice(i,1);flushTransform();selected=null;gizmo.detach();renderTree();renderInspector();status('Ready · Drop a model into the viewport to import');$('hint').classList.toggle('hide',objects.length>0);if(window.__TAURI_INTERNALS__?.invoke&&projectQuery.get('path')){window.__TAURI_INTERNALS__.invoke('native_destroy_entity',{editorId:gone.userData.id}).catch(error=>log('Native entity destroy failed: '+String(error),'error'))}log(subtree.size>1?'Object and '+(subtree.size-1)+' descendant(s) deleted.':'Object deleted.')}if((e.ctrlKey||e.metaKey)&&k==='s'){e.preventDefault();save()}if(e.key==='Escape'){if(playing)playMode(false);else select(null)}});
 window.addEventListener('keyup',e=>playKeys.delete(e.key.toLowerCase()));
-// Editor-embedded native viewport (v0.8): on macOS the engine presents
-// Metal directly inside this pane, replacing the Three.js picture.
-// The native child view passes pointer events through, so orbit and
-// selection keep working underneath; gizmo handles are not drawn by
-// the native view yet. Where embedding is unavailable the preview
-// stays and is labeled as a preview, with the reason in the console.
+// Editor-embedded native viewport (v0.8): the engine presents
+// directly inside this pane (Metal on macOS, Vulkan child window on
+// Windows/Linux), replacing the Three.js picture. The native child
+// view passes pointer events through, so orbit, selection and gizmo
+// dragging keep working underneath, while the native picture draws
+// the selection outline and gizmo handles itself. Where embedding is
+// unavailable the preview stays and is labeled as a preview, with
+// the reason in the console.
 const embeddedViewport={state:'unknown',busy:false,sceneSignature:'',sceneSentAt:0,message:''};
 async function renderEmbeddedViewport(now){
  const invoke=tauriInvoke();
@@ -455,7 +457,9 @@ async function renderEmbeddedViewport(now){
    sceneJson:sendScene?JSON.stringify(document):null,
    projectPath:projectPath(),
    cameraPosition:camera.position.toArray(),
-   cameraTarget:orbit.target.toArray()});
+   cameraTarget:orbit.target.toArray(),
+   selectedId:selected&&!playing?selected.userData.id:null,
+   tool:playing?'select':tool});
   if(sendScene){embeddedViewport.sceneSignature=signature;embeddedViewport.sceneSentAt=now}
   if(result.message&&result.message!==embeddedViewport.message){
    embeddedViewport.message=result.message;
@@ -465,7 +469,7 @@ async function renderEmbeddedViewport(now){
    embeddedViewport.state='native';
    renderer.domElement.style.visibility='hidden';
    $('hint').classList.add('hide');
-   $('viewport-backend').textContent='Native Metal';
+   $('viewport-backend').textContent=result.backend||'Native';
    log('Embedded native viewport presenting in the scene pane ('+result.draw_count+' draws). Three.js picture replaced.','ok');
   }
  }catch(error){
