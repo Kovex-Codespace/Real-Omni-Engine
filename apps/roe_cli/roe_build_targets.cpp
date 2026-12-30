@@ -130,24 +130,56 @@ std::string Manifest(BuildTarget t,const std::string& name,const std::string& sc
  out+="\n  ],\n  \"note\": \"Generated build tree. Status is honest: skeleton/generate-only targets do not produce a finished app yet.\"\n}\n";
  return out;
 }
+bool MakeExecutable(const fs::path& p){
+ std::error_code ec;
+ fs::permissions(p,fs::perms::owner_exec|fs::perms::group_exec|fs::perms::others_exec,
+                 fs::perm_options::add,ec);
+ return !ec;
+}
 bool Desktop(const fs::path& root,BuildTarget t,const std::string& name,
              const std::string& scene,std::string& e){
  std::string os=t==BuildTarget::Linux?"Linux":t==BuildTarget::Windows?"Windows":"macOS";
  std::string vulkan=t==BuildTarget::Mac?"OFF":"ON";
- if(!Write(root/"CMakeLists.txt",
+ const bool linux=t==BuildTarget::Linux;
+ // Linux is the finished desktop package: the game binary is named after
+ // the game, the shared engine core ships beside it and is found through
+ // $ORIGIN (no LD_LIBRARY_PATH), and a missing Vulkan/viewport dependency
+ // fails configure clearly instead of producing an empty package.
+ std::string cmake=
    "cmake_minimum_required(VERSION 3.20)\nproject("+Ident(name)+"Export CXX)\n"
    "set(CMAKE_CXX_STANDARD 20)\n"
    "# Set ROE_ENGINE_DIR to the Real Omni Engine checkout.\n"
    "if(NOT DEFINED ROE_ENGINE_DIR)\n message(FATAL_ERROR \"Set ROE_ENGINE_DIR to the ROE checkout\")\nendif()\n"
    "set(ROE_ENABLE_VULKAN "+vulkan+" CACHE BOOL \"\" FORCE)\n"
-   "set(ROE_ENABLE_NATIVE_VIEWPORT ON CACHE BOOL \"\" FORCE)\n"
+   "set(ROE_ENABLE_NATIVE_VIEWPORT ON CACHE BOOL \"\" FORCE)\n";
+ if(linux)cmake+=
+   "set(ROE_REQUIRE_VULKAN ON CACHE BOOL \"\" FORCE)\n"
+   "set(ROE_REQUIRE_NATIVE_VIEWPORT ON CACHE BOOL \"\" FORCE)\n";
+ cmake+=
    "set(BUILD_TESTING OFF CACHE BOOL \"\" FORCE)\n"
-   "add_subdirectory(${ROE_ENGINE_DIR} roe-engine)\n"
+   "add_subdirectory(${ROE_ENGINE_DIR} roe-engine)\n";
+ if(linux)cmake+=
+   "if(TARGET roe_native_viewport)\n"
+   " set_target_properties(roe_native_viewport PROPERTIES\n"
+   "  OUTPUT_NAME \""+Ident(name)+"\"\n"
+   "  BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH \"$ORIGIN\")\n"
+   " install(TARGETS roe_native_viewport RUNTIME DESTINATION .)\nendif()\n"
+   "if(TARGET roe_core)\n install(TARGETS roe_core LIBRARY DESTINATION .)\nendif()\n"
+   "install(PROGRAMS run.sh DESTINATION .)\n"
+   "install(FILES README.md DESTINATION .)\n";
+ else cmake+=
    "if(TARGET roe)\n install(TARGETS roe RUNTIME DESTINATION .)\nendif()\n"
-   "if(TARGET roe_native_viewport)\n install(TARGETS roe_native_viewport RUNTIME DESTINATION .)\nendif()\n"
+   "if(TARGET roe_native_viewport)\n install(TARGETS roe_native_viewport RUNTIME DESTINATION .)\nendif()\n";
+ cmake+=
    "install(DIRECTORY game DESTINATION .)\n"
    "install(FILES roe-build-manifest.json DESTINATION .)\n"
-   "set(CPACK_PACKAGE_NAME \""+Ident(name)+"\")\nset(CPACK_GENERATOR \"ZIP\")\ninclude(CPack)\n",e))return false;
+   "set(CPACK_PACKAGE_NAME \""+Ident(name)+"\")\n";
+ if(linux)cmake+=
+   "set(CPACK_PACKAGE_FILE_NAME \""+Ident(name)+"-linux-x86_64\")\n"
+   "set(CPACK_GENERATOR \"TGZ;ZIP\")\n";
+ else cmake+="set(CPACK_GENERATOR \"ZIP\")\n";
+ cmake+="include(CPack)\n";
+ if(!Write(root/"CMakeLists.txt",cmake,e))return false;
  if(t==BuildTarget::Windows){
   if(!Write(root/"run.bat",
     "@echo off\r\nsetlocal\r\ncd /d %~dp0\r\n"
@@ -155,11 +187,48 @@ bool Desktop(const fs::path& root,BuildTarget t,const std::string& name,
     "  build\\Release\\roe_native_viewport.exe --scene game\\"+scene+" --project game\r\n"
     ") else (\r\n"
     "  build\\roe_native_viewport.exe --scene game\\"+scene+" --project game\r\n)\r\n",e))return false;
+ }else if(linux){
+  // One launcher for both layouts: the packaged folder (binary beside
+  // run.sh) and the generated build tree (binary under build/).
+  if(!Write(root/"run.sh",
+    "#!/bin/sh\nset -eu\ncd \"$(dirname \"$0\")\"\n"
+    "if [ -x \"./"+Ident(name)+"\" ]; then\n"
+    " exec \"./"+Ident(name)+"\" --scene \"game/"+scene+"\" --project game \"$@\"\n"
+    "elif [ -x \"./build/"+Ident(name)+"\" ]; then\n"
+    " exec \"./build/"+Ident(name)+"\" --scene \"game/"+scene+"\" --project game \"$@\"\n"
+    "else\n"
+    " echo \"game binary not found: run ./build.sh <engine> first\" >&2\n exit 1\nfi\n",e))return false;
+  if(!MakeExecutable(root/"run.sh")){e="cannot make run.sh executable";return false;}
+  if(!Write(root/"build.sh",
+    "#!/bin/sh\n# Build the Linux package: dist/ (runnable folder) plus\n"
+    "# build/"+Ident(name)+"-linux-x86_64.tar.gz and .zip.\n"
+    "set -eu\ncd \"$(dirname \"$0\")\"\n"
+    "ENGINE_DIR=\"${1:-${ROE_ENGINE_DIR:-}}\"\n"
+    "if [ -z \"$ENGINE_DIR\" ]; then\n"
+    " echo \"usage: ./build.sh <Real Omni Engine checkout>\" >&2\n exit 2\nfi\n"
+    "cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DROE_ENGINE_DIR=\"$ENGINE_DIR\"\n"
+    "cmake --build build --parallel --target roe_native_viewport\n"
+    "cmake --install build --prefix dist\n"
+    "cmake --build build --target package\n"
+    "echo \"runnable folder: dist/ (start with dist/run.sh)\"\n"
+    "echo \"packages: build/"+Ident(name)+"-linux-x86_64.tar.gz / .zip\"\n",e))return false;
+  if(!MakeExecutable(root/"build.sh")){e="cannot make build.sh executable";return false;}
  }else{
   if(!Write(root/"run.sh",
     "#!/bin/sh\nset -eu\ncd \"$(dirname \"$0\")\"\n"
     "exec ./build/roe_native_viewport --scene \"game/"+scene+"\" --project game\n",e))return false;
  }
+ if(linux)return Write(root/"README.md","# "+name+" for Linux\n\n"
+  "Build the package (needs a Real Omni Engine checkout, CMake, a C++20\n"
+  "compiler, the Vulkan SDK with glslc, and the X11 development libraries):\n\n"
+  "```sh\n./build.sh <engine>\n```\n\n"
+  "That produces dist/ (run it with dist/run.sh, entry scene: game/"+scene+")\n"
+  "and build/"+Ident(name)+"-linux-x86_64.tar.gz / .zip. The packaged folder is\n"
+  "self-contained apart from system libraries: a Vulkan loader/driver and\n"
+  "X11 on the player's machine. Extra arguments pass through, e.g.\n"
+  "dist/run.sh --frames 60.\n\n"
+  "Status: "+BuildTargetStatus(t)+". Renderer: "+Renderer(t)+
+  ". On-screen display on real Linux hardware is not proven by a build alone.\n",e);
  return Write(root/"README.md","# "+name+" for "+os+"\n\n"
   "```sh\ncmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DROE_ENGINE_DIR=<engine>\n"
   "cmake --build build --target roe roe_native_viewport\n"

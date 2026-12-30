@@ -55,6 +55,29 @@ int main(){
  assert(Has(base/"out/mac/CMakeLists.txt","ROE_ENABLE_VULKAN OFF"));
  assert(Has(base/"out/mac/roe-build-manifest.json","\"renderer\": \"metal\""));
  assert(Has(base/"out/linux/run.sh","--scene \"game/Scenes/Main.rsc\""));
+ // Linux is the finished package: game-named binary, shared core beside
+ // it found via $ORIGIN, launcher installed, clear failure when the
+ // Vulkan/viewport dependencies are missing, tar.gz + zip packages.
+ assert(Has(base/"out/linux/CMakeLists.txt","ROE_REQUIRE_VULKAN ON"));
+ assert(Has(base/"out/linux/CMakeLists.txt","ROE_REQUIRE_NATIVE_VIEWPORT ON"));
+ assert(Has(base/"out/linux/CMakeLists.txt","OUTPUT_NAME \"PinPush\""));
+ assert(Has(base/"out/linux/CMakeLists.txt","INSTALL_RPATH \"$ORIGIN\""));
+ assert(Has(base/"out/linux/CMakeLists.txt","install(TARGETS roe_core LIBRARY"));
+ assert(Has(base/"out/linux/CMakeLists.txt","install(PROGRAMS run.sh"));
+ assert(Has(base/"out/linux/CMakeLists.txt","PinPush-linux-x86_64"));
+ assert(Has(base/"out/linux/CMakeLists.txt","TGZ;ZIP"));
+ assert(Has(base/"out/linux/run.sh","./PinPush"));
+ assert(Has(base/"out/linux/run.sh","$@"));
+ assert(fs::exists(base/"out/linux/build.sh"));
+ assert(Has(base/"out/linux/build.sh","--target package"));
+ assert(Has(base/"out/linux/build.sh","dist/run.sh"));
+ assert((fs::status(base/"out/linux/run.sh").permissions() &
+         fs::perms::owner_exec) != fs::perms::none);
+ assert((fs::status(base/"out/linux/build.sh").permissions() &
+         fs::perms::owner_exec) != fs::perms::none);
+ // The other desktop targets keep their previous shape for now.
+ assert(!Has(base/"out/mac/CMakeLists.txt","ROE_REQUIRE_VULKAN"));
+ assert(!fs::exists(base/"out/windows/build.sh"));
  assert(Has(base/"out/mac/run.sh","roe_native_viewport"));
  assert(Has(base/"out/windows/run.bat","roe_native_viewport.exe"));
  assert(Has(base/"out/windows/roe-build-manifest.json","\"artifact\": \"PinPush.exe\""));
