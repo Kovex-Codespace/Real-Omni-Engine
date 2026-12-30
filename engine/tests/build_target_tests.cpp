@@ -68,10 +68,17 @@ int main(){
             "Java_com_roe_pinpush_MainActivity_nativeStart"));
  assert(Has(base/"out/android/app/build.gradle","keystore.properties"));
  assert(Has(base/"out/android/app/build.gradle","abiFilters 'arm64-v8a'"));
- // Web: Node.js 26 tooling, dependency-free server, preloaded game files.
+ // Web: Node.js 26 tooling, dependency-free server, preloaded game files,
+ // and the engine's own WebGL2 wasm player rendering the entry scene.
  assert(fs::exists(base/"out/web/index.html"));
  assert(Has(base/"out/web/CMakeLists.txt","roe_game"));
  assert(Has(base/"out/web/CMakeLists.txt","--preload-file"));
+ assert(Has(base/"out/web/CMakeLists.txt","platform/web/roe_web_main.cpp"));
+ assert(Has(base/"out/web/CMakeLists.txt","ROE_WEB_ENTRY_SCENE=\"/game/Scenes/Main.rsc\""));
+ assert(Has(base/"out/web/CMakeLists.txt","-sMIN_WEBGL_VERSION=2"));
+ assert(Has(base/"out/web/roe-build-manifest.json","\"renderer\": \"webgl2\""));
+ assert(Has(base/"out/web/roe-build-manifest.json","\"status\": \"wasm-webgl2\""));
+ assert(!fs::exists(base/"out/web/web_main.cpp"));
  assert(Has(base/"out/web/package.json","\"node\": \"26\""));
  assert(Has(base/"out/web/serve.mjs","application/wasm"));
  assert(Has(base/"out/web/index.html","roe_game.js"));

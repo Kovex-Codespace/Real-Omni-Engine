@@ -91,7 +91,7 @@ const char* Renderer(BuildTarget t) noexcept{
   case BuildTarget::Linux:case BuildTarget::Windows:return "vulkan";
   case BuildTarget::Mac:case BuildTarget::IPhone:case BuildTarget::IPad:return "metal";
   case BuildTarget::Android:return "vulkan-planned";
-  case BuildTarget::Web:return "webgpu-planned";
+  case BuildTarget::Web:return "webgl2";
  }
  return "none";
 }
@@ -250,8 +250,12 @@ bool Web(const fs::path& root,const std::string& name,const std::string& scene,s
    "#wrap{max-width:960px;margin:0 auto;padding:16px}canvas{width:100%;background:#000}"
    "#status{opacity:.8}</style></head><body><div id=\"wrap\">\n"
    "<canvas id=\"canvas\" width=\"960\" height=\"540\"></canvas>\n"
-   "<p id=\"status\">ROE Web skeleton: engine core compiles to WebAssembly; rendering/input are not wired yet.</p>\n"
+   "<p id=\"status\">Loading ROE Web (WebGL2)...</p>\n"
    "</div><script>\n"
+   "function fitCanvas(){var c=document.getElementById('canvas');"
+   "var d=Math.min(window.devicePixelRatio||1,2);"
+   "c.width=Math.round(c.clientWidth*d);c.height=Math.round(c.clientWidth*9/16*d);}\n"
+   "window.addEventListener('resize',fitCanvas);fitCanvas();\n"
    "var Module={canvas:document.getElementById('canvas'),\n"
    " print:function(t){console.log(t)},\n"
    " printErr:function(t){console.error(t);\n"
@@ -284,18 +288,19 @@ bool Web(const fs::path& root,const std::string& name,const std::string& scene,s
    "if(NOT DEFINED ROE_ENGINE_DIR)\n message(FATAL_ERROR \"Set ROE_ENGINE_DIR to the ROE checkout\")\nendif()\n"
    "set(ROE_ENABLE_VULKAN OFF CACHE BOOL \"\" FORCE)\nset(ROE_ENABLE_ASSIMP OFF CACHE BOOL \"\" FORCE)\n"
    "set(ROE_ENABLE_NATIVE_VIEWPORT OFF CACHE BOOL \"\" FORCE)\nset(BUILD_TESTING OFF CACHE BOOL \"\" FORCE)\n"
-   "add_subdirectory(${ROE_ENGINE_DIR} roe-engine)\nadd_executable(roe_game web_main.cpp)\n"
-   "target_link_libraries(roe_game PRIVATE ROE::Core ROE::Scene ROE::Physics ROE::Scripting)\n"
+   "add_subdirectory(${ROE_ENGINE_DIR} roe-engine)\n"
+   "# The player is the engine's own WebGL2 wasm renderer; it loads the\n"
+   "# entry scene from the preloaded /game tree at runtime.\n"
+   "add_executable(roe_game ${ROE_ENGINE_DIR}/platform/web/roe_web_main.cpp)\n"
+   "target_link_libraries(roe_game PRIVATE ROE::Renderer ROE::Scene ROE::Physics ROE::Scripting)\n"
+   "target_compile_definitions(roe_game PRIVATE\n"
+   "  ROE_WEB_ENTRY_SCENE=\"/game/"+scene+"\" ROE_WEB_PROJECT_ROOT=\"/game\")\n"
    "if(EMSCRIPTEN)\n set_target_properties(roe_game PROPERTIES SUFFIX \".js\")\n"
    " target_link_options(roe_game PRIVATE\n"
    "  \"SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/game@/game\"\n"
-   "  -sALLOW_MEMORY_GROWTH=1 -sEXIT_RUNTIME=0 -sENVIRONMENT=web)\nendif()\n",e))return false;
- if(!Write(root/"web_main.cpp",
-   "// Web entry skeleton: core links as WASM and the game files are preloaded\n"
-   "// at /game (entry scene: "+scene+"), canvas rendering not wired yet.\n"
-   "#include \"roe_api.h\"\n#include <cstdio>\n"
-   "int main(){std::printf(\"ROE Web entry: /game/"+scene+"\\n\");return 0;}\n",e))return false;
- return Write(root/"README.md","# "+name+" for Web\n\nSkeleton only.\n\n```sh\n"
+   "  -sALLOW_MEMORY_GROWTH=1 -sEXIT_RUNTIME=0 -sENVIRONMENT=web\n"
+   "  -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2)\nendif()\n",e))return false;
+ return Write(root/"README.md","# "+name+" for Web\n\nThe wasm build renders the entry scene ("+scene+") itself in WebGL2; Play physics/scripts/input are not wired yet.\n\n```sh\n"
    "emcmake cmake -S . -B build-web -DROE_ENGINE_DIR=<engine>\n"
    "cmake --build build-web\ncp build-web/roe_game.js build-web/roe_game.wasm build-web/roe_game.data .\n"
    "node serve.mjs   # Node.js 26, http://localhost:8080\n```\n",e);
@@ -357,7 +362,8 @@ const char* BuildTargetName(BuildTarget t) noexcept{
 const char* BuildTargetStatus(BuildTarget t) noexcept{
  switch(t){case BuildTarget::Linux:return "verified-in-ci";
  case BuildTarget::Windows:case BuildTarget::Mac:return "ci-matrix";
- case BuildTarget::Android:case BuildTarget::Web:return "skeleton";
+ case BuildTarget::Android:return "skeleton";
+ case BuildTarget::Web:return "wasm-webgl2";
  case BuildTarget::IPhone:case BuildTarget::IPad:return "generate-only";}
  return "skeleton";
 }
