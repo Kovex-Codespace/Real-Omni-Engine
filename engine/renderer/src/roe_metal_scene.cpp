@@ -1,0 +1,326 @@
+#include "roe_metal_scene.h"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace roe {
+namespace {
+
+std::array<float, 16> ToArray(const Mat4& m) {
+    std::array<float, 16> out{};
+    for (int i = 0; i < 16; ++i) out[static_cast<std::size_t>(i)] = m.values[i];
+    return out;
+}
+
+Mat4 ScaleMatrix(float x, float y, float z) {
+    Mat4 m = Mat4::Identity();
+    m.values[0] = x;
+    m.values[5] = y;
+    m.values[10] = z;
+    return m;
+}
+
+MetalMeshVertex Vertex(float x, float y, float z, float r, float g, float b,
+                       float u, float v) {
+    MetalMeshVertex vertex;
+    vertex.x = x;
+    vertex.y = y;
+    vertex.z = z;
+    vertex.r = r;
+    vertex.g = g;
+    vertex.b = b;
+    vertex.u = u;
+    vertex.v = v;
+    return vertex;
+}
+
+// Same geometry/colors as the Vulkan native viewport primitives.
+MetalSceneGeometry CubeGeometry(bool white_vertices) {
+    struct Face { float n[3]; float r, g, b; };
+    const Face faces[6] = {
+        {{0, 0, 1}, 0.90f, 0.30f, 0.25f},  {{0, 0, -1}, 0.25f, 0.55f, 0.90f},
+        {{1, 0, 0}, 0.30f, 0.85f, 0.40f},  {{-1, 0, 0}, 0.95f, 0.75f, 0.25f},
+        {{0, 1, 0}, 0.75f, 0.40f, 0.90f},  {{0, -1, 0}, 0.35f, 0.80f, 0.85f},
+    };
+    MetalSceneGeometry geometry;
+    for (int f = 0; f < 6; ++f) {
+        const float* n = faces[f].n;
+        float u[3] = {n[1], n[2], n[0]};
+        float v[3] = {n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2],
+                      n[0] * u[1] - n[1] * u[0]};
+        const float corners[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+        const float uvs[4][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};
+        for (int c = 0; c < 4; ++c) {
+            geometry.vertices.push_back(Vertex(
+                0.5f * (n[0] + corners[c][0] * u[0] + corners[c][1] * v[0]),
+                0.5f * (n[1] + corners[c][0] * u[1] + corners[c][1] * v[1]),
+                0.5f * (n[2] + corners[c][0] * u[2] + corners[c][1] * v[2]),
+                white_vertices ? 1.0f : faces[f].r,
+                white_vertices ? 1.0f : faces[f].g,
+                white_vertices ? 1.0f : faces[f].b, uvs[c][0], uvs[c][1]));
+        }
+        const std::uint32_t base = static_cast<std::uint32_t>(f * 4);
+        const std::uint32_t quad[6] = {base, base + 1, base + 2,
+                                       base, base + 2, base + 3};
+        geometry.indices.insert(geometry.indices.end(), quad, quad + 6);
+    }
+    return geometry;
+}
+
+MetalSceneGeometry SphereGeometry(bool white_vertices) {
+    constexpr int kRings = 12, kSegments = 20;
+    MetalSceneGeometry geometry;
+    for (int ring = 0; ring <= kRings; ++ring) {
+        const float v_coord = static_cast<float>(ring) / kRings;
+        const float phi = 3.14159265f * v_coord;
+        for (int seg = 0; seg <= kSegments; ++seg) {
+            const float u_coord = static_cast<float>(seg) / kSegments;
+            const float theta = 2.0f * 3.14159265f * u_coord;
+            geometry.vertices.push_back(Vertex(
+                std::sin(phi) * std::cos(theta), std::cos(phi),
+                std::sin(phi) * std::sin(theta),
+                white_vertices ? 1.0f : 0.47f, white_vertices ? 1.0f : 0.66f,
+                white_vertices ? 1.0f : 0.91f, u_coord, v_coord));
+        }
+    }
+    for (int ring = 0; ring < kRings; ++ring) {
+        for (int seg = 0; seg < kSegments; ++seg) {
+            const auto a = static_cast<std::uint32_t>(ring * (kSegments + 1) + seg);
+            const auto b = a + kSegments + 1;
+            const std::uint32_t quad[6] = {a, b, a + 1, a + 1, b, b + 1};
+            geometry.indices.insert(geometry.indices.end(), quad, quad + 6);
+        }
+    }
+    return geometry;
+}
+
+MetalSceneGeometry PlaneGeometry(bool white_vertices) {
+    MetalSceneGeometry geometry;
+    const float r0 = white_vertices ? 1.0f : 0.40f;
+    const float g0 = white_vertices ? 1.0f : 0.48f;
+    const float b0 = white_vertices ? 1.0f : 0.58f;
+    const float r1 = white_vertices ? 1.0f : 0.46f;
+    const float g1 = white_vertices ? 1.0f : 0.55f;
+    const float b1 = white_vertices ? 1.0f : 0.65f;
+    geometry.vertices = {
+        Vertex(-0.5f, -0.5f, 0, r0, g0, b0, 0.0f, 1.0f),
+        Vertex(0.5f, -0.5f, 0, r0, g0, b0, 1.0f, 1.0f),
+        Vertex(0.5f, 0.5f, 0, r1, g1, b1, 1.0f, 0.0f),
+        Vertex(-0.5f, 0.5f, 0, r1, g1, b1, 0.0f, 0.0f),
+    };
+    geometry.indices = {0, 1, 2, 0, 2, 3};
+    return geometry;
+}
+
+MetalSceneGeometry GroundGeometry() {
+    MetalSceneGeometry geometry;
+    geometry.vertices = {
+        Vertex(-3.0f, -0.75f, -3.0f, 0.16f, 0.18f, 0.22f, 0.0f, 0.0f),
+        Vertex(3.0f, -0.75f, -3.0f, 0.16f, 0.18f, 0.22f, 1.0f, 0.0f),
+        Vertex(3.0f, -0.75f, 3.0f, 0.20f, 0.22f, 0.27f, 1.0f, 1.0f),
+        Vertex(-3.0f, -0.75f, 3.0f, 0.20f, 0.22f, 0.27f, 0.0f, 1.0f),
+    };
+    geometry.indices = {0, 1, 2, 0, 2, 3};
+    return geometry;
+}
+
+// Unit quad centered on the origin, for sprite/text overlays.
+MetalSceneGeometry OverlayQuadGeometry() {
+    MetalSceneGeometry geometry;
+    geometry.vertices = {
+        Vertex(-0.5f, -0.5f, 0, 1, 1, 1, 0.0f, 1.0f),
+        Vertex(0.5f, -0.5f, 0, 1, 1, 1, 1.0f, 1.0f),
+        Vertex(0.5f, 0.5f, 0, 1, 1, 1, 1.0f, 0.0f),
+        Vertex(-0.5f, 0.5f, 0, 1, 1, 1, 0.0f, 0.0f),
+    };
+    geometry.indices = {0, 1, 2, 0, 2, 3};
+    return geometry;
+}
+
+// Shared primitive geometries, built once per draw list. Indices into
+// list.geometries; draws are wired up only after every geometry exists,
+// so vector growth can never dangle a draw pointer.
+struct SharedGeometries {
+    std::size_t cube, sphere, plane, mat_cube, mat_sphere, mat_plane, quad;
+};
+
+SharedGeometries AddSharedGeometries(MetalSceneDrawList& list) {
+    SharedGeometries shared;
+    shared.cube = list.geometries.size();
+    list.geometries.push_back(CubeGeometry(false));
+    shared.sphere = list.geometries.size();
+    list.geometries.push_back(SphereGeometry(false));
+    shared.plane = list.geometries.size();
+    list.geometries.push_back(PlaneGeometry(false));
+    shared.mat_cube = list.geometries.size();
+    list.geometries.push_back(CubeGeometry(true));
+    shared.mat_sphere = list.geometries.size();
+    list.geometries.push_back(SphereGeometry(true));
+    shared.mat_plane = list.geometries.size();
+    list.geometries.push_back(PlaneGeometry(true));
+    shared.quad = list.geometries.size();
+    list.geometries.push_back(OverlayQuadGeometry());
+    return shared;
+}
+
+struct PendingDraw {
+    std::size_t geometry = 0;
+    std::size_t object_index = 0;
+    std::array<float, 16> model{1, 0, 0, 0, 0, 1, 0, 0,
+                                0, 0, 1, 0, 0, 0, 0, 1};
+    std::array<float, 4> base_color{1.0f, 1.0f, 1.0f, 1.0f};
+    float roughness = 1.0f;
+    bool overlay2d = false;
+    std::int32_t sort_order = 0;
+};
+
+void FinishDraws(MetalSceneDrawList& list, std::vector<PendingDraw> pending) {
+    // 3D draws keep document order; overlay draws follow, sorted
+    // back-to-front by sort_order like the Vulkan sprite path.
+    std::stable_partition(pending.begin(), pending.end(),
+                          [](const PendingDraw& draw) { return !draw.overlay2d; });
+    const auto overlay_begin = std::find_if(
+        pending.begin(), pending.end(),
+        [](const PendingDraw& draw) { return draw.overlay2d; });
+    std::stable_sort(overlay_begin, pending.end(),
+                     [](const PendingDraw& a, const PendingDraw& b) {
+                         return a.sort_order < b.sort_order;
+                     });
+    list.draws.reserve(pending.size());
+    list.draw_object_index.reserve(pending.size());
+    for (const PendingDraw& item : pending) {
+        const MetalSceneGeometry& geometry = list.geometries[item.geometry];
+        MetalMeshDraw draw;
+        draw.vertices = geometry.vertices.data();
+        draw.vertex_count = static_cast<std::uint32_t>(geometry.vertices.size());
+        draw.indices = geometry.indices.data();
+        draw.index_count = static_cast<std::uint32_t>(geometry.indices.size());
+        draw.model = item.model;
+        draw.base_color = item.base_color;
+        draw.metallic = 0.0f;  // scene Material has no metallic yet
+        draw.roughness = item.roughness;
+        draw.overlay2d = item.overlay2d;
+        list.draws.push_back(draw);
+        list.draw_object_index.push_back(item.object_index);
+    }
+}
+
+} // namespace
+
+MetalSceneDrawList BuildMetalSceneDraws(
+    const SceneDocument& document, const std::vector<Entity>& entities) {
+    MetalSceneDrawList list;
+    if (entities.size() != document.objects.size()) {
+        list.warnings.push_back(
+            "metal scene: entity/object count mismatch, nothing drawn");
+        return list;
+    }
+    const SharedGeometries shared = AddSharedGeometries(list);
+    std::vector<PendingDraw> pending;
+    bool warned_sprite = false;
+    bool warned_text = false;
+    for (std::size_t i = 0; i < document.objects.size(); ++i) {
+        const SceneDocumentObject& object = document.objects[i];
+        const Entity& entity = entities[i];
+        const Mat4 world = entity.WorldMatrix();
+        if (const Sprite2D* sprite = entity.GetComponent<Sprite2D>()) {
+            PendingDraw draw;
+            draw.geometry = shared.quad;
+            draw.object_index = i;
+            draw.model = ToArray(world * ScaleMatrix(sprite->width,
+                                                     sprite->height, 1.0f));
+            // No Metal texturing yet: a flat quad marks the sprite.
+            draw.base_color = {0.85f, 0.85f, 0.90f, 0.85f};
+            draw.overlay2d = true;
+            draw.sort_order = sprite->sort_order;
+            pending.push_back(draw);
+            if (!warned_sprite) {
+                warned_sprite = true;
+                list.warnings.push_back(
+                    "metal scene: sprite textures not on Metal yet, "
+                    "flat quads shown");
+            }
+            continue;
+        }
+        if (const Text2D* text = entity.GetComponent<Text2D>()) {
+            PendingDraw draw;
+            draw.geometry = shared.quad;
+            draw.object_index = i;
+            const float width =
+                text->size * 0.6f *
+                static_cast<float>(std::max<std::size_t>(text->text.size(), 1));
+            draw.model = ToArray(world * ScaleMatrix(width, text->size, 1.0f));
+            draw.base_color = text->color;
+            draw.base_color[3] *= 0.85f;
+            draw.overlay2d = true;
+            draw.sort_order = text->sort_order;
+            pending.push_back(draw);
+            if (!warned_text) {
+                warned_text = true;
+                list.warnings.push_back(
+                    "metal scene: text glyphs not on Metal yet, "
+                    "flat quads shown");
+            }
+            continue;
+        }
+        const Material* material = entity.GetComponent<Material>();
+        PendingDraw draw;
+        draw.object_index = i;
+        if (material) {
+            draw.base_color = material->base_color;
+            draw.roughness = material->roughness;
+            if (material->HasTexture()) {
+                list.warnings.push_back(
+                    "metal scene: material texture on '" + object.name +
+                    "' not on Metal yet, base color shown");
+            }
+        }
+        if (object.primitive_type == "cube" ||
+            object.primitive_type == "sphere" ||
+            object.primitive_type == "plane") {
+            draw.geometry = material
+                ? (object.primitive_type == "cube" ? shared.mat_cube
+                   : object.primitive_type == "sphere" ? shared.mat_sphere
+                                                       : shared.mat_plane)
+                : (object.primitive_type == "cube" ? shared.cube
+                   : object.primitive_type == "sphere" ? shared.sphere
+                                                       : shared.plane);
+            const float size = object.primitive_type == "cube" ? 1.5f
+                               : object.primitive_type == "sphere" ? 0.8f
+                                                                   : 8.0f;
+            draw.model = ToArray(world * ScaleMatrix(size, size, size));
+            pending.push_back(draw);
+            continue;
+        }
+        if (object.source.empty()) continue;  // empty object: nothing to draw
+        // Imported models need Metal asset upload, which is later work.
+        draw.geometry = material ? shared.mat_cube : shared.cube;
+        draw.model = ToArray(world);
+        pending.push_back(draw);
+        list.warnings.push_back("metal scene: imported model '" +
+                                object.source +
+                                "' not on Metal yet, placeholder cube shown");
+    }
+    FinishDraws(list, std::move(pending));
+    return list;
+}
+
+MetalSceneDrawList BuildMetalDemoDraws(float time_seconds) {
+    MetalSceneDrawList list;
+    const std::size_t ground = list.geometries.size();
+    list.geometries.push_back(GroundGeometry());
+    const std::size_t cube = list.geometries.size();
+    list.geometries.push_back(CubeGeometry(false));
+    const float angle = time_seconds * 0.6f;
+    const float c = std::cos(angle), s = std::sin(angle);
+    std::vector<PendingDraw> pending(2);
+    pending[0].geometry = ground;
+    pending[1].geometry = cube;
+    pending[1].model = {c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1};
+    FinishDraws(list, std::move(pending));
+    list.draw_object_index.clear();  // demo draws belong to no object
+    return list;
+}
+
+} // namespace roe

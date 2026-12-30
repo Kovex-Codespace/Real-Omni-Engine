@@ -54,7 +54,7 @@ add_executable(roe_omnic engine/scripting/src/roe_omnic_main.cpp)
 target_link_libraries(roe_omnic PRIVATE ROE::Scripting)
 target_compile_features(roe_omnic PRIVATE cxx_std_20)
 
-add_library(roe_renderer STATIC engine/renderer/src/roe_renderer.cpp engine/renderer/src/roe_camera.cpp engine/renderer/src/roe_image.cpp engine/renderer/src/roe_post_process.cpp engine/renderer/src/roe_metal.cpp)
+add_library(roe_renderer STATIC engine/renderer/src/roe_renderer.cpp engine/renderer/src/roe_camera.cpp engine/renderer/src/roe_image.cpp engine/renderer/src/roe_post_process.cpp engine/renderer/src/roe_metal.cpp engine/renderer/src/roe_metal_scene.cpp)
 # Native Metal foundation (v0.8): Apple platforms get the real MTLDevice
 # probe; elsewhere roe_metal.cpp reports Metal as unavailable. A Vulkan
 # translation layer is only an interim proof, never the shipped backend.
@@ -141,11 +141,13 @@ if(TARGET roe_vulkan AND TARGET roe_assets)
 endif()
 
 # Native viewport: a real GLFW window presented by the Vulkan swapchain
-# path. GLFW comes from the system when installed, otherwise from a pinned
-# FetchContent download. On Linux the X11 development libraries must already
-# be present (headless CI does not install them): without them the viewport
-# is skipped with a visible reason instead of failing the whole build.
-if(TARGET roe_vulkan AND ROE_ENABLE_NATIVE_VIEWPORT)
+# path, or by Metal (CAMetalLayer) on Apple platforms, where there is no
+# native Vulkan. GLFW comes from the system when installed, otherwise from
+# a pinned FetchContent download. On Linux the X11 development libraries
+# must already be present (headless CI does not install them): without
+# them the viewport is skipped with a visible reason instead of failing
+# the whole build.
+if((TARGET roe_vulkan OR APPLE) AND ROE_ENABLE_NATIVE_VIEWPORT)
  find_package(glfw3 3.4 QUIET)
  if(NOT TARGET glfw AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(X11 QUIET)
@@ -173,22 +175,32 @@ if(TARGET roe_vulkan AND ROE_ENABLE_NATIVE_VIEWPORT)
   FetchContent_MakeAvailable(glfw)
  endif()
  if(TARGET glfw)
-  add_executable(roe_native_viewport apps/roe_native_viewport/main.cpp)
-  # Play scripts resolve engine symbols from this process.
-  set_target_properties(roe_native_viewport PROPERTIES ENABLE_EXPORTS ON)
-  target_link_libraries(roe_native_viewport PRIVATE ROE::Vulkan ROE::Renderer ROE::Physics ROE::Core glfw)
-  if(TARGET roe_vulkan_assets)
-   # Imported models in an editor scene render their real meshes.
-   target_link_libraries(roe_native_viewport PRIVATE ROE::VulkanAssets)
-   target_compile_definitions(roe_native_viewport PRIVATE ROE_VIEWPORT_HAS_ASSETS)
+  if(APPLE)
+   # Mac window: GLFW + CAMetalLayer + MetalPresenter, same executable
+   # name and arguments as the Vulkan viewport. No Vulkan needed.
+   add_executable(roe_native_viewport apps/roe_native_viewport/metal_main.mm)
+   set_target_properties(roe_native_viewport PROPERTIES ENABLE_EXPORTS ON)
+   target_link_libraries(roe_native_viewport PRIVATE ROE::Renderer ROE::Physics ROE::Core glfw "-framework Cocoa")
+   target_compile_features(roe_native_viewport PRIVATE cxx_std_20)
+   message(STATUS "ROE native viewport enabled (GLFW window + Metal)")
+  else()
+   add_executable(roe_native_viewport apps/roe_native_viewport/main.cpp)
+   # Play scripts resolve engine symbols from this process.
+   set_target_properties(roe_native_viewport PROPERTIES ENABLE_EXPORTS ON)
+   target_link_libraries(roe_native_viewport PRIVATE ROE::Vulkan ROE::Renderer ROE::Physics ROE::Core glfw)
+   if(TARGET roe_vulkan_assets)
+    # Imported models in an editor scene render their real meshes.
+    target_link_libraries(roe_native_viewport PRIVATE ROE::VulkanAssets)
+    target_compile_definitions(roe_native_viewport PRIVATE ROE_VIEWPORT_HAS_ASSETS)
+   endif()
+   target_compile_features(roe_native_viewport PRIVATE cxx_std_20)
+   message(STATUS "ROE native viewport enabled (GLFW window + Vulkan swapchain)")
   endif()
-  target_compile_features(roe_native_viewport PRIVATE cxx_std_20)
-  message(STATUS "ROE native viewport enabled (GLFW window + Vulkan swapchain)")
  endif()
 endif()
 
 if(ROE_REQUIRE_NATIVE_VIEWPORT AND NOT TARGET roe_native_viewport)
- message(FATAL_ERROR "ROE_REQUIRE_NATIVE_VIEWPORT is ON but the GLFW native viewport was not enabled (needs Vulkan renderer and GLFW)")
+ message(FATAL_ERROR "ROE_REQUIRE_NATIVE_VIEWPORT is ON but the GLFW native viewport was not enabled (needs Vulkan renderer or Apple/Metal, and GLFW)")
 endif()
 
 # CLI entry point: GUI editor is main, but the same engine core and scene

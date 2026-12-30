@@ -1,8 +1,10 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <utility>
 
 #include "roe_metal.h"
+#include "roe_metal_scene.h"
 
 static int failures = 0;
 #define CHECK(cond)                                                     \
@@ -150,6 +152,67 @@ int main() {
         CHECK(!scene.rendered && !scene.error.empty() && scene.rgba.empty());
         CHECK(!recommended.rendered && !recommended.error.empty());
         std::printf("roe_metal_tests: no Metal device, scene skipped\n");
+    }
+
+    // Scene document -> Metal draw list (CPU half of the Mac window).
+    {
+        SceneDocument document;
+        SceneDocumentObject cube_object;
+        cube_object.name = "Cube";
+        cube_object.primitive_type = "cube";
+        cube_object.position = {1.0f, 2.0f, 3.0f};
+        cube_object.has_material = true;
+        cube_object.material.base_color = {0.2f, 0.4f, 0.6f, 1.0f};
+        cube_object.material.roughness = 0.25f;
+        document.objects.push_back(cube_object);
+        SceneDocumentObject model_object;
+        model_object.name = "Ship";
+        model_object.source = "Assets/ship.glb";
+        document.objects.push_back(model_object);
+        SceneDocumentObject sprite_object;
+        sprite_object.name = "Hero";
+        sprite_object.has_sprite = true;
+        sprite_object.sprite.texture = "Assets/hero.png";
+        sprite_object.sprite.width = 2.0f;
+        sprite_object.sprite.height = 3.0f;
+        sprite_object.sprite.sort_order = 5;
+        document.objects.push_back(sprite_object);
+        Scene scene("MetalSceneTest");
+        std::string error;
+        const std::vector<Entity> entities =
+            InstantiateSceneDocument(scene, document, error);
+        CHECK(entities.size() == 3);
+        MetalSceneDrawList list = BuildMetalSceneDraws(document, entities);
+        CHECK(list.draws.size() == 3);
+        CHECK(list.draw_object_index.size() == 3);
+        // Model placeholder + sprite texture substitutions are reported.
+        CHECK(list.warnings.size() == 2);
+        if (list.draws.size() == 3) {
+            // 3D first (cube, placeholder), overlay sprite last.
+            CHECK(!list.draws[0].overlay2d && !list.draws[1].overlay2d);
+            CHECK(list.draws[2].overlay2d);
+            CHECK(list.draw_object_index[2] == 2);
+            CHECK(list.draws[0].base_color[0] == 0.2f);
+            CHECK(list.draws[0].roughness == 0.25f);
+            CHECK(list.draws[0].vertex_count == 24);
+            CHECK(list.draws[0].model[12] == 1.0f);
+            CHECK(list.draws[0].model[13] == 2.0f);
+            CHECK(IsValidMetalSceneRequest(
+                64, 64, clear, list.draws.data(),
+                static_cast<std::uint32_t>(list.draws.size()), identity,
+                camera, fast));
+            // Moving the list keeps draw pointers valid.
+            const MetalMeshVertex* before = list.draws[0].vertices;
+            MetalSceneDrawList moved = std::move(list);
+            CHECK(moved.draws[0].vertices == before);
+        }
+        // Mismatched entities: empty list plus a warning, never a crash.
+        const MetalSceneDrawList empty = BuildMetalSceneDraws(document, {});
+        CHECK(empty.draws.empty() && empty.warnings.size() == 1);
+        // Demo draws: ground + cube, no object index.
+        const MetalSceneDrawList demo = BuildMetalDemoDraws(0.0f);
+        CHECK(demo.draws.size() == 2 && demo.draw_object_index.empty());
+        CHECK(demo.warnings.empty());
     }
 
     if (failures == 0) std::printf("roe_metal_tests: all passed\n");
