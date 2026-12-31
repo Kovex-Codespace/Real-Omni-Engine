@@ -21,7 +21,25 @@ layout(set = 0, binding = 2) uniform PostProcessUniforms {
     vec4 volLight;
     vec4 volMisc;
     vec4 volShadow;
+    // omniParams: x = strength * tier scale, y = enabled,
+    //             z = leak softness, w = packed probe count
+    // omniParams2: x = influence radius in world units
+    vec4 omniParams;
+    vec4 omniParams2;
 } post;
+
+// Omni-GI probes (CPU-measured, packed by PackOmniGiProbesForScreen):
+// positionConfidence: xyz = world position, w = confidence
+// colorWall: rgb = indirect irradiance, w = wall distance
+// wallNormalValid: xyz = wall normal (open side), w = 1 if usable
+struct OmniGiProbe {
+    vec4 positionConfidence;
+    vec4 colorWall;
+    vec4 wallNormalValid;
+};
+layout(set = 0, binding = 3) readonly buffer OmniGiProbes {
+    OmniGiProbe probes[];
+} omniGi;
 
 // bloom: x = intensity, y = threshold, z = radius in pixels, w = enabled
 // tonemap: x = exposure, y = mode (0 = off, 1 = ACES)
@@ -187,6 +205,48 @@ vec3 applyVolumetricFog(vec3 base, vec3 worldPos, float centerDepth,
            inscatter * post.volParams.w * phaseCapped;
 }
 
+// Omni-GI probe composite, mirroring ApplyOmniGiToPixel on the CPU:
+// inverse-distance weights times the wall-plane leak factor inside a
+// world-fixed influence radius, confidence-weighted (never double-added
+// when the screen-space layer joins), scaled by the surface brightness
+// estimate. Disabled (Fast Test) returns base unchanged.
+vec3 applyOmniGi(vec3 base, vec3 worldPos, float centerDepth) {
+    if (post.omniParams.y < 0.5 || post.omniParams.x <= 0.0 ||
+        centerDepth >= 0.9999)
+        return base;
+    int count = int(post.omniParams.w + 0.5);
+    float radius = max(post.omniParams2.x, 0.1);
+    float softness = max(post.omniParams.z, 0.01);
+    float weightSum = 0.0;
+    vec3 colorSum = vec3(0.0);
+    float confidenceSum = 0.0;
+    for (int i = 0; i < count; ++i) {
+        OmniGiProbe probe = omniGi.probes[i];
+        if (probe.wallNormalValid.w < 0.5) continue;
+        float confidence = clamp(probe.positionConfidence.w, 0.0, 1.0);
+        if (confidence <= 0.0) continue;
+        vec3 delta = worldPos - probe.positionConfidence.xyz;
+        float distSq = dot(delta, delta);
+        if (distSq >= radius * radius) continue;
+        float signedDistance = probe.colorWall.w +
+                               dot(delta, probe.wallNormalValid.xyz);
+        float leak = smoothstep(-softness, softness, signedDistance);
+        if (leak <= 0.0) continue;
+        float window = 1.0 - distSq / (radius * radius);
+        float weight = window * window * leak * confidence /
+                       (0.25 + distSq);
+        weightSum += weight;
+        colorSum += max(probe.colorWall.rgb, vec3(0.0)) * weight;
+        confidenceSum += confidence * weight;
+    }
+    if (weightSum <= 0.0) return base;
+    vec3 indirect = colorSum / weightSum;
+    float coverage = clamp(weightSum / 1.5, 0.0, 1.0);
+    float confidence = clamp(confidenceSum / weightSum, 0.0, 1.0) * coverage;
+    return base + indirect * post.omniParams.x * confidence *
+                      clamp(base, vec3(0.0), vec3(1.0));
+}
+
 layout(location = 0) out vec4 outColor;
 
 void main() {
@@ -206,7 +266,8 @@ void main() {
         if (dot(normal, nearPoint - worldPos) < 0.0) normal = -normal;
     }
 
-    // Order: contact shadow -> GTAO -> volumetric fog -> bloom -> ACES.
+    // Order: contact shadow -> GTAO -> Omni-GI -> volumetric fog ->
+    // bloom -> ACES.
     // Contact shadow first: short screen-space march toward the key light.
     if (compositeData.contact.w > 0.5 && compositeData.contact.x > 0.0 &&
         centerDepth < 0.9999) {
@@ -258,7 +319,11 @@ void main() {
         base *= visibility;
     }
 
-    // Volumetric fog after contact/GTAO, before bloom. The
+    // Omni-GI after GTAO, before fog: indirect bounce joins the scene
+    // color, then fog and bloom treat it like any other light.
+    base = applyOmniGi(base, worldPos, centerDepth);
+
+    // Volumetric fog after contact/GTAO/Omni-GI, before bloom. The
     // view-projection for shadow occlusion is recovered once per pixel
     // here and shared by the main fog pass and every bloom tap, instead
     // of inverting per fog call.
@@ -299,7 +364,8 @@ void main() {
         glow /= max(weight_sum, 1e-4);
         base += glow * compositeData.bloom.x;
     }
-    // ACES is the final output stage, after contact/GTAO, fog and bloom.
+    // ACES is the final output stage, after contact/GTAO, Omni-GI, fog
+    // and bloom.
     // No clamp before it: clamping here first would double-crush highlights.
     if (compositeData.tonemap.y > 0.5) {
         base = acesFilm(base * compositeData.tonemap.x);

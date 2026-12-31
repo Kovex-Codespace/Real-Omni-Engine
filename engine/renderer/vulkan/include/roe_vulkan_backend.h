@@ -1,10 +1,12 @@
 #pragma once
 
+#include "roe_omni_gi.h"
 #include "roe_pbr.h"
 #include "roe_post_process.h"
 #include "roe_tonemap.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -102,6 +104,16 @@ public:
     // stay in effect. 2D overlay draws always pass through unshaded.
     bool SetPbrSettings(const PbrSettings& settings) noexcept;
     PbrSettings GetPbrSettings() const noexcept;
+    // Omni-GI probe layer on screen (v0.8): CPU-measured probes are
+    // uploaded to a storage buffer and composited after GTAO, before
+    // volumetric fog. Quality Off (Fast Test) composites nothing and
+    // the frame is identical to no Omni-GI. Invalid settings/probes are
+    // rejected and the previous state stays. Metal does not composite
+    // Omni-GI yet.
+    bool SetOmniGiProbes(const OmniGiSettings& settings,
+                         const OmniGiProbe* probes,
+                         std::size_t probe_count) noexcept;
+    OmniGiSettings GetOmniGiSettings() const noexcept;
 
     bool CreateOffscreenTarget(std::uint32_t width, std::uint32_t height) noexcept;
     bool ClearOffscreenTarget(float r, float g, float b, float a = 1.0f) noexcept;

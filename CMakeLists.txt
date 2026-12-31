@@ -54,7 +54,7 @@ add_executable(roe_omnic engine/scripting/src/roe_omnic_main.cpp)
 target_link_libraries(roe_omnic PRIVATE ROE::Scripting)
 target_compile_features(roe_omnic PRIVATE cxx_std_20)
 
-add_library(roe_renderer STATIC engine/renderer/src/roe_renderer.cpp engine/renderer/src/roe_camera.cpp engine/renderer/src/roe_image.cpp engine/renderer/src/roe_post_process.cpp engine/renderer/src/roe_metal.cpp engine/renderer/src/roe_metal_scene.cpp engine/renderer/src/roe_omni_gi.cpp engine/renderer/src/roe_omni_gi_measure.cpp)
+add_library(roe_renderer STATIC engine/renderer/src/roe_renderer.cpp engine/renderer/src/roe_camera.cpp engine/renderer/src/roe_image.cpp engine/renderer/src/roe_post_process.cpp engine/renderer/src/roe_metal.cpp engine/renderer/src/roe_metal_scene.cpp engine/renderer/src/roe_omni_gi.cpp engine/renderer/src/roe_omni_gi_measure.cpp engine/renderer/src/roe_omni_gi_screen.cpp)
 # Native Metal foundation (v0.8): Apple platforms get the real MTLDevice
 # probe; elsewhere roe_metal.cpp reports Metal as unavailable. A Vulkan
 # translation layer is only an interim proof, never the shipped backend.
@@ -504,4 +504,11 @@ if(BUILD_TESTING)
  target_link_libraries(roe_omni_gi_measure_tests PRIVATE ROE::Renderer)
  target_compile_features(roe_omni_gi_measure_tests PRIVATE cxx_std_20)
  add_test(NAME roe_omni_gi_measure_tests COMMAND roe_omni_gi_measure_tests)
+
+ # Omni-GI on screen (v0.8): CPU reference composite mirrored by the
+ # Vulkan composite shader; GPU measurement is not in yet.
+ add_executable(roe_omni_gi_screen_tests engine/tests/omni_gi_screen_tests.cpp)
+ target_link_libraries(roe_omni_gi_screen_tests PRIVATE ROE::Renderer)
+ target_compile_features(roe_omni_gi_screen_tests PRIVATE cxx_std_20)
+ add_test(NAME roe_omni_gi_screen_tests COMMAND roe_omni_gi_screen_tests)
 endif()

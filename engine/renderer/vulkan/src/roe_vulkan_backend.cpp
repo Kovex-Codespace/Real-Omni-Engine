@@ -1,4 +1,5 @@
 #include "roe_vulkan_backend.h"
+#include "roe_omni_gi_screen.h"
 #include "roe_swapchain_selection.h"
 #include "roe_triangle_frag_spv.h"
 #include "roe_triangle_vert_spv.h"
@@ -47,6 +48,38 @@ struct VulkanBackend::Impl {
     VkPipeline overlay_pipeline = VK_NULL_HANDLE; // 2D sprites: no depth test, alpha blend
     // v0.8 post-processing: bloom composite pass and height fog uniforms.
     PostProcessSettings post_settings{};
+    // Omni-GI probe layer (CPU-measured, uploaded for the composite).
+    OmniGiSettings omni_settings{};
+    std::vector<OmniGiProbe> omni_probes;
+    VkBuffer omni_probe_buffer = VK_NULL_HANDLE;
+    VkDeviceMemory omni_probe_memory = VK_NULL_HANDLE;
+    void* omni_probe_mapped = nullptr;
+    bool omni_probes_dirty = true;
+    std::uint32_t omni_packed_count = 0;
+    bool OmniGiEnabled() const noexcept {
+        return omni_settings.quality != OmniGiQuality::Off &&
+               !omni_probes.empty();
+    }
+    void UploadOmniGiProbes() noexcept {
+        if (!omni_probes_dirty || !omni_probe_mapped) return;
+        std::vector<OmniGiGpuProbe> packed;
+        try {
+            // Per-pixel loop cap by tier: Recommended stays bounded for
+            // weaker GPUs, High spends more. Frame cost is unmeasured.
+            const std::size_t cap =
+                omni_settings.quality == OmniGiQuality::High
+                    ? kOmniGiMaxScreenProbes
+                    : std::size_t{64};
+            packed = PackOmniGiProbesForScreen(omni_probes, cap);
+        } catch (...) {
+            return; // keep previous upload; retry next frame
+        }
+        omni_packed_count = static_cast<std::uint32_t>(packed.size());
+        if (!packed.empty())
+            std::memcpy(omni_probe_mapped, packed.data(),
+                        packed.size() * sizeof(OmniGiGpuProbe));
+        omni_probes_dirty = false;
+    }
     std::array<float, 4> clear_color{0.0f, 0.0f, 0.0f, 1.0f};
     VkDescriptorSetLayout post_ubo_layout = VK_NULL_HANDLE;
     VkDescriptorSet post_ubo_set = VK_NULL_HANDLE;
@@ -222,8 +255,9 @@ struct VulkanBackend::Impl {
             return false;
 
         // Composite pass layout: binding 0 scene color, binding 1 scene
-        // depth, binding 2 post-process uniforms (volumetric fog).
-        VkDescriptorSetLayoutBinding composite_bindings[3]{};
+        // depth, binding 2 post-process uniforms (volumetric fog),
+        // binding 3 Omni-GI probes (storage buffer, CPU-measured).
+        VkDescriptorSetLayoutBinding composite_bindings[4]{};
         for (int i = 0; i < 2; ++i) {
             composite_bindings[i].binding = static_cast<std::uint32_t>(i);
             composite_bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -234,25 +268,31 @@ struct VulkanBackend::Impl {
         composite_bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         composite_bindings[2].descriptorCount = 1;
         composite_bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        composite_bindings[3].binding = 3;
+        composite_bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        composite_bindings[3].descriptorCount = 1;
+        composite_bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
         VkDescriptorSetLayoutCreateInfo composite_set_info{
             VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        composite_set_info.bindingCount = 3;
+        composite_set_info.bindingCount = 4;
         composite_set_info.pBindings = composite_bindings;
         if (vkCreateDescriptorSetLayout(device, &composite_set_info, nullptr,
                                         &composite_set_layout) != VK_SUCCESS)
             return false;
 
-        VkDescriptorPoolSize pool_sizes[2]{};
+        VkDescriptorPoolSize pool_sizes[3]{};
         pool_sizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         pool_sizes[0].descriptorCount = kMaxTextures + 64;
         pool_sizes[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         // Scene-pass post set plus one composite set per swapchain image
         // and the offscreen composite set, all sharing the post UBO.
         pool_sizes[1].descriptorCount = 64;
+        pool_sizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        pool_sizes[2].descriptorCount = 64;
         VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pool_info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
         pool_info.maxSets = kMaxTextures + 64;
-        pool_info.poolSizeCount = 2;
+        pool_info.poolSizeCount = 3;
         pool_info.pPoolSizes = pool_sizes;
         if (vkCreateDescriptorPool(device, &pool_info, nullptr, &descriptor_pool) != VK_SUCCESS)
             return false;
@@ -316,7 +356,7 @@ struct VulkanBackend::Impl {
     }
 
     bool CreatePostResources() noexcept {
-        constexpr VkDeviceSize kUniformSize = sizeof(float) * 44; // invVP(16) + fog(8) + volumetric fog(20)
+        constexpr VkDeviceSize kUniformSize = sizeof(float) * 52; // invVP(16) + fog(8) + volumetric fog(20) + omni-gi(8)
         VkBufferCreateInfo buffer_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         buffer_info.size = kUniformSize;
         buffer_info.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
@@ -353,6 +393,37 @@ struct VulkanBackend::Impl {
         write.descriptorCount = 1;
         write.pBufferInfo = &buffer_info_desc;
         vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+        // Omni-GI probe storage buffer, host-visible so CPU measurements
+        // upload with a memcpy. Sized for the screen cap, not the field.
+        constexpr VkDeviceSize kProbeSize =
+            sizeof(OmniGiGpuProbe) * kOmniGiMaxScreenProbes;
+        VkBufferCreateInfo probe_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        probe_info.size = kProbeSize;
+        probe_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        probe_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(device, &probe_info, nullptr, &omni_probe_buffer) !=
+            VK_SUCCESS)
+            return false;
+        VkMemoryRequirements probe_req{};
+        vkGetBufferMemoryRequirements(device, omni_probe_buffer, &probe_req);
+        const auto probe_type = FindMemoryType(
+            probe_req.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (probe_type == UINT32_MAX) return false;
+        VkMemoryAllocateInfo probe_alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        probe_alloc.allocationSize = probe_req.size;
+        probe_alloc.memoryTypeIndex = probe_type;
+        if (vkAllocateMemory(device, &probe_alloc, nullptr,
+                             &omni_probe_memory) != VK_SUCCESS ||
+            vkBindBufferMemory(device, omni_probe_buffer, omni_probe_memory,
+                               0) != VK_SUCCESS)
+            return false;
+        if (vkMapMemory(device, omni_probe_memory, 0, kProbeSize, 0,
+                        &omni_probe_mapped) != VK_SUCCESS)
+            return false;
+        std::memset(omni_probe_mapped, 0, static_cast<std::size_t>(kProbeSize));
+        omni_probes_dirty = true;
         return true;
     }
 
@@ -932,9 +1003,12 @@ struct VulkanBackend::Impl {
             depth_image_info.imageView = present_depth_views[i];
             depth_image_info.sampler = depth_sampler;
             VkDescriptorBufferInfo vol_buffer_info{
-                post_ubo_buffer, 0, sizeof(float) * 44};
-            VkWriteDescriptorSet scene_writes[3]{};
-            for (int b = 0; b < 3; ++b)
+                post_ubo_buffer, 0, sizeof(float) * 52};
+            VkDescriptorBufferInfo probe_buffer_info{
+                omni_probe_buffer, 0,
+                sizeof(OmniGiGpuProbe) * kOmniGiMaxScreenProbes};
+            VkWriteDescriptorSet scene_writes[4]{};
+            for (int b = 0; b < 4; ++b)
                 scene_writes[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             scene_writes[0].dstSet = present_scene_descriptors[i];
             scene_writes[0].dstBinding = 0;
@@ -951,7 +1025,12 @@ struct VulkanBackend::Impl {
             scene_writes[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             scene_writes[2].descriptorCount = 1;
             scene_writes[2].pBufferInfo = &vol_buffer_info;
-            vkUpdateDescriptorSets(device, 3, scene_writes, 0, nullptr);
+            scene_writes[3].dstSet = present_scene_descriptors[i];
+            scene_writes[3].dstBinding = 3;
+            scene_writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            scene_writes[3].descriptorCount = 1;
+            scene_writes[3].pBufferInfo = &probe_buffer_info;
+            vkUpdateDescriptorSets(device, 4, scene_writes, 0, nullptr);
             VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
             if (vkCreateSemaphore(device, &sem, nullptr, &render_finished[i]) != VK_SUCCESS) {
                 DestroySwapchain(); return false;
@@ -1071,6 +1150,10 @@ struct VulkanBackend::Impl {
         if (device && post_pipeline_layout) vkDestroyPipelineLayout(device, post_pipeline_layout, nullptr);
         if (device && pipeline_layout) vkDestroyPipelineLayout(device, pipeline_layout, nullptr);
         if (device && descriptor_pool) vkDestroyDescriptorPool(device, descriptor_pool, nullptr);
+        if (device && omni_probe_buffer) vkDestroyBuffer(device, omni_probe_buffer, nullptr);
+        if (device && omni_probe_memory) vkFreeMemory(device, omni_probe_memory, nullptr);
+        omni_probe_buffer = VK_NULL_HANDLE; omni_probe_memory = VK_NULL_HANDLE;
+        omni_probe_mapped = nullptr;
         if (device && post_ubo_buffer) vkDestroyBuffer(device, post_ubo_buffer, nullptr);
         if (device && post_ubo_memory) vkFreeMemory(device, post_ubo_memory, nullptr);
         post_ubo_buffer = VK_NULL_HANDLE; post_ubo_memory = VK_NULL_HANDLE;
@@ -1198,8 +1281,10 @@ struct PostProcessUniforms {
     float vol_light[4];
     float vol_misc[4];
     float vol_shadow[4];
+    float omni_params[4];  // strength*tier, enabled, leak softness, count
+    float omni_params2[4]; // influence radius, 0, 0, 0
 };
-static_assert(sizeof(PostProcessUniforms) == sizeof(float) * 44);
+static_assert(sizeof(PostProcessUniforms) == sizeof(float) * 52);
 struct CompositePushConstants {
     float params[4];
     float tonemap_params[4];
@@ -1282,9 +1367,10 @@ void FillCompositeConstants(const PostProcessSettings& post,
     InvertMat4(view_projection, out.inv_view_projection);
 }
 
-bool HasCompositeEffects(const PostProcessSettings& post) noexcept {
+bool HasCompositeEffects(const PostProcessSettings& post,
+                         bool omni_gi_enabled = false) noexcept {
     return post.bloom.enabled || post.gtao.enabled || post.contact_shadow.enabled ||
-           post.volumetric_fog.enabled;
+           post.volumetric_fog.enabled || omni_gi_enabled;
 }
 struct DrawContext { VkImage image; VkFramebuffer framebuffer; VkPipeline pipeline; VkPipelineLayout layout;
     VkBuffer vertex_buffer; VkBuffer index_buffer; std::uint32_t index_count, width, height;
@@ -1548,6 +1634,15 @@ void VulkanBackend::Impl::UpdatePostUniforms(const float* view_projection) noexc
     uniforms.vol_shadow[1] = vol.shadow_length;
     uniforms.vol_shadow[2] = static_cast<float>(vol.shadow_steps);
     uniforms.vol_shadow[3] = vol.shadow_bias;
+    UploadOmniGiProbes();
+    const bool omni_enabled = OmniGiEnabled() && omni_packed_count > 0;
+    uniforms.omni_params[0] = omni_settings.strength *
+        OmniGiTierStrengthScale(omni_settings.quality);
+    uniforms.omni_params[1] = omni_enabled ? 1.0f : 0.0f;
+    uniforms.omni_params[2] = omni_settings.leak_softness;
+    uniforms.omni_params[3] = static_cast<float>(omni_packed_count);
+    uniforms.omni_params2[0] =
+        std::max(3.0f, omni_settings.probe_spacing * 1.5f);
     std::memcpy(post_ubo_mapped, &uniforms, sizeof(uniforms));
 }
 
@@ -1769,7 +1864,7 @@ PresentResult VulkanBackend::PresentMeshes(const MeshDraw* draws, std::uint32_t 
         vkDeviceWaitIdle(s.device);
         if (!s.CreateSwapchain()) return PresentResult::NeedsRecreate;
     }
-    const bool composite_enabled = HasCompositeEffects(s.post_settings);
+    const bool composite_enabled = HasCompositeEffects(s.post_settings, s.OmniGiEnabled());
     // Validate draws before touching synchronization primitives.
     struct Item {
         VkBuffer vertex, index;
@@ -1997,6 +2092,46 @@ const PostProcessSettings& VulkanBackend::GetPostProcessSettings() const noexcep
     return impl_ ? impl_->post_settings : kDefault;
 }
 
+bool VulkanBackend::SetOmniGiProbes(const OmniGiSettings& settings,
+                                    const OmniGiProbe* probes,
+                                    std::size_t probe_count) noexcept {
+    if (probe_count > 0 && !probes) return false;
+    if (probe_count > 16384) return false;
+    if (!std::isfinite(settings.strength) || settings.strength < 0.0f ||
+        settings.strength > 4.0f || !std::isfinite(settings.probe_spacing) ||
+        settings.probe_spacing <= 0.0f || settings.probe_spacing > 100.0f ||
+        !std::isfinite(settings.leak_softness) ||
+        settings.leak_softness < 0.0f)
+        return false;
+    for (std::size_t i = 0; i < probe_count; ++i) {
+        for (int c = 0; c < 3; ++c) {
+            if (!std::isfinite(probes[i].position[c]) ||
+                !std::isfinite(probes[i].color[c]) ||
+                probes[i].color[c] < 0.0f ||
+                !std::isfinite(probes[i].wall_normal[c]))
+                return false;
+        }
+        if (!std::isfinite(probes[i].wall_distance) ||
+            probes[i].wall_distance < 0.0f ||
+            !std::isfinite(probes[i].confidence))
+            return false;
+    }
+    if (!impl_) impl_ = new (std::nothrow) Impl();
+    if (!impl_) return false;
+    try {
+        impl_->omni_probes.assign(probes, probes + probe_count);
+    } catch (...) {
+        return false;
+    }
+    impl_->omni_settings = settings;
+    impl_->omni_probes_dirty = true;
+    return true;
+}
+
+OmniGiSettings VulkanBackend::GetOmniGiSettings() const noexcept {
+    return impl_ ? impl_->omni_settings : OmniGiSettings{};
+}
+
 bool VulkanBackend::SetTonemapSettings(const TonemapSettings& settings) noexcept {
     if (!IsValidTonemapSettings(settings)) return false;
     tonemap_settings_ = settings;
@@ -2171,9 +2306,12 @@ bool VulkanBackend::CreateOffscreenTarget(std::uint32_t width, std::uint32_t hei
     depth_image_info.imageView = s.depth_view;
     depth_image_info.sampler = s.depth_sampler;
     VkDescriptorBufferInfo vol_buffer_info{s.post_ubo_buffer, 0,
-                                           sizeof(float) * 44};
-    VkWriteDescriptorSet scene_writes[3]{};
-    for (int b = 0; b < 3; ++b)
+                                           sizeof(float) * 52};
+    VkDescriptorBufferInfo probe_buffer_info{
+        s.omni_probe_buffer, 0,
+        sizeof(OmniGiGpuProbe) * kOmniGiMaxScreenProbes};
+    VkWriteDescriptorSet scene_writes[4]{};
+    for (int b = 0; b < 4; ++b)
         scene_writes[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     scene_writes[0].dstSet = s.bloom_scene_descriptor;
     scene_writes[0].dstBinding = 0;
@@ -2190,7 +2328,12 @@ bool VulkanBackend::CreateOffscreenTarget(std::uint32_t width, std::uint32_t hei
     scene_writes[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     scene_writes[2].descriptorCount = 1;
     scene_writes[2].pBufferInfo = &vol_buffer_info;
-    vkUpdateDescriptorSets(s.device, 3, scene_writes, 0, nullptr);
+    scene_writes[3].dstSet = s.bloom_scene_descriptor;
+    scene_writes[3].dstBinding = 3;
+    scene_writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    scene_writes[3].descriptorCount = 1;
+    scene_writes[3].pBufferInfo = &probe_buffer_info;
+    vkUpdateDescriptorSets(s.device, 4, scene_writes, 0, nullptr);
     s.width = width; s.height = height;
     return true;
 }
@@ -2564,7 +2707,7 @@ bool VulkanBackend::RenderIndexedMeshes(const MeshDraw* draws, std::uint32_t dra
         if (!std::isfinite(view_projection[i])) return false;
 
     auto& s = *impl_;
-    const bool composite_enabled = HasCompositeEffects(s.post_settings);
+    const bool composite_enabled = HasCompositeEffects(s.post_settings, s.OmniGiEnabled());
     if (composite_enabled && (!s.bloom_scene_framebuffer || !s.bloom_composite_framebuffer ||
                           !s.overlay_after_composite_framebuffer ||
                           !s.bloom_scene_descriptor))
