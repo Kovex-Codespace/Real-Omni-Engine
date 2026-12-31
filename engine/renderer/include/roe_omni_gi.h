@@ -143,6 +143,34 @@ std::vector<OmniGiProbe> PlaceOmniGiProbes(const OmniGiVec3& bounds_min,
 float OmniGiLeakFactor(const OmniGiProbe& probe, const OmniGiVec3& point,
                        float leak_softness) noexcept;
 
+// Uniform grid over the probe field: composite and feedback look at
+// the 27 cells around a point instead of scanning every probe, so
+// per-pixel cost follows local probe density, not field size. That
+// is what lets the Recommended cap rise to 128 probes under the same
+// ray budget (64 updates/frame refresh the field in 2 frames) while
+// a large scene's far probes cost a cell lookup, not a full scan.
+// Worst case (every probe inside the neighbouring cells) is still
+// the whole field, bounded by the cap; typical large scenes scan a
+// small fraction. Dims are capped at 16 per axis (4096 cells); the
+// cell grows to fit larger fields.
+inline constexpr std::size_t kOmniGiGridMaxDim = 16;
+struct OmniGiProbeGrid {
+    OmniGiVec3 origin{0.0f, 0.0f, 0.0f};
+    float cell_size = 1.0f;
+    std::array<std::uint32_t, 3> dims{0, 0, 0};
+    // Per cell: start index into order + probe count.
+    std::vector<std::array<std::uint32_t, 2>> cells;
+    std::vector<std::uint32_t> order; // probe indices, grouped by cell
+    bool empty() const noexcept { return cells.empty() || order.empty(); }
+};
+OmniGiProbeGrid BuildOmniGiProbeGrid(const std::vector<OmniGiProbe>& probes,
+                                     float cell_size);
+// Candidate probe indices near a point (27 neighbouring cells).
+// Appends to out (cleared by caller); returns how many were added.
+std::size_t OmniGiGridCandidates(const OmniGiProbeGrid& grid,
+                                 const OmniGiVec3& point,
+                                 std::vector<std::uint32_t>& out);
+
 // Sample the probe field at a point (inverse-distance weights times the
 // leak factor). Camera-independent by construction, which is what keeps
 // the probe layer flicker-free while the camera rotates.
@@ -155,6 +183,12 @@ IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
 // plane are down-weighted (their light would have to pass through the
 // surface to reach its front face).
 IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
+                                       const OmniGiVec3& point,
+                                       const OmniGiVec3& normal,
+                                       const OmniGiSettings& settings) noexcept;
+// Grid-accelerated sample: same result, candidates from the grid.
+IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
+                                       const OmniGiProbeGrid& grid,
                                        const OmniGiVec3& point,
                                        const OmniGiVec3& normal,
                                        const OmniGiSettings& settings) noexcept;

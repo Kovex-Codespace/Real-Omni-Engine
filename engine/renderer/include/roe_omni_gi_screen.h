@@ -69,6 +69,23 @@ std::vector<OmniGiGpuProbe> PackOmniGiProbesForScreen(
     const std::vector<OmniGiProbe>& probes,
     std::size_t cap = kOmniGiMaxScreenProbes);
 
+// Probes packed in grid-cell order plus the cell table, for the
+// shader's neighbour-cell lookup: each pixel checks 27 cells and
+// only the probes inside them, instead of scanning the whole field.
+// cells is dims.x*dims.y*dims.z entries of (start, count) into
+// probes; cell_size equals the influence radius so 27 cells always
+// cover every probe that could contribute.
+struct OmniGiPackedProbes {
+    std::vector<OmniGiGpuProbe> probes;
+    std::vector<std::array<std::uint32_t, 2>> cells;
+    OmniGiVec3 origin{0.0f, 0.0f, 0.0f};
+    float cell_size = 1.0f;
+    std::array<std::uint32_t, 3> dims{0, 0, 0};
+};
+OmniGiPackedProbes PackOmniGiProbesWithGrid(
+    const std::vector<OmniGiProbe>& probes, std::size_t cap,
+    float influence_radius);
+
 // CPU reference for one pixel, mirrored by the Vulkan composite shader.
 // base is the scene color after contact shadow and GTAO, before fog.
 // Returns base unchanged when quality is Off, there are no usable
@@ -86,6 +103,13 @@ OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
                                const OmniGiVec3& world_position,
                                const OmniGiVec3& world_normal,
                                const std::vector<OmniGiProbe>& probes,
+                               const OmniGiSettings& settings) noexcept;
+// Grid-accelerated pixel: same result, candidates from the grid.
+OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
+                               const OmniGiVec3& world_position,
+                               const OmniGiVec3& world_normal,
+                               const std::vector<OmniGiProbe>& probes,
+                               const OmniGiProbeGrid& grid,
                                const OmniGiSettings& settings) noexcept;
 
 // CPU reference over an RGBA8 image with a world position per pixel

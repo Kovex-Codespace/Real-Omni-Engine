@@ -14,18 +14,8 @@ float Clamp01(float v) noexcept {
 
 } // namespace
 
-std::vector<OmniGiGpuProbe> PackOmniGiProbesForScreen(
-    const std::vector<OmniGiProbe>& probes, std::size_t cap) {
-    std::vector<OmniGiGpuProbe> packed;
-    if (cap == 0 || probes.empty()) return packed;
-    const std::size_t count = std::min(probes.size(), cap);
-    packed.reserve(count);
-    for (std::size_t i = 0; i < count; ++i) {
-        // Stride-sample so the cap covers the whole field, not one corner.
-        const std::size_t index = probes.size() <= cap
-            ? i
-            : (i * probes.size()) / count;
-        const OmniGiProbe& probe = probes[index];
+namespace {
+OmniGiGpuProbe PackOneProbe(const OmniGiProbe& probe) {
         OmniGiGpuProbe gpu{};
         const bool usable = probe.confidence > 0.0f &&
                             Finite(probe.position[0]) &&
@@ -66,9 +56,53 @@ std::vector<OmniGiGpuProbe> PackOmniGiProbesForScreen(
                                 distances[3]};
         gpu.wall_distances_b = {distances[4], distances[5],
                                 measured ? 1.0f : 0.0f, 0.0f};
-        packed.push_back(gpu);
+        return gpu;
+}
+} // namespace
+
+std::vector<OmniGiGpuProbe> PackOmniGiProbesForScreen(
+    const std::vector<OmniGiProbe>& probes, std::size_t cap) {
+    std::vector<OmniGiGpuProbe> packed;
+    if (cap == 0 || probes.empty()) return packed;
+    const std::size_t count = std::min(probes.size(), cap);
+    packed.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        // Stride-sample so the cap covers the whole field, not one corner.
+        const std::size_t index = probes.size() <= cap
+            ? i
+            : (i * probes.size()) / count;
+        packed.push_back(PackOneProbe(probes[index]));
     }
     return packed;
+}
+
+OmniGiPackedProbes PackOmniGiProbesWithGrid(
+    const std::vector<OmniGiProbe>& probes, std::size_t cap,
+    float influence_radius) {
+    OmniGiPackedProbes result{};
+    if (cap == 0 || probes.empty()) return result;
+    // Stride-sample down to the cap first, then grid the survivors.
+    std::vector<OmniGiProbe> selected;
+    const std::size_t count = std::min(probes.size(), cap);
+    selected.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::size_t index = probes.size() <= cap
+            ? i
+            : (i * probes.size()) / count;
+        selected.push_back(probes[index]);
+    }
+    const float cell = Finite(influence_radius) && influence_radius > 0.01f
+        ? influence_radius
+        : 3.0f;
+    const OmniGiProbeGrid grid = BuildOmniGiProbeGrid(selected, cell);
+    result.origin = grid.origin;
+    result.cell_size = grid.cell_size;
+    result.dims = grid.dims;
+    result.cells = grid.cells;
+    result.probes.reserve(selected.size());
+    for (std::uint32_t index : grid.order)
+        result.probes.push_back(PackOneProbe(selected[index]));
+    return result;
 }
 
 OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
@@ -80,11 +114,15 @@ OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
                               settings);
 }
 
-OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
-                               const OmniGiVec3& world_position,
-                               const OmniGiVec3& world_normal,
-                               const std::vector<OmniGiProbe>& probes,
-                               const OmniGiSettings& settings) noexcept {
+namespace {
+// Shared composite core; candidates == nullptr scans the whole
+// field, otherwise only the listed probes (grid path, same math).
+OmniGiColor ApplyCore(const OmniGiColor& base,
+                      const OmniGiVec3& world_position,
+                      const OmniGiVec3& world_normal,
+                      const std::vector<OmniGiProbe>& probes,
+                      const std::vector<std::uint32_t>* candidates,
+                      const OmniGiSettings& settings) noexcept {
     const float tier = OmniGiTierStrengthScale(settings.quality);
     if (tier <= 0.0f || probes.empty()) return base;
     if (!Finite(world_position[0]) || !Finite(world_position[1]) ||
@@ -110,7 +148,11 @@ OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
     double weight_sum = 0.0;
     std::array<double, 3> color_sum{0.0, 0.0, 0.0};
     double confidence_sum = 0.0;
-    for (const OmniGiProbe& probe : probes) {
+    const std::size_t scan_count =
+        candidates ? candidates->size() : probes.size();
+    for (std::size_t scan = 0; scan < scan_count; ++scan) {
+        const OmniGiProbe& probe =
+            candidates ? probes[(*candidates)[scan]] : probes[scan];
         if (probe.confidence <= 0.0f) continue;
         const float dx = world_position[0] - probe.position[0];
         const float dy = world_position[1] - probe.position[1];
@@ -174,6 +216,32 @@ OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
     }
     return result;
 }
+} // namespace
+
+OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
+                               const OmniGiVec3& world_position,
+                               const OmniGiVec3& world_normal,
+                               const std::vector<OmniGiProbe>& probes,
+                               const OmniGiSettings& settings) noexcept {
+    return ApplyCore(base, world_position, world_normal, probes, nullptr,
+                     settings);
+}
+
+OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
+                               const OmniGiVec3& world_position,
+                               const OmniGiVec3& world_normal,
+                               const std::vector<OmniGiProbe>& probes,
+                               const OmniGiProbeGrid& grid,
+                               const OmniGiSettings& settings) noexcept {
+    if (grid.empty())
+        return ApplyCore(base, world_position, world_normal, probes,
+                         nullptr, settings);
+    std::vector<std::uint32_t> candidates;
+    candidates.reserve(64);
+    OmniGiGridCandidates(grid, world_position, candidates);
+    return ApplyCore(base, world_position, world_normal, probes,
+                     &candidates, settings);
+}
 
 bool ApplyOmniGiToImage(ImageData& image,
                         const std::vector<OmniGiVec3>& world_positions,
@@ -197,14 +265,22 @@ bool ApplyOmniGiToImage(ImageData& image,
         return true; // Fast Test guarantee: bit-identical image
 
     const OmniGiVec3 no_normal{0.0f, 0.0f, 0.0f};
+    // One grid for the whole image: per-pixel cost follows local
+    // density instead of field size.
+    const float radius = std::max(3.0f, settings.probe_spacing * 1.5f);
+    const OmniGiProbeGrid grid = BuildOmniGiProbeGrid(probes, radius);
+    std::vector<std::uint32_t> candidates;
+    candidates.reserve(64);
     for (std::size_t i = 0; i < pixel_count; ++i) {
         std::uint8_t* pixel = &image.pixels[i * 4];
         const OmniGiColor base{pixel[0] / 255.0f, pixel[1] / 255.0f,
                                pixel[2] / 255.0f};
-        const OmniGiColor lit = ApplyOmniGiToPixel(
+        candidates.clear();
+        OmniGiGridCandidates(grid, world_positions[i], candidates);
+        const OmniGiColor lit = ApplyCore(
             base, world_positions[i],
             world_normals.empty() ? no_normal : world_normals[i], probes,
-            settings);
+            grid.empty() ? nullptr : &candidates, settings);
         for (int c = 0; c < 3; ++c) {
             pixel[c] = static_cast<std::uint8_t>(std::lround(
                 Clamp01(lit[c]) * 255.0f));

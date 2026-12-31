@@ -221,6 +221,163 @@ int main() {
               "gradient points toward the red lamp");
     }
 
+
+    // ---- Narrow closet: sub-unit walls are recognized -----------------
+    {
+        OmniGiAutoScene closet{};
+        closet.directional_intensity = 0.0f;
+        closet.ambient = 0.2f;
+        closet.boxes.push_back(Box({-0.5f, -0.1f, -0.5f}, {0.5f, 0.0f, 0.5f}, kWhite));
+        closet.boxes.push_back(Box({-0.5f, 1.2f, -0.5f}, {0.5f, 1.3f, 0.5f}, kWhite));
+        closet.boxes.push_back(Box({0.4f, 0.0f, -0.5f}, {0.5f, 1.2f, 0.5f}, kWhite));
+        closet.boxes.push_back(Box({-0.5f, 0.0f, -0.5f}, {-0.4f, 1.2f, 0.5f}, kWhite));
+        closet.boxes.push_back(Box({-0.5f, 0.0f, 0.4f}, {0.5f, 1.2f, 0.5f}, kWhite));
+        closet.boxes.push_back(Box({-0.5f, 0.0f, -0.5f}, {0.5f, 1.2f, -0.4f}, kWhite));
+        const OmniGiSceneQuery query =
+            [&closet](const OmniGiVec3& origin, const OmniGiVec3& direction,
+                      float max_distance) {
+                return QueryOmniGiAutoScene(closet, origin, direction,
+                                            max_distance);
+            };
+        OmniGiProbe probe{};
+        probe.position = {0.0f, 0.6f, 0.0f};
+        const OmniGiMeasurement m = MeasureOmniGiProbe(
+            probe, query, DefaultOmniGiMeasureSettings(recommended), 1);
+        std::printf("closet walls: +x %.2f -x %.2f +z %.2f (expect ~0.4)\n",
+                    m.wall_distances[0], m.wall_distances[1],
+                    m.wall_distances[4]);
+        Check(m.wall_distances[0] > 0.15f && m.wall_distances[0] < 0.75f,
+              "narrow closet +x wall recognized (was: leaked)");
+        Check(m.wall_distances[1] > 0.15f && m.wall_distances[1] < 0.75f,
+              "narrow closet -x wall recognized");
+        probe.wall_distances = m.wall_distances;
+        probe.confidence = 1.0f;
+        const float across = OmniGiLeakFactor(
+            probe, {0.9f, 0.6f, 0.0f}, recommended.leak_softness);
+        std::printf("closet leak across wall %.3f\n", across);
+        Check(across < 0.1f, "closet wall blocks leak to the next room");
+    }
+
+    // ---- Exact triangles: notch and rotated face ----------------------
+    {
+        OmniGiAutoScene scene{};
+        scene.directional_intensity = 0.0f;
+        scene.ambient = 0.1f;
+        // Half wall at x=2 covering z[0,2] only: a bounding box of
+        // this mesh would also cover z[-2,0] and block/light there.
+        OmniGiAutoTriangle wall{};
+        wall.vertices = {OmniGiVec3{2.0f, -2.0f, 0.0f},
+                         OmniGiVec3{2.0f, 2.0f, 0.0f},
+                         OmniGiVec3{2.0f, 2.0f, 2.0f}};
+        wall.albedo = {1.0f, 0.1f, 0.1f};
+        wall.emissive = {3.0f, 0.1f, 0.1f};
+        scene.triangles.push_back(wall);
+        wall.vertices = {OmniGiVec3{2.0f, -2.0f, 0.0f},
+                         OmniGiVec3{2.0f, 2.0f, 2.0f},
+                         OmniGiVec3{2.0f, -2.0f, 2.0f}};
+        scene.triangles.push_back(wall);
+        const OmniGiRayHit through_wall = QueryOmniGiAutoScene(
+            scene, {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f, 0.0f}, 30.0f);
+        const OmniGiRayHit through_notch = QueryOmniGiAutoScene(
+            scene, {0.0f, 0.0f, -1.0f}, {1.0f, 0.0f, 0.0f}, 30.0f);
+        std::printf("triangle wall: hit %d dist %.2f red %.2f; notch hit %d\n",
+                    through_wall.hit ? 1 : 0, through_wall.distance,
+                    through_wall.radiance[0], through_notch.hit ? 1 : 0);
+        Check(through_wall.hit && std::abs(through_wall.distance - 2.0f) < 0.01f &&
+                  through_wall.radiance[0] > 2.0f,
+              "exact triangle hit with its own color");
+        Check(!through_notch.hit,
+              "ray through the notch misses (box approx would hit)");
+
+        // Rotated face: normal must follow the real surface.
+        OmniGiAutoScene rotated{};
+        rotated.directional_intensity = 0.0f;
+        rotated.ambient = 0.1f;
+        OmniGiAutoTriangle ramp{};
+        ramp.vertices = {OmniGiVec3{0.0f, 0.0f, -2.0f},
+                         OmniGiVec3{2.0f, 2.0f, -2.0f},
+                         OmniGiVec3{2.0f, 2.0f, 2.0f}};
+        ramp.albedo = kWhite;
+        rotated.triangles.push_back(ramp);
+        ramp.vertices = {OmniGiVec3{0.0f, 0.0f, -2.0f},
+                         OmniGiVec3{2.0f, 2.0f, 2.0f},
+                         OmniGiVec3{0.0f, 0.0f, 2.0f}};
+        rotated.triangles.push_back(ramp);
+        const OmniGiRayHit ramp_hit = QueryOmniGiAutoScene(
+            rotated, {1.0f, 3.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, 30.0f);
+        std::printf("rotated ramp: hit %d dist %.2f normal %.2f %.2f %.2f\n",
+                    ramp_hit.hit ? 1 : 0, ramp_hit.distance,
+                    ramp_hit.normal[0], ramp_hit.normal[1],
+                    ramp_hit.normal[2]);
+        Check(ramp_hit.hit && std::abs(ramp_hit.distance - 2.0f) < 0.05f &&
+                  ramp_hit.normal[0] < -0.5f && ramp_hit.normal[1] > 0.5f,
+              "rotated triangle: exact distance and tilted normal");
+
+        // BVH scale: 4096 triangles, query still exact.
+        OmniGiAutoScene many{};
+        many.directional_intensity = 0.0f;
+        many.ambient = 0.1f;
+        for (int i = 0; i < 4096; ++i) {
+            const float x = static_cast<float>(i % 64) * 0.25f;
+            const float y = static_cast<float>(i / 64) * 0.25f;
+            OmniGiAutoTriangle tri{};
+            tri.vertices = {OmniGiVec3{x, y, 5.0f},
+                            OmniGiVec3{x + 0.25f, y, 5.0f},
+                            OmniGiVec3{x, y + 0.25f, 5.0f}};
+            tri.albedo = kWhite;
+            tri.emissive = {0.0f, 2.0f, 0.0f};
+            many.triangles.push_back(tri);
+        }
+        const OmniGiRayHit far_hit = QueryOmniGiAutoScene(
+            many, {8.0f, 8.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, 30.0f);
+        std::printf("bvh 4096 triangles: hit %d dist %.2f green %.2f\n",
+                    far_hit.hit ? 1 : 0, far_hit.distance,
+                    far_hit.radiance[1]);
+        Check(far_hit.hit && std::abs(far_hit.distance - 5.0f) < 0.01f,
+              "BVH query over 4096 triangles is exact");
+    }
+
+    // ---- Grid: candidates are local, result matches full scan ---------
+    {
+        std::vector<OmniGiProbe> field;
+        for (int iz = 0; iz < 10; ++iz)
+            for (int iy = 0; iy < 10; ++iy)
+                for (int ix = 0; ix < 10; ++ix) {
+                    OmniGiProbe probe{};
+                    probe.position = {ix * 4.0f, iy * 4.0f, iz * 4.0f};
+                    probe.color = {0.5f, 0.25f, 0.125f};
+                    probe.confidence = 1.0f;
+                    probe.wall_distances.fill(30.0f);
+                    field.push_back(probe);
+                }
+        const OmniGiProbeGrid grid = BuildOmniGiProbeGrid(field, 3.0f);
+        std::vector<std::uint32_t> candidates;
+        const std::size_t added =
+            OmniGiGridCandidates(grid, {16.0f, 16.0f, 16.0f}, candidates);
+        const IndirectLightSample full = SampleOmniGiProbes(
+            field, {16.0f, 16.0f, 16.0f}, OmniGiVec3{0.0f, 1.0f, 0.0f},
+            recommended);
+        const IndirectLightSample via_grid = SampleOmniGiProbes(
+            field, grid, {16.0f, 16.0f, 16.0f},
+            OmniGiVec3{0.0f, 1.0f, 0.0f}, recommended);
+        std::printf("grid: %zu candidates of %zu probes; full %.3f grid %.3f\n",
+                    added, field.size(), full.color[0], via_grid.color[0]);
+        Check(added > 0 && added <= 64,
+              "grid candidates are a small local fraction of the field");
+        Check(std::abs(full.color[0] - via_grid.color[0]) < 0.01f,
+              "grid sample matches full scan");
+        const OmniGiPackedProbes packed_grid =
+            PackOmniGiProbesWithGrid(field, 128, 3.0f);
+        std::size_t cell_total = 0;
+        for (const auto& cell : packed_grid.cells) cell_total += cell[1];
+        std::printf("packed grid: %zu probes, %zu cells (%ux%ux%u)\n",
+                    packed_grid.probes.size(), packed_grid.cells.size(),
+                    packed_grid.dims[0], packed_grid.dims[1],
+                    packed_grid.dims[2]);
+        Check(packed_grid.probes.size() == 128 && cell_total == 128,
+              "packed grid cell table covers every packed probe");
+    }
+
     // ---- Packed layout and cost bounds ---------------------------------
     {
         const std::vector<OmniGiGpuProbe> packed =
@@ -236,15 +393,18 @@ int main() {
                     rec.feedback_probe_evals_per_frame_max,
                     hi.probe_buffer_bytes,
                     hi.feedback_probe_evals_per_frame_max);
-        Check(rec.max_probes == 64 && rec.measure_rays_per_frame == 1024 &&
-                  rec.composite_scans_per_pixel == 64,
-              "Recommended caps unchanged by the quality slice");
-        Check(rec.probe_buffer_bytes == 64 * 128 &&
+        Check(rec.max_probes == 128 && rec.measure_rays_per_frame == 1024 &&
+                  rec.composite_scans_per_pixel == 128 &&
+                  rec.composite_grid_cells_per_pixel == 27,
+              "Recommended: 128 probes via grid, ray budget unchanged");
+        Check(rec.probe_buffer_bytes == 128 * 128 &&
                   hi.probe_buffer_bytes == 256 * 128,
-              "probe buffer is 128B per probe (8KB / 32KB)");
-        Check(rec.feedback_probe_evals_per_frame_max == 1024 * 64 &&
+              "probe buffer is 128B per probe (16KB / 32KB)");
+        Check(rec.feedback_probe_evals_per_frame_max == 1024 * 128 &&
                   hi.feedback_probe_evals_per_frame_max == 8192 * 256,
               "feedback evaluations are bounded by rays x probes");
+        Check(rec.max_triangles == 8192,
+              "exact-triangle scene cap is 8192 (BVH)");
     }
 
     if (failures == 0)

@@ -167,6 +167,110 @@ float OmniGiLeakFactor(const OmniGiProbe& probe, const OmniGiVec3& point,
     return SmoothStep(-softness, softness, signed_distance);
 }
 
+
+OmniGiProbeGrid BuildOmniGiProbeGrid(const std::vector<OmniGiProbe>& probes,
+                                     float cell_size) {
+    OmniGiProbeGrid grid{};
+    if (probes.empty()) return grid;
+    float size = Finite(cell_size) && cell_size > 0.01f ? cell_size : 1.0f;
+    OmniGiVec3 lo = probes.front().position;
+    OmniGiVec3 hi = probes.front().position;
+    for (const OmniGiProbe& probe : probes)
+        for (int axis = 0; axis < 3; ++axis) {
+            if (!Finite(probe.position[axis])) continue;
+            lo[axis] = std::min(lo[axis], probe.position[axis]);
+            hi[axis] = std::max(hi[axis], probe.position[axis]);
+        }
+    // Grow the cell until the grid fits the dim cap.
+    for (int guard = 0; guard < 32; ++guard) {
+        bool fits = true;
+        for (int axis = 0; axis < 3; ++axis)
+            if ((hi[axis] - lo[axis]) / size + 1.0f >
+                static_cast<float>(kOmniGiGridMaxDim))
+                fits = false;
+        if (fits) break;
+        size *= 1.5f;
+    }
+    grid.origin = lo;
+    grid.cell_size = size;
+    std::size_t cell_count = 1;
+    for (int axis = 0; axis < 3; ++axis) {
+        const auto dim = static_cast<std::uint32_t>(
+            std::clamp((hi[axis] - lo[axis]) / size + 1.0f, 1.0f,
+                       static_cast<float>(kOmniGiGridMaxDim)));
+        grid.dims[axis] = dim;
+        cell_count *= dim;
+    }
+    grid.cells.assign(cell_count, {0, 0});
+    auto cell_index = [&](const OmniGiVec3& point) {
+        std::size_t index = 0;
+        std::size_t stride = 1;
+        for (int axis = 0; axis < 3; ++axis) {
+            const float rel = Finite(point[axis])
+                ? (point[axis] - grid.origin[axis]) / grid.cell_size
+                : 0.0f;
+            const auto coord = static_cast<std::uint32_t>(std::clamp(
+                rel, 0.0f, static_cast<float>(grid.dims[axis] - 1)));
+            index += coord * stride;
+            stride *= grid.dims[axis];
+        }
+        return index;
+    };
+    for (const OmniGiProbe& probe : probes)
+        ++grid.cells[cell_index(probe.position)][1];
+    std::uint32_t running = 0;
+    for (auto& cell : grid.cells) {
+        const std::uint32_t count = cell[1];
+        cell[0] = running;
+        running += count;
+    }
+    grid.order.assign(probes.size(), 0);
+    std::vector<std::uint32_t> cursor(cell_count);
+    for (std::size_t i = 0; i < cell_count; ++i) cursor[i] = grid.cells[i][0];
+    for (std::size_t i = 0; i < probes.size(); ++i)
+        grid.order[cursor[cell_index(probes[i].position)]++] =
+            static_cast<std::uint32_t>(i);
+    return grid;
+}
+
+std::size_t OmniGiGridCandidates(const OmniGiProbeGrid& grid,
+                                 const OmniGiVec3& point,
+                                 std::vector<std::uint32_t>& out) {
+    if (grid.empty()) return 0;
+    std::array<int, 3> center{};
+    for (int axis = 0; axis < 3; ++axis) {
+        if (!Finite(point[axis])) return 0;
+        center[axis] = static_cast<int>(
+            (point[axis] - grid.origin[axis]) / grid.cell_size);
+    }
+    std::size_t added = 0;
+    for (int dz = -1; dz <= 1; ++dz)
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const std::array<int, 3> coord{center[0] + dx,
+                                               center[1] + dy,
+                                               center[2] + dz};
+                bool inside = true;
+                std::size_t index = 0;
+                std::size_t stride = 1;
+                for (int axis = 0; axis < 3; ++axis) {
+                    if (coord[axis] < 0 ||
+                        coord[axis] >= static_cast<int>(grid.dims[axis]))
+                        inside = false;
+                    else
+                        index += static_cast<std::size_t>(coord[axis]) * stride;
+                    stride *= grid.dims[axis];
+                }
+                if (!inside) continue;
+                const auto& cell = grid.cells[index];
+                for (std::uint32_t i = 0; i < cell[1]; ++i) {
+                    out.push_back(grid.order[cell[0] + i]);
+                    ++added;
+                }
+            }
+    return added;
+}
+
 IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
                                        const OmniGiVec3& point,
                                        const OmniGiSettings& settings) noexcept {
@@ -174,10 +278,15 @@ IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
                               settings);
 }
 
-IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
-                                       const OmniGiVec3& point,
-                                       const OmniGiVec3& normal,
-                                       const OmniGiSettings& settings) noexcept {
+namespace {
+// Shared sampling core. candidates == nullptr scans the whole field;
+// otherwise only the listed probe indices are considered (grid path,
+// same math, far probes never touched).
+IndirectLightSample SampleCore(const std::vector<OmniGiProbe>& probes,
+                               const std::vector<std::uint32_t>* candidates,
+                               const OmniGiVec3& point,
+                               const OmniGiVec3& normal,
+                               const OmniGiSettings& settings) noexcept {
     IndirectLightSample result{};
     if (settings.quality == OmniGiQuality::Off || probes.empty()) return result;
 
@@ -200,7 +309,11 @@ IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
     // through normalization. Wider than the screen composite radius
     // so sparse fields still answer.
     const float radius = std::max(4.0f, settings.probe_spacing * 2.0f);
-    for (const OmniGiProbe& probe : probes) {
+    const std::size_t scan_count =
+        candidates ? candidates->size() : probes.size();
+    for (std::size_t scan = 0; scan < scan_count; ++scan) {
+        const OmniGiProbe& probe =
+            candidates ? probes[(*candidates)[scan]] : probes[scan];
         if (probe.confidence <= 0.0f) continue;
         const float dist = Distance(probe.position, point);
         if (dist >= radius) continue;
@@ -241,6 +354,27 @@ IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
     result.wall_distance = nearest_wall;
     result.valid = true;
     return result;
+}
+} // namespace
+
+IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
+                                       const OmniGiVec3& point,
+                                       const OmniGiVec3& normal,
+                                       const OmniGiSettings& settings) noexcept {
+    return SampleCore(probes, nullptr, point, normal, settings);
+}
+
+IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
+                                       const OmniGiProbeGrid& grid,
+                                       const OmniGiVec3& point,
+                                       const OmniGiVec3& normal,
+                                       const OmniGiSettings& settings) noexcept {
+    if (grid.empty())
+        return SampleCore(probes, nullptr, point, normal, settings);
+    std::vector<std::uint32_t> candidates;
+    candidates.reserve(64);
+    OmniGiGridCandidates(grid, point, candidates);
+    return SampleCore(probes, &candidates, point, normal, settings);
 }
 
 void UpdateOmniGiProbe(OmniGiProbe& probe, const OmniGiColor& measured_color,

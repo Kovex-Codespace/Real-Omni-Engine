@@ -105,31 +105,41 @@ OmniGiMeasurement MeasureOmniGiProbe(const OmniGiProbe& probe,
     // mostly -s*axis), so the floor below never masquerades as a side
     // wall. The plane offset is the hit distance projected onto the
     // axis. A plane is accepted as a wall only when its supporting
-    // hits spread at least a world unit laterally: a small object's
-    // face (a lamp, a crate) must not become an infinite wall plane
-    // that blocks bounce around it, while a room wall or divider
-    // spreads wide. Trade-off: walls of a sub-unit closet are not
-    // recognized as planes and can leak.
+    // hits spread laterally by a fraction of the plane distance
+    // (clamped to [0.22, 1.0] world units): a small object's face
+    // (a lamp, a crate) seen from a metre away spreads too little
+    // for its distance and must not become an infinite wall plane,
+    // while the wall of a narrow closet, close to the probe, spreads
+    // enough relative to its small distance and is recognized.
+    // The angular gates are loose (along > 0.1, facing > 0.35) so a
+    // far wall, hit only by oblique rays from the sparse direction
+    // set, still registers; the lateral-spread test is what keeps
+    // small faces out, not the angle.
     for (int axis = 0; axis < 3; ++axis) {
         for (int sign = 0; sign < 2; ++sign) {
             const float s = sign == 0 ? 1.0f : -1.0f;
             float plane_offset = max_distance;
             for (const HitRecord& record : hit_records) {
                 const float along = record.direction[axis] * s;
-                if (along <= 0.2f) continue;
-                if (record.normal[axis] * s > -0.5f) continue;
+                if (along <= 0.1f) continue;
+                if (record.normal[axis] * s > -0.35f) continue;
                 plane_offset =
                     std::min(plane_offset, record.distance * along);
             }
             if (plane_offset >= max_distance) continue;
+            const float plane_tolerance =
+                std::max(0.5f, plane_offset * 0.3f);
             float lateral_min[3] = {1e30f, 1e30f, 1e30f};
             float lateral_max[3] = {-1e30f, -1e30f, -1e30f};
+            std::size_t supporting = 0;
             for (const HitRecord& record : hit_records) {
                 const float along = record.direction[axis] * s;
-                if (along <= 0.2f) continue;
-                if (record.normal[axis] * s > -0.5f) continue;
-                if (record.distance * along > plane_offset + 0.75f)
+                if (along <= 0.1f) continue;
+                if (record.normal[axis] * s > -0.35f) continue;
+                if (record.distance * along >
+                    plane_offset + plane_tolerance)
                     continue;
+                ++supporting;
                 for (int other = 0; other < 3; ++other) {
                     if (other == axis) continue;
                     lateral_min[other] =
@@ -145,7 +155,9 @@ OmniGiMeasurement MeasureOmniGiProbe(const OmniGiProbe& probe,
                     spread = std::max(
                         spread, lateral_max[other] - lateral_min[other]);
             }
-            if (spread >= 1.0f)
+            const float required_spread =
+                std::clamp(plane_offset * 0.55f, 0.22f, 1.0f);
+            if (supporting >= 2 && spread >= required_spread)
                 result.wall_distances[axis * 2 + sign] = plane_offset;
         }
     }

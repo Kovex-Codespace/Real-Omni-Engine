@@ -24,8 +24,12 @@ layout(set = 0, binding = 2) uniform PostProcessUniforms {
     // omniParams: x = strength * tier scale, y = enabled,
     //             z = leak softness, w = packed probe count
     // omniParams2: x = influence radius in world units
+    // omniGridOrigin: xyz = grid origin, w = cell size (= radius)
+    // omniGridDims: xyz = grid dimensions in cells
     vec4 omniParams;
     vec4 omniParams2;
+    vec4 omniGridOrigin;
+    vec4 omniGridDims;
 } post;
 
 // Omni-GI probes (CPU-measured, packed by PackOmniGiProbesForScreen):
@@ -49,6 +53,12 @@ struct OmniGiProbe {
 layout(set = 0, binding = 3) readonly buffer OmniGiProbes {
     OmniGiProbe probes[];
 } omniGi;
+// Probe grid cell table: (start, count) into the probe buffer,
+// probes packed in cell order. Each pixel checks its 27 neighbouring
+// cells instead of scanning the whole field.
+layout(set = 0, binding = 4) readonly buffer OmniGiGrid {
+    uvec2 cells[];
+} omniGrid;
 
 // bloom: x = intensity, y = threshold, z = radius in pixels, w = enabled
 // tonemap: x = exposure, y = mode (0 = off, 1 = ACES)
@@ -221,21 +231,36 @@ vec3 applyVolumetricFog(vec3 base, vec3 worldPos, float centerDepth,
 // estimate. Each probe contributes its directional estimate for the
 // surface normal, probes behind the surface plane are down-weighted,
 // and leak uses the six axis wall planes when measured (the floor
-// below a probe no longer hides the wall beside it). Disabled (Fast
-// Test) returns base unchanged.
+// below a probe no longer hides the wall beside it). Probes are
+// reached through the uniform grid (27 neighbouring cells), so
+// per-pixel cost follows local density, not field size; worst case
+// is still the whole packed field. Disabled (Fast Test) returns
+// base unchanged.
 vec3 applyOmniGi(vec3 base, vec3 worldPos, vec3 normal,
                  float centerDepth) {
     if (post.omniParams.y < 0.5 || post.omniParams.x <= 0.0 ||
         centerDepth >= 0.9999)
         return base;
-    int count = int(post.omniParams.w + 0.5);
     float radius = max(post.omniParams2.x, 0.1);
     float softness = max(post.omniParams.z, 0.01);
     float weightSum = 0.0;
     vec3 colorSum = vec3(0.0);
     float confidenceSum = 0.0;
-    for (int i = 0; i < count; ++i) {
-        OmniGiProbe probe = omniGi.probes[i];
+    ivec3 dims = ivec3(post.omniGridDims.xyz + 0.5);
+    float cellSize = max(post.omniGridOrigin.w, 0.01);
+    ivec3 center = ivec3(floor((worldPos - post.omniGridOrigin.xyz) /
+                               cellSize));
+    for (int cz = -1; cz <= 1; ++cz)
+    for (int cy = -1; cy <= 1; ++cy)
+    for (int cx = -1; cx <= 1; ++cx) {
+        ivec3 coord = center + ivec3(cx, cy, cz);
+        if (any(lessThan(coord, ivec3(0))) ||
+            any(greaterThanEqual(coord, dims)))
+            continue;
+        uvec2 cell = omniGrid.cells[coord.x +
+                                    dims.x * (coord.y + dims.y * coord.z)];
+        for (uint j = 0u; j < cell.y; ++j) {
+        OmniGiProbe probe = omniGi.probes[cell.x + j];
         if (probe.wallNormalValid.w < 0.5) continue;
         float confidence = clamp(probe.positionConfidence.w, 0.0, 1.0);
         if (confidence <= 0.0) continue;
@@ -278,6 +303,7 @@ vec3 applyOmniGi(vec3 base, vec3 worldPos, vec3 normal,
                                vec3(0.0));
         colorSum += directional * weight;
         confidenceSum += confidence * weight;
+        }
     }
     if (weightSum <= 0.0) return base;
     vec3 indirect = colorSum / weightSum;

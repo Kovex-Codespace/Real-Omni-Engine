@@ -56,6 +56,183 @@ void Consider(Intersection& best, float distance, const OmniGiVec3& normal,
     }
 }
 
+
+OmniGiVec3 Cross(const OmniGiVec3& a, const OmniGiVec3& b) noexcept {
+    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0]};
+}
+
+// Exact ray/triangle (Moller-Trumbore, double-sided). Normal faces
+// the ray's open side, matching the analytic shapes.
+bool IntersectTriangle(const OmniGiAutoTriangle& tri,
+                       const OmniGiVec3& origin,
+                       const OmniGiVec3& direction, float max_distance,
+                       float& out_distance,
+                       OmniGiVec3& out_normal) noexcept {
+    const OmniGiVec3 e1 = Sub(tri.vertices[1], tri.vertices[0]);
+    const OmniGiVec3 e2 = Sub(tri.vertices[2], tri.vertices[0]);
+    const OmniGiVec3 pvec = Cross(direction, e2);
+    const float det = Dot(e1, pvec);
+    if (std::abs(det) < 1e-9f) return false;
+    const float inv_det = 1.0f / det;
+    const OmniGiVec3 tvec = Sub(origin, tri.vertices[0]);
+    const float u = Dot(tvec, pvec) * inv_det;
+    if (u < -1e-6f || u > 1.0f + 1e-6f) return false;
+    const OmniGiVec3 qvec = Cross(tvec, e1);
+    const float v = Dot(direction, qvec) * inv_det;
+    if (v < -1e-6f || u + v > 1.0f + 1e-6f) return false;
+    const float t = Dot(e2, qvec) * inv_det;
+    if (t <= kEpsilon || t > max_distance) return false;
+    OmniGiVec3 normal = Normalized(Cross(e1, e2), OmniGiVec3{0.0f, 1.0f, 0.0f});
+    if (Dot(normal, direction) > 0.0f)
+        normal = {-normal[0], -normal[1], -normal[2]};
+    out_distance = t;
+    out_normal = normal;
+    return true;
+}
+
+bool RayBoxOverlap(const OmniGiVec3& lo, const OmniGiVec3& hi,
+                   const OmniGiVec3& origin, const OmniGiVec3& direction,
+                   float max_distance) noexcept {
+    float t_min = 0.0f;
+    float t_max = max_distance;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (std::abs(direction[axis]) < 1e-8f) {
+            if (origin[axis] < lo[axis] || origin[axis] > hi[axis])
+                return false;
+            continue;
+        }
+        const float inv = 1.0f / direction[axis];
+        float t0 = (lo[axis] - origin[axis]) * inv;
+        float t1 = (hi[axis] - origin[axis]) * inv;
+        if (t0 > t1) std::swap(t0, t1);
+        t_min = std::max(t_min, t0);
+        t_max = std::min(t_max, t1);
+        if (t_min > t_max) return false;
+    }
+    return true;
+}
+
+// Build the triangle BVH into the scene cache (median split on the
+// widest centroid axis, leaves of at most 8). Allocation failure
+// leaves the cache empty and queries fall back to a bounded linear
+// scan, so a weak PC never crashes on GI bookkeeping.
+void EnsureTriangleBvh(const OmniGiAutoScene& scene) noexcept {
+    const std::size_t count =
+        std::min(scene.triangles.size(), kOmniGiAutoMaxTriangles);
+    if (scene.triangle_bvh_count == count) return;
+    scene.triangle_bvh.clear();
+    scene.triangle_order.clear();
+    scene.triangle_bvh_count = count;
+    if (count == 0) return;
+    try {
+        scene.triangle_order.reserve(count);
+        for (std::size_t i = 0; i < count; ++i)
+            scene.triangle_order.push_back(static_cast<std::uint32_t>(i));
+        std::vector<std::pair<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>>>
+            stack;
+        scene.triangle_bvh.emplace_back();
+        stack.push_back({0, {0, static_cast<std::uint32_t>(count)}});
+        while (!stack.empty()) {
+            const auto [node_index, range] = stack.back();
+            stack.pop_back();
+            const std::uint32_t start = range.first;
+            const std::uint32_t end = range.second;
+            OmniGiVec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+            OmniGiVec3 clo{1e30f, 1e30f, 1e30f}, chi{-1e30f, -1e30f, -1e30f};
+            for (std::uint32_t i = start; i < end; ++i) {
+                const OmniGiAutoTriangle& tri =
+                    scene.triangles[scene.triangle_order[i]];
+                OmniGiVec3 centroid{0.0f, 0.0f, 0.0f};
+                for (const OmniGiVec3& v : tri.vertices)
+                    for (int axis = 0; axis < 3; ++axis) {
+                        lo[axis] = std::min(lo[axis], v[axis]);
+                        hi[axis] = std::max(hi[axis], v[axis]);
+                        centroid[axis] += v[axis] / 3.0f;
+                    }
+                for (int axis = 0; axis < 3; ++axis) {
+                    clo[axis] = std::min(clo[axis], centroid[axis]);
+                    chi[axis] = std::max(chi[axis], centroid[axis]);
+                }
+            }
+            OmniGiAutoBvhNode& node = scene.triangle_bvh[node_index];
+            node.min = lo;
+            node.max = hi;
+            if (end - start <= 8) {
+                node.start = start;
+                node.count = end - start;
+                continue;
+            }
+            int axis = 0;
+            for (int a = 1; a < 3; ++a)
+                if (chi[a] - clo[a] > chi[axis] - clo[axis]) axis = a;
+            const std::uint32_t mid = start + (end - start) / 2;
+            std::nth_element(
+                scene.triangle_order.begin() + start,
+                scene.triangle_order.begin() + mid,
+                scene.triangle_order.begin() + end,
+                [&](std::uint32_t a, std::uint32_t b) {
+                    const auto centroid_axis = [&](std::uint32_t idx) {
+                        const OmniGiAutoTriangle& tri = scene.triangles[idx];
+                        return (tri.vertices[0][axis] + tri.vertices[1][axis] +
+                                tri.vertices[2][axis]) / 3.0f;
+                    };
+                    return centroid_axis(a) < centroid_axis(b);
+                });
+            const std::uint32_t left =
+                static_cast<std::uint32_t>(scene.triangle_bvh.size());
+            scene.triangle_bvh.emplace_back();
+            scene.triangle_bvh.emplace_back();
+            scene.triangle_bvh[node_index].left = left;
+            scene.triangle_bvh[node_index].right = left + 1;
+            stack.push_back({left, {start, mid}});
+            stack.push_back({left + 1, {mid, end}});
+        }
+    } catch (...) {
+        scene.triangle_bvh.clear();
+        scene.triangle_order.clear();
+    }
+}
+
+void IntersectTriangles(const OmniGiAutoScene& scene,
+                        const OmniGiVec3& origin,
+                        const OmniGiVec3& direction, float max_distance,
+                        Intersection& best) noexcept {
+    const std::size_t count =
+        std::min(scene.triangles.size(), kOmniGiAutoMaxTriangles);
+    if (count == 0) return;
+    EnsureTriangleBvh(scene);
+    auto test_one = [&](std::size_t index) {
+        const OmniGiAutoTriangle& tri = scene.triangles[index];
+        float distance = 0.0f;
+        OmniGiVec3 normal{0.0f, 1.0f, 0.0f};
+        if (IntersectTriangle(tri, origin, direction, max_distance,
+                              distance, normal))
+            Consider(best, distance, normal, tri.albedo, tri.emissive,
+                     max_distance);
+    };
+    if (scene.triangle_bvh.empty()) { // allocation-failure fallback
+        for (std::size_t i = 0; i < count; ++i) test_one(i);
+        return;
+    }
+    std::uint32_t stack[64];
+    int depth = 0;
+    stack[depth++] = 0;
+    while (depth > 0) {
+        const OmniGiAutoBvhNode& node = scene.triangle_bvh[stack[--depth]];
+        if (!RayBoxOverlap(node.min, node.max, origin, direction,
+                           std::min(max_distance, best.distance)))
+            continue;
+        if (node.count > 0) {
+            for (std::uint32_t i = 0; i < node.count; ++i)
+                test_one(scene.triangle_order[node.start + i]);
+        } else if (depth + 2 <= 64) {
+            stack[depth++] = node.left;
+            stack[depth++] = node.right;
+        }
+    }
+}
+
 Intersection IntersectScene(const OmniGiAutoScene& scene,
                             const OmniGiVec3& origin,
                             const OmniGiVec3& direction,
@@ -65,6 +242,7 @@ Intersection IntersectScene(const OmniGiAutoScene& scene,
         std::min(scene.boxes.size(), kOmniGiAutoMaxBoxes);
     for (std::size_t i = 0; i < box_count; ++i) {
         const OmniGiAutoBox& box = scene.boxes[i];
+        if (!box.occludes) continue; // bounds/culling only, see header
         if (!FiniteVec(box.min) || !FiniteVec(box.max)) continue;
         float t_min = 0.0f;
         float t_max = max_distance;
@@ -138,6 +316,7 @@ Intersection IntersectScene(const OmniGiAutoScene& scene,
         Consider(best, t, normal, sphere.albedo, sphere.emissive,
                  max_distance);
     }
+    IntersectTriangles(scene, origin, direction, max_distance, best);
     return best;
 }
 
@@ -153,6 +332,7 @@ bool Occluded(const OmniGiAutoScene& scene, const OmniGiVec3& origin,
 // into the dark room through normalization. Returns color scaled by
 // confidence and coverage; zero when nothing usable is near.
 OmniGiColor FeedbackBounce(const std::vector<OmniGiProbe>& probes,
+                           const OmniGiProbeGrid& grid,
                            const OmniGiVec3& point,
                            const OmniGiVec3& normal,
                            const OmniGiSettings& settings) noexcept {
@@ -164,7 +344,16 @@ OmniGiColor FeedbackBounce(const std::vector<OmniGiProbe>& probes,
     double weight_sum = 0.0;
     std::array<double, 3> color_sum{0.0, 0.0, 0.0};
     double confidence_sum = 0.0;
-    for (const OmniGiProbe& probe : probes) {
+    // Grid candidates only: feedback cost follows local density, not
+    // field size (worst case still the whole field, cap-bounded).
+    std::vector<std::uint32_t> candidates;
+    candidates.reserve(64);
+    OmniGiGridCandidates(grid, point, candidates);
+    const std::size_t scan_count =
+        grid.empty() ? probes.size() : candidates.size();
+    for (std::size_t scan = 0; scan < scan_count; ++scan) {
+        const OmniGiProbe& probe =
+            grid.empty() ? probes[scan] : probes[candidates[scan]];
         if (probe.confidence <= 0.0f) continue;
         const OmniGiVec3 delta = Sub(point, probe.position);
         const float dist_sq = Dot(delta, delta);
@@ -360,6 +549,13 @@ OmniGiAutoStats OmniGiAutoSystem::Frame(const OmniGiAutoScene& scene) {
               sphere.center[1] + sphere.radius,
               sphere.center[2] + sphere.radius});
     }
+    const std::size_t triangle_count =
+        std::min(scene.triangles.size(), kOmniGiAutoMaxTriangles);
+    for (std::size_t i = 0; i < triangle_count; ++i) {
+        const OmniGiAutoTriangle& tri = scene.triangles[i];
+        for (const OmniGiVec3& v : tri.vertices)
+            if (FiniteVec(v)) grow(v, v);
+    }
     if (!have_bounds && !scene.planes.empty() &&
         FiniteVec(scene.planes.front().point)) {
         const OmniGiVec3& p = scene.planes.front().point;
@@ -479,16 +675,22 @@ OmniGiAutoStats OmniGiAutoSystem::Frame(const OmniGiAutoScene& scene) {
     // after one bounce. The snapshot is the field as of last frame
     // (probes are updated in place below); sampling it is bounded by
     // rays_cast * probes_placed evaluations. The feedback gain is
-    // capped at 0.25 (times albedo <= 1 and confidence <= 1): a white
-    // room's physical gain is higher, but uncapped feedback converges
-    // too slowly and follows moving objects late, which breaks the
-    // flicker and follow budgets. Leak guards apply to the feedback
-    // sample too, so bounce does not cross walls either.
-    constexpr float kFeedbackGain = 0.25f;
+    // capped at 0.38 (times albedo <= 1 and confidence <= 1): a white
+    // room's physical gain approaches albedo itself, but uncapped
+    // feedback converges too slowly and follows moving objects late,
+    // which breaks the flicker and follow budgets. 0.38 keeps the
+    // per-frame loop gain (gain * temporal blend) well under 1, so
+    // the field still converges in a few frames and a moving light
+    // is followed inside budget, while the second and third bounces
+    // carry close to their physical weight. Leak guards apply to
+    // the feedback sample too, so bounce does not cross walls either.
+    constexpr float kFeedbackGain = 0.38f;
     const std::vector<OmniGiProbe> previous = probes_;
     const OmniGiSettings settings = settings_;
+    const OmniGiProbeGrid previous_grid = BuildOmniGiProbeGrid(
+        previous, std::max(2.0f, settings.probe_spacing * 1.0f));
     const OmniGiSceneQuery query =
-        [&scene, &shadow_rays, &previous, &settings](
+        [&scene, &shadow_rays, &previous, &previous_grid, &settings](
             const OmniGiVec3& origin, const OmniGiVec3& direction,
             float max_distance) {
             OmniGiColor albedo{0.0f, 0.0f, 0.0f};
@@ -503,8 +705,8 @@ OmniGiAutoStats OmniGiAutoSystem::Frame(const OmniGiAutoScene& scene) {
                         hit.normal[1] * 0.1f,
                     origin[2] + direction[2] * hit.distance +
                         hit.normal[2] * 0.1f};
-                const OmniGiColor bounce =
-                    FeedbackBounce(previous, point, hit.normal, settings);
+                const OmniGiColor bounce = FeedbackBounce(
+                    previous, previous_grid, point, hit.normal, settings);
                 for (int c = 0; c < 3; ++c)
                     hit.radiance[c] +=
                         kFeedbackGain * albedo[c] * bounce[c];

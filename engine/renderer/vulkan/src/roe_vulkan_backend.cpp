@@ -59,33 +59,54 @@ struct VulkanBackend::Impl {
     VkBuffer omni_probe_buffer = VK_NULL_HANDLE;
     VkDeviceMemory omni_probe_memory = VK_NULL_HANDLE;
     void* omni_probe_mapped = nullptr;
+    VkBuffer omni_grid_buffer = VK_NULL_HANDLE;
+    VkDeviceMemory omni_grid_memory = VK_NULL_HANDLE;
+    void* omni_grid_mapped = nullptr;
     bool omni_probes_dirty = true;
     std::uint32_t omni_packed_count = 0;
+    OmniGiVec3 omni_grid_origin{0.0f, 0.0f, 0.0f};
+    float omni_grid_cell_size = 3.0f;
+    std::array<std::uint32_t, 3> omni_grid_dims{0, 0, 0};
     bool OmniGiEnabled() const noexcept {
         return omni_settings.quality != OmniGiQuality::Off &&
                !omni_probes.empty();
     }
     void UploadOmniGiProbes() noexcept {
-        if (!omni_probes_dirty || !omni_probe_mapped) return;
-        std::vector<OmniGiGpuProbe> packed;
+        if (!omni_probes_dirty || !omni_probe_mapped || !omni_grid_mapped)
+            return;
+        OmniGiPackedProbes packed;
         try {
-            // Per-pixel loop cap by tier: Recommended stays bounded for
-            // weaker GPUs, High spends more. Frame cost is unmeasured.
+            // Probes packed in grid-cell order; the shader checks 27
+            // neighbouring cells per pixel instead of scanning the
+            // whole field, so the Recommended cap could rise to 128
+            // under the same ray budget. Frame cost is unmeasured.
             const std::size_t cap =
                 OmniGiScreenProbeCap(omni_settings.quality);
-            packed = PackOmniGiProbesForScreen(omni_probes, cap);
+            const float radius =
+                std::max(3.0f, omni_settings.probe_spacing * 1.5f);
+            packed = PackOmniGiProbesWithGrid(omni_probes, cap, radius);
         } catch (...) {
             return; // keep previous upload; retry next frame
         }
-        omni_packed_count = static_cast<std::uint32_t>(packed.size());
-        if (!packed.empty())
-            std::memcpy(omni_probe_mapped, packed.data(),
-                        packed.size() * sizeof(OmniGiGpuProbe));
+        omni_packed_count = static_cast<std::uint32_t>(packed.probes.size());
+        omni_grid_origin = packed.origin;
+        omni_grid_cell_size = packed.cell_size;
+        omni_grid_dims = packed.dims;
+        if (!packed.probes.empty())
+            std::memcpy(omni_probe_mapped, packed.probes.data(),
+                        packed.probes.size() * sizeof(OmniGiGpuProbe));
+        std::memset(omni_grid_mapped, 0,
+                    sizeof(std::uint32_t) * 2 * 4096);
+        if (!packed.cells.empty())
+            std::memcpy(omni_grid_mapped, packed.cells.data(),
+                        std::min<std::size_t>(packed.cells.size(), 4096) *
+                            sizeof(std::uint32_t) * 2);
         omni_probes_dirty = false;
     }
-    // Automatic loop frame: rebuild the analytic GI scene from this
-    // frame's draws (world bounding box per mesh, albedo = base color
-    // times average vertex color; overlay sprites excluded), measure
+    // Automatic loop frame: rebuild the GI scene from this frame's
+    // draws (sampled exact triangles per mesh, bounding box for
+    // bounds/culling and as cap fallback; albedo = base color times
+    // vertex color; overlay sprites excluded), measure
     // under budget and stage the probes for upload. Invalid draws
     // skip the update entirely; the caller's own validation then
     // rejects the frame exactly as before. Allocation failure keeps
@@ -111,7 +132,34 @@ struct VulkanBackend::Impl {
                     if (!std::isfinite(draw.model[m])) return;
                 if (draw.overlay2d) continue;
                 if (scene.boxes.size() >= kOmniGiAutoMaxBoxes) continue;
+                // Exact triangles when the whole sampled subset fits
+                // the scene cap; otherwise the bounding box answers
+                // (never both, which would double-occlude).
+                const bool use_triangles =
+                    !slot.gi_triangles.empty() &&
+                    scene.triangles.size() + slot.gi_triangles.size() <=
+                        kOmniGiAutoMaxTriangles;
+                if (use_triangles) {
+                    for (const auto& local_tri : slot.gi_triangles) {
+                        OmniGiAutoTriangle tri{};
+                        for (int corner = 0; corner < 3; ++corner) {
+                            const auto& local = local_tri.vertices[corner];
+                            for (int axis = 0; axis < 3; ++axis)
+                                tri.vertices[corner][axis] =
+                                    draw.model[axis] * local[0] +
+                                    draw.model[4 + axis] * local[1] +
+                                    draw.model[8 + axis] * local[2] +
+                                    draw.model[12 + axis];
+                        }
+                        for (int c = 0; c < 3; ++c)
+                            tri.albedo[c] =
+                                std::clamp(draw.base_color[c], 0.0f, 1.0f) *
+                                local_tri.color[c];
+                        scene.triangles.push_back(tri);
+                    }
+                }
                 OmniGiAutoBox box;
+                box.occludes = !use_triangles;
                 bool first = true;
                 for (int corner = 0; corner < 8; ++corner) {
                     const std::array<float, 3> local{
@@ -198,10 +246,19 @@ struct VulkanBackend::Impl {
         std::uint32_t vertex_count = 0, index_count = 0, generation = 1;
         bool alive = false;
         // Local bounds + average vertex color, kept for the Omni-GI
-        // automatic scene (mesh approximated by its bounding box).
+        // automatic scene, plus a stride-sampled subset of the real
+        // triangles (at most 1024 per mesh) so GI occlusion/bounce
+        // follows concave and rotated detail instead of the bounding
+        // box. The box remains for bounds/culling and as fallback
+        // when the scene triangle cap is full.
         std::array<float, 3> bounds_min{0.0f, 0.0f, 0.0f};
         std::array<float, 3> bounds_max{0.0f, 0.0f, 0.0f};
         std::array<float, 3> average_color{1.0f, 1.0f, 1.0f};
+        struct GiTriangle {
+            std::array<std::array<float, 3>, 3> vertices{};
+            std::array<float, 3> color{1.0f, 1.0f, 1.0f};
+        };
+        std::vector<GiTriangle> gi_triangles;
     };
     // Presentation (window surface) state. Empty in off-screen-only mode.
     VkSurfaceKHR surface = VK_NULL_HANDLE;
@@ -333,8 +390,9 @@ struct VulkanBackend::Impl {
 
         // Composite pass layout: binding 0 scene color, binding 1 scene
         // depth, binding 2 post-process uniforms (volumetric fog),
-        // binding 3 Omni-GI probes (storage buffer, CPU-measured).
-        VkDescriptorSetLayoutBinding composite_bindings[4]{};
+        // binding 3 Omni-GI probes (storage buffer, CPU-measured),
+        // binding 4 Omni-GI probe grid cell table.
+        VkDescriptorSetLayoutBinding composite_bindings[5]{};
         for (int i = 0; i < 2; ++i) {
             composite_bindings[i].binding = static_cast<std::uint32_t>(i);
             composite_bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -349,9 +407,13 @@ struct VulkanBackend::Impl {
         composite_bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         composite_bindings[3].descriptorCount = 1;
         composite_bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        composite_bindings[4].binding = 4;
+        composite_bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        composite_bindings[4].descriptorCount = 1;
+        composite_bindings[4].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
         VkDescriptorSetLayoutCreateInfo composite_set_info{
             VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        composite_set_info.bindingCount = 4;
+        composite_set_info.bindingCount = 5;
         composite_set_info.pBindings = composite_bindings;
         if (vkCreateDescriptorSetLayout(device, &composite_set_info, nullptr,
                                         &composite_set_layout) != VK_SUCCESS)
@@ -433,7 +495,7 @@ struct VulkanBackend::Impl {
     }
 
     bool CreatePostResources() noexcept {
-        constexpr VkDeviceSize kUniformSize = sizeof(float) * 52; // invVP(16) + fog(8) + volumetric fog(20) + omni-gi(8)
+        constexpr VkDeviceSize kUniformSize = sizeof(float) * 60; // invVP(16) + fog(8) + volumetric fog(20) + omni-gi(16)
         VkBufferCreateInfo buffer_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         buffer_info.size = kUniformSize;
         buffer_info.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
@@ -500,6 +562,34 @@ struct VulkanBackend::Impl {
                         &omni_probe_mapped) != VK_SUCCESS)
             return false;
         std::memset(omni_probe_mapped, 0, static_cast<std::size_t>(kProbeSize));
+        // Omni-GI probe grid cell table: 16^3 cells of (start, count).
+        constexpr VkDeviceSize kGridSize = sizeof(std::uint32_t) * 2 * 4096;
+        VkBufferCreateInfo grid_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        grid_info.size = kGridSize;
+        grid_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        grid_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(device, &grid_info, nullptr, &omni_grid_buffer) !=
+            VK_SUCCESS)
+            return false;
+        VkMemoryRequirements grid_req{};
+        vkGetBufferMemoryRequirements(device, omni_grid_buffer, &grid_req);
+        const auto grid_type = FindMemoryType(
+            grid_req.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (grid_type == UINT32_MAX) return false;
+        VkMemoryAllocateInfo grid_alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        grid_alloc.allocationSize = grid_req.size;
+        grid_alloc.memoryTypeIndex = grid_type;
+        if (vkAllocateMemory(device, &grid_alloc, nullptr,
+                             &omni_grid_memory) != VK_SUCCESS ||
+            vkBindBufferMemory(device, omni_grid_buffer, omni_grid_memory,
+                               0) != VK_SUCCESS)
+            return false;
+        if (vkMapMemory(device, omni_grid_memory, 0, kGridSize, 0,
+                        &omni_grid_mapped) != VK_SUCCESS)
+            return false;
+        std::memset(omni_grid_mapped, 0, static_cast<std::size_t>(kGridSize));
         omni_probes_dirty = true;
         return true;
     }
@@ -1080,12 +1170,14 @@ struct VulkanBackend::Impl {
             depth_image_info.imageView = present_depth_views[i];
             depth_image_info.sampler = depth_sampler;
             VkDescriptorBufferInfo vol_buffer_info{
-                post_ubo_buffer, 0, sizeof(float) * 52};
+                post_ubo_buffer, 0, sizeof(float) * 60};
             VkDescriptorBufferInfo probe_buffer_info{
                 omni_probe_buffer, 0,
                 sizeof(OmniGiGpuProbe) * kOmniGiMaxScreenProbes};
-            VkWriteDescriptorSet scene_writes[4]{};
-            for (int b = 0; b < 4; ++b)
+            VkDescriptorBufferInfo grid_buffer_info{
+                omni_grid_buffer, 0, sizeof(std::uint32_t) * 2 * 4096};
+            VkWriteDescriptorSet scene_writes[5]{};
+            for (int b = 0; b < 5; ++b)
                 scene_writes[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             scene_writes[0].dstSet = present_scene_descriptors[i];
             scene_writes[0].dstBinding = 0;
@@ -1107,7 +1199,12 @@ struct VulkanBackend::Impl {
             scene_writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             scene_writes[3].descriptorCount = 1;
             scene_writes[3].pBufferInfo = &probe_buffer_info;
-            vkUpdateDescriptorSets(device, 4, scene_writes, 0, nullptr);
+            scene_writes[4].dstSet = present_scene_descriptors[i];
+            scene_writes[4].dstBinding = 4;
+            scene_writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            scene_writes[4].descriptorCount = 1;
+            scene_writes[4].pBufferInfo = &grid_buffer_info;
+            vkUpdateDescriptorSets(device, 5, scene_writes, 0, nullptr);
             VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
             if (vkCreateSemaphore(device, &sem, nullptr, &render_finished[i]) != VK_SUCCESS) {
                 DestroySwapchain(); return false;
@@ -1231,6 +1328,10 @@ struct VulkanBackend::Impl {
         if (device && omni_probe_memory) vkFreeMemory(device, omni_probe_memory, nullptr);
         omni_probe_buffer = VK_NULL_HANDLE; omni_probe_memory = VK_NULL_HANDLE;
         omni_probe_mapped = nullptr;
+        if (device && omni_grid_buffer) vkDestroyBuffer(device, omni_grid_buffer, nullptr);
+        if (device && omni_grid_memory) vkFreeMemory(device, omni_grid_memory, nullptr);
+        omni_grid_buffer = VK_NULL_HANDLE; omni_grid_memory = VK_NULL_HANDLE;
+        omni_grid_mapped = nullptr;
         if (device && post_ubo_buffer) vkDestroyBuffer(device, post_ubo_buffer, nullptr);
         if (device && post_ubo_memory) vkFreeMemory(device, post_ubo_memory, nullptr);
         post_ubo_buffer = VK_NULL_HANDLE; post_ubo_memory = VK_NULL_HANDLE;
@@ -1360,8 +1461,10 @@ struct PostProcessUniforms {
     float vol_shadow[4];
     float omni_params[4];  // strength*tier, enabled, leak softness, count
     float omni_params2[4]; // influence radius, 0, 0, 0
+    float omni_grid_origin[4]; // xyz origin, w cell size
+    float omni_grid_dims[4];   // xyz dims in cells, 0
 };
-static_assert(sizeof(PostProcessUniforms) == sizeof(float) * 52);
+static_assert(sizeof(PostProcessUniforms) == sizeof(float) * 60);
 struct CompositePushConstants {
     float params[4];
     float tonemap_params[4];
@@ -1720,6 +1823,14 @@ void VulkanBackend::Impl::UpdatePostUniforms(const float* view_projection) noexc
     uniforms.omni_params[3] = static_cast<float>(omni_packed_count);
     uniforms.omni_params2[0] =
         std::max(3.0f, omni_settings.probe_spacing * 1.5f);
+    uniforms.omni_grid_origin[0] = omni_grid_origin[0];
+    uniforms.omni_grid_origin[1] = omni_grid_origin[1];
+    uniforms.omni_grid_origin[2] = omni_grid_origin[2];
+    uniforms.omni_grid_origin[3] = omni_grid_cell_size;
+    uniforms.omni_grid_dims[0] = static_cast<float>(omni_grid_dims[0]);
+    uniforms.omni_grid_dims[1] = static_cast<float>(omni_grid_dims[1]);
+    uniforms.omni_grid_dims[2] = static_cast<float>(omni_grid_dims[2]);
+    uniforms.omni_grid_dims[3] = 0.0f;
     std::memcpy(post_ubo_mapped, &uniforms, sizeof(uniforms));
 }
 
@@ -2413,12 +2524,14 @@ bool VulkanBackend::CreateOffscreenTarget(std::uint32_t width, std::uint32_t hei
     depth_image_info.imageView = s.depth_view;
     depth_image_info.sampler = s.depth_sampler;
     VkDescriptorBufferInfo vol_buffer_info{s.post_ubo_buffer, 0,
-                                           sizeof(float) * 52};
+                                           sizeof(float) * 60};
     VkDescriptorBufferInfo probe_buffer_info{
         s.omni_probe_buffer, 0,
         sizeof(OmniGiGpuProbe) * kOmniGiMaxScreenProbes};
-    VkWriteDescriptorSet scene_writes[4]{};
-    for (int b = 0; b < 4; ++b)
+    VkDescriptorBufferInfo grid_buffer_info{
+        s.omni_grid_buffer, 0, sizeof(std::uint32_t) * 2 * 4096};
+    VkWriteDescriptorSet scene_writes[5]{};
+    for (int b = 0; b < 5; ++b)
         scene_writes[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     scene_writes[0].dstSet = s.bloom_scene_descriptor;
     scene_writes[0].dstBinding = 0;
@@ -2440,7 +2553,12 @@ bool VulkanBackend::CreateOffscreenTarget(std::uint32_t width, std::uint32_t hei
     scene_writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     scene_writes[3].descriptorCount = 1;
     scene_writes[3].pBufferInfo = &probe_buffer_info;
-    vkUpdateDescriptorSets(s.device, 4, scene_writes, 0, nullptr);
+    scene_writes[4].dstSet = s.bloom_scene_descriptor;
+    scene_writes[4].dstBinding = 4;
+    scene_writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    scene_writes[4].descriptorCount = 1;
+    scene_writes[4].pBufferInfo = &grid_buffer_info;
+    vkUpdateDescriptorSets(s.device, 5, scene_writes, 0, nullptr);
     s.width = width; s.height = height;
     return true;
 }
@@ -2564,6 +2682,37 @@ MeshHandle VulkanBackend::CreateMesh(const MeshVertex* vertices, std::uint32_t v
     for (int c = 0; c < 3; ++c)
         slot.average_color[c] =
             static_cast<float>(color_sum[c] / vertex_count);
+    // Retain a stride-sampled triangle subset for Omni-GI exact
+    // queries (cap 1024 per mesh; allocation failure just leaves the
+    // bounding-box fallback in place).
+    slot.gi_triangles.clear();
+    try {
+        const std::uint32_t triangle_count = index_count / 3;
+        const std::uint32_t keep = std::min(triangle_count, 1024u);
+        slot.gi_triangles.reserve(keep);
+        for (std::uint32_t i = 0; i < keep; ++i) {
+            const std::uint32_t tri_index =
+                triangle_count <= keep
+                    ? i
+                    : static_cast<std::uint32_t>(
+                          (static_cast<std::uint64_t>(i) * triangle_count) /
+                          keep);
+            decltype(slot)::GiTriangle tri{};
+            std::array<double, 3> tri_color{0.0, 0.0, 0.0};
+            for (int corner = 0; corner < 3; ++corner) {
+                const MeshVertex& v = vertices[indices[tri_index * 3 + corner]];
+                tri.vertices[corner] = {v.x, v.y, v.z};
+                tri_color[0] += v.r;
+                tri_color[1] += v.g;
+                tri_color[2] += v.b;
+            }
+            for (int c = 0; c < 3; ++c)
+                tri.color[c] = static_cast<float>(tri_color[c] / 3.0);
+            slot.gi_triangles.push_back(tri);
+        }
+    } catch (...) {
+        slot.gi_triangles.clear();
+    }
     return {slot_index, slot.generation};
 }
 
@@ -2581,6 +2730,7 @@ bool VulkanBackend::DestroyMesh(MeshHandle mesh) noexcept {
     slot.vertex_buffer = slot.index_buffer = VK_NULL_HANDLE;
     slot.vertex_memory = slot.index_memory = VK_NULL_HANDLE;
     slot.vertex_count = slot.index_count = 0; slot.alive = false;
+    slot.gi_triangles.clear();
     ++slot.generation; if (slot.generation == 0) ++slot.generation;
     s.free_meshes.push_back(mesh.index);
     return true;
