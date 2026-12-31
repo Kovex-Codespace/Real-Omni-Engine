@@ -1,0 +1,191 @@
+#pragma once
+
+// Omni-GI foundation (v0.8, first slice).
+//
+// Design agreed 2026-12-30/31: the win over Unity is not peak quality but
+// "no baking, follows moving objects, holds up on weak PCs". Three layers:
+//   1. Probe layer (this file): auto-placed probes, updated a few per frame
+//      under a strict budget, each carrying the distance to the nearest
+//      wall so light does not leak through geometry.
+//   2. Screen-space layer (syonantetsu's side, NOT implemented here):
+//      fine bounce detail from what is on screen.
+//   3. Compositing (this file): the two layers are mixed by confidence,
+//      never simply added, so the same bounce is not counted twice.
+// Composite position candidate: contact shadow -> GTAO -> Omni-GI ->
+// volumetric fog -> bloom -> ACES (existing order preserved).
+//
+// This slice is the CPU reference and the handoff contract only. GPU
+// integration, real-screen appearance and weak-PC frame cost are NOT
+// implemented or measured yet.
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace roe {
+
+using OmniGiVec3 = std::array<float, 3>;
+using OmniGiColor = std::array<float, 3>; // linear RGB, >= 0
+
+enum class OmniGiQuality : std::uint8_t { Off, Recommended, High };
+
+struct OmniGiSettings {
+    OmniGiQuality quality = OmniGiQuality::Off;
+    float strength = 1.0f;          // overall indirect strength [0, 4]
+    float probe_spacing = 2.0f;     // world units between probes (0, 100]
+    std::size_t max_probes = 4096;  // hard cap; spacing grows to fit
+    std::size_t updates_per_frame = 64; // probe update budget per frame
+    float temporal_blend = 0.25f;   // new measurement weight per update (0, 1]
+    float leak_softness = 0.5f;     // wall-distance falloff width, world units
+};
+
+// Fast Test must never enable Omni-GI. Recommended turns it on with a
+// conservative budget; High spends more probes and updates per frame.
+inline constexpr OmniGiSettings DefaultOmniGiSettings(bool fast_test_profile,
+                                                      bool high_quality) noexcept {
+    OmniGiSettings settings{};
+    if (fast_test_profile) {
+        settings.quality = OmniGiQuality::Off;
+        settings.updates_per_frame = 0;
+        return settings;
+    }
+    if (high_quality) {
+        settings.quality = OmniGiQuality::High;
+        settings.probe_spacing = 1.25f;
+        settings.max_probes = 16384;
+        settings.updates_per_frame = 256;
+        settings.temporal_blend = 0.35f;
+    } else {
+        settings.quality = OmniGiQuality::Recommended;
+    }
+    return settings;
+}
+
+// ---- Handoff contract -------------------------------------------------
+// What each layer hands to compositing, per shaded point. The probe layer
+// fills this from the probe field; the screen-space layer fills the same
+// shape from screen data. confidence is how much the layer trusts its own
+// answer at this point (0 = no idea, 1 = certain); compositing mixes by
+// confidence instead of adding, which is what prevents double counting.
+struct IndirectLightSample {
+    OmniGiColor color{0.0f, 0.0f, 0.0f}; // indirect irradiance, linear RGB
+    float confidence = 0.0f;              // [0, 1]
+    float wall_distance = 0.0f;           // nearest wall distance behind
+                                          // this estimate, world units
+    bool valid = false;
+};
+
+// Confidence-weighted mix. If both layers agree on a color, the result is
+// that color (not twice it). If one layer has no confidence, the other
+// wins outright. strength scales the final result.
+IndirectLightSample CompositeIndirectLight(const IndirectLightSample& probe_layer,
+                                           const IndirectLightSample& screen_layer,
+                                           float strength) noexcept;
+
+// ---- Probe layer ------------------------------------------------------
+struct OmniGiProbe {
+    OmniGiVec3 position{0.0f, 0.0f, 0.0f};
+    OmniGiColor color{0.0f, 0.0f, 0.0f}; // measured indirect irradiance
+    float wall_distance = 0.0f; // distance to nearest wall, world units
+    OmniGiVec3 wall_normal{0.0f, 1.0f, 0.0f}; // direction from that wall
+                                // into the probe's open side. Together
+                                // they define the wall plane: points on
+                                // the far side of it must not be lit by
+                                // this probe, points on the open side
+                                // are lit however far away they are.
+    float confidence = 0.0f;    // [0, 1], grows as the probe is updated
+    std::uint32_t age_frames = 0; // frames since last update
+};
+
+// Auto-placement: a regular grid over the bounds, no baking and no manual
+// placement. If the grid would exceed max_probes, spacing grows until it
+// fits, so the cap is a hard memory bound on weak PCs.
+std::vector<OmniGiProbe> PlaceOmniGiProbes(const OmniGiVec3& bounds_min,
+                                           const OmniGiVec3& bounds_max,
+                                           const OmniGiSettings& settings);
+
+// Leak factor in [0, 1]: how much a probe may contribute to a point.
+// The probe's nearest-wall plane splits space; points behind the plane
+// (the other side of the wall) fade out across leak_softness instead of
+// being lit through the wall. Points on the open side keep full weight.
+float OmniGiLeakFactor(const OmniGiProbe& probe, const OmniGiVec3& point,
+                       float leak_softness) noexcept;
+
+// Sample the probe field at a point (inverse-distance weights times the
+// leak factor). Camera-independent by construction, which is what keeps
+// the probe layer flicker-free while the camera rotates.
+IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
+                                       const OmniGiVec3& point,
+                                       const OmniGiSettings& settings) noexcept;
+
+// One incremental probe update: blend a fresh measurement in. Repeated
+// updates converge on a moving light's new bounce without a full rebake.
+void UpdateOmniGiProbe(OmniGiProbe& probe, const OmniGiColor& measured_color,
+                       float measured_wall_distance,
+                       const OmniGiVec3& measured_wall_normal,
+                       const OmniGiSettings& settings) noexcept;
+
+// Per-frame update budget: each frame selects at most updates_per_frame
+// probes, oldest first, so every probe is refreshed within
+// ceil(count / budget) frames and the per-frame cost is bounded no
+// matter how large the scene is.
+class OmniGiUpdateScheduler {
+public:
+    explicit OmniGiUpdateScheduler(std::size_t updates_per_frame) noexcept
+        : budget_(updates_per_frame) {}
+
+    // Ages every probe by one frame and returns the indices to update
+    // this frame (size <= budget). Selected probes have their age reset
+    // by the caller after updating, or via MarkUpdated.
+    std::vector<std::size_t> SelectForFrame(std::vector<OmniGiProbe>& probes);
+
+    void MarkUpdated(OmniGiProbe& probe) const noexcept { probe.age_frames = 0; }
+    std::size_t budget() const noexcept { return budget_; }
+
+private:
+    std::size_t budget_;
+};
+
+// ---- Test scenes ------------------------------------------------------
+// The four scenes that decide whether Omni-GI may claim anything. Each
+// carries its pass metric as data so results are numbers, not impressions.
+enum class OmniGiTestSceneId : std::uint8_t {
+    OffScreenColorWall,   // bounce from a colored wall outside the view
+    WallLeak,             // bright room must not light the dark room
+    CameraRotationFlicker,// same point, rotating camera, stable result
+    MovingLight,          // bounce follows a moving light within budget
+};
+
+struct OmniGiTestScene {
+    OmniGiTestSceneId id;
+    const char* name;
+    const char* setup;       // what is in the scene
+    const char* metric;      // how the number is taken
+    float pass_threshold;    // meaning depends on the scene, see metric
+};
+
+inline constexpr std::array<OmniGiTestScene, 4> OmniGiTestScenes() noexcept {
+    return {{
+        {OmniGiTestSceneId::OffScreenColorWall, "off-screen color wall",
+         "red wall outside the camera view, white floor in view",
+         "red share R/(R+G+B) of indirect light on the floor; "
+         "screen-space alone scores ~1/3 (no red), probe layer must push it up",
+         0.55f}, // pass: red share >= 0.55
+        {OmniGiTestSceneId::WallLeak, "wall leak",
+         "bright room and dark room separated by one wall",
+         "indirect brightness in the dark room / in the bright room",
+         0.05f}, // pass: leak ratio <= 0.05
+        {OmniGiTestSceneId::CameraRotationFlicker, "camera rotation flicker",
+         "fixed room, camera rotates 360 degrees around a sample point",
+         "max relative variation of indirect light at the point over angles",
+         0.02f}, // pass: variation <= 0.02
+        {OmniGiTestSceneId::MovingLight, "moving light",
+         "light jumps to a new position; probes update under frame budget",
+         "frames until probe color reaches 90% of the new bounce, "
+         "with per-frame updates never exceeding the budget",
+         30.0f}, // pass: frames <= 30
+    }};
+}
+
+} // namespace roe
