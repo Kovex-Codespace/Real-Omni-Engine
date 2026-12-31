@@ -22,7 +22,7 @@ Create a production desktop bundle:
 npm run tauri:build
 ```
 
-Vite bundles the frontend and the local Three.js dependency into `dist/`; Tauri loads that optimized local bundle. The running desktop app does not fetch Three.js from a CDN. The GitHub Actions browser screenshot job uses Chromium only in CI to render deterministic PNG artifacts; Chromium is not packaged into the desktop app.
+Vite bundles the frontend and the local Three.js dependency into `dist/`; Tauri loads that optimized local bundle. The running desktop app does not fetch Three.js from a CDN. Three.js is the labeled fallback preview (shown only when the native embedded viewport is unavailable) plus model loading and gizmo/orbit interaction; the scene pane's primary rendering is the native embedded viewport (Metal on macOS, Vulkan child window on Windows/Linux-X11). The GitHub Actions browser screenshot job uses Chromium only in CI to render deterministic PNG artifacts; Chromium is not packaged into the desktop app.
 
 ## Home / Project Manager
 
@@ -45,7 +45,7 @@ The browser-only preview cannot write arbitrary project folders. It stores previ
 
 ## Current project template status
 
-The project manifest and scene starter are created for each template. The engine now has a native 2D sprite foundation (scene component, save/reload, Vulkan sprite drawing); the 2D template is still a project/scene format starter and editor 2D authoring tools are not implemented yet. The 3D scene editor remains a Three.js browser/WebView preview and is not yet connected to the C++ scene and Vulkan renderer. In the Tauri desktop app, Save Scene writes the current supported scene layout to `Scenes/Main.rsc`, and reopening the project restores primitive objects and transforms. Imported model files are not copied into `Assets/` yet; their references are saved, but the user must re-import those files after reopening. Browser preview exports a JSON file instead of writing into arbitrary folders.
+The project manifest and scene starter are created for each template. The engine now has a native 2D sprite foundation (scene component, save/reload, Vulkan sprite drawing); the 2D template is still a project/scene format starter and editor 2D authoring tools are not implemented yet. The 3D scene editor's primary rendering is the native embedded viewport (Metal on macOS, Vulkan child window on Windows/Linux-X11), connected to the C++ scene and renderer; Three.js remains only as the labeled fallback preview plus model loading and gizmo/orbit interaction. In the Tauri desktop app, Save Scene writes the current supported scene layout to `Scenes/Main.rsc`, and reopening the project restores primitive objects and transforms. Imported model files are not copied into `Assets/` yet; their references are saved, but the user must re-import those files after reopening. Browser preview exports a JSON file instead of writing into arbitrary folders.
 
 ## Native shell boundary
 
