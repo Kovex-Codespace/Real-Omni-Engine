@@ -36,6 +36,8 @@ static_assert(sel::kPresentMailbox == VK_PRESENT_MODE_MAILBOX_KHR);
 static_assert(sel::kPresentImmediate == VK_PRESENT_MODE_IMMEDIATE_KHR);
 static_assert(sel::kPresentFifoRelaxed == VK_PRESENT_MODE_FIFO_RELAXED_KHR);
 
+void InvertMat4(const float* in, float* out) noexcept;
+
 struct VulkanBackend::Impl {
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical_device = VK_NULL_HANDLE;
@@ -112,8 +114,33 @@ struct VulkanBackend::Impl {
     // rejects the frame exactly as before. Allocation failure keeps
     // the previous probes and retries next frame.
     void UpdateOmniGiAuto(const MeshDraw* draws, std::uint32_t draw_count,
-                          const PbrSettings& pbr) noexcept {
+                          const PbrSettings& pbr,
+                          const float* view_projection = nullptr) noexcept {
         if (!omni_auto_enabled) return;
+        // Camera focus from the inverse view-projection: unproject
+        // the screen center at near and far depth. Visible probes
+        // then win the update budget; unseen ones go coarse.
+        if (view_projection) {
+            float inv[16];
+            InvertMat4(view_projection, inv);
+            auto unproject = [&inv](float z, OmniGiVec3& out) {
+                const float w = inv[3 * 4 + 3] * 1.0f + inv[2 * 4 + 3] * z;
+                if (std::abs(w) < 1e-8f) return false;
+                for (int axis = 0; axis < 3; ++axis)
+                    out[axis] = (inv[2 * 4 + axis] * z + inv[3 * 4 + axis]) / w;
+                return std::isfinite(out[0]) && std::isfinite(out[1]) &&
+                       std::isfinite(out[2]);
+            };
+            OmniGiVec3 near_point{}, far_point{};
+            if (unproject(0.0f, near_point) && unproject(1.0f, far_point)) {
+                OmniGiViewFocus focus{};
+                focus.position = near_point;
+                for (int axis = 0; axis < 3; ++axis)
+                    focus.forward[axis] = far_point[axis] - near_point[axis];
+                focus.valid = true;
+                omni_auto.SetViewFocus(focus);
+            }
+        }
         try {
             OmniGiAutoScene scene;
             scene.directional_direction = pbr.light_direction;
@@ -2051,7 +2078,7 @@ PresentResult VulkanBackend::PresentMeshes(const MeshDraw* draws, std::uint32_t 
         vkDeviceWaitIdle(s.device);
         if (!s.CreateSwapchain()) return PresentResult::NeedsRecreate;
     }
-    s.UpdateOmniGiAuto(draws, draw_count, pbr_settings_);
+    s.UpdateOmniGiAuto(draws, draw_count, pbr_settings_, view_projection);
     const bool composite_enabled = HasCompositeEffects(s.post_settings, s.OmniGiEnabled());
     // Validate draws before touching synchronization primitives.
     struct Item {
@@ -2979,7 +3006,7 @@ bool VulkanBackend::RenderIndexedMeshes(const MeshDraw* draws, std::uint32_t dra
         if (!std::isfinite(view_projection[i])) return false;
 
     auto& s = *impl_;
-    s.UpdateOmniGiAuto(draws, draw_count, pbr_settings_);
+    s.UpdateOmniGiAuto(draws, draw_count, pbr_settings_, view_projection);
     const bool composite_enabled = HasCompositeEffects(s.post_settings, s.OmniGiEnabled());
     if (composite_enabled && (!s.bloom_scene_framebuffer || !s.bloom_composite_framebuffer ||
                           !s.overlay_after_composite_framebuffer ||

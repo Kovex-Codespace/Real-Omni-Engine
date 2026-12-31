@@ -720,7 +720,8 @@ OmniGiAutoStats OmniGiAutoSystem::Frame(const OmniGiAutoScene& scene) {
             return hit;
         };
     const OmniGiFrameStats frame =
-        MeasureOmniGiFrame(probes_, query, settings_, measure, scheduler_);
+        MeasureOmniGiFrame(probes_, query, settings_, measure, scheduler_,
+                           focus_);
     stats.probes_updated = frame.probes_updated;
     stats.rays_cast = frame.rays_cast;
     stats.shadow_rays_cast = shadow_rays;

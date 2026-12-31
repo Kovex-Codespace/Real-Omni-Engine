@@ -397,15 +397,60 @@ void UpdateOmniGiProbe(OmniGiProbe& probe, const OmniGiColor& measured_color,
     probe.age_frames = 0;
 }
 
+float OmniGiProbePriority(const OmniGiProbe& probe,
+                          const OmniGiViewFocus& focus) noexcept {
+    if (!focus.valid) return 1.0f;
+    float to_probe[3];
+    float dist_sq = 0.0f;
+    float forward_sq = 0.0f;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (!Finite(probe.position[axis]) || !Finite(focus.position[axis]) ||
+            !Finite(focus.forward[axis]))
+            return 1.0f;
+        to_probe[axis] = probe.position[axis] - focus.position[axis];
+        dist_sq += to_probe[axis] * to_probe[axis];
+        forward_sq += focus.forward[axis] * focus.forward[axis];
+    }
+    if (forward_sq <= 1e-8f) return 1.0f;
+    const float dist = std::sqrt(dist_sq);
+    // View factor: 1 straight ahead, 0.25 at the screen edge, 0
+    // behind. Distance factor: full within a room, easing off far
+    // away. The 0.15 floor keeps unseen probes coarse, not stopped.
+    float view = 1.0f;
+    if (dist > 1e-4f) {
+        float cosine = 0.0f;
+        for (int axis = 0; axis < 3; ++axis)
+            cosine += to_probe[axis] * focus.forward[axis];
+        cosine /= dist * std::sqrt(forward_sq);
+        view = Clamp01(cosine * 0.5f + 0.5f);
+        view *= view;
+    }
+    const float distance_factor = 1.0f / (1.0f + dist / 16.0f);
+    return std::clamp(0.15f + 0.85f * view * distance_factor, 0.15f, 1.0f);
+}
+
 std::vector<std::size_t> OmniGiUpdateScheduler::SelectForFrame(
     std::vector<OmniGiProbe>& probes) {
+    return SelectForFrame(probes, OmniGiViewFocus{});
+}
+
+std::vector<std::size_t> OmniGiUpdateScheduler::SelectForFrame(
+    std::vector<OmniGiProbe>& probes, const OmniGiViewFocus& focus) {
     for (OmniGiProbe& probe : probes) ++probe.age_frames;
     std::vector<std::size_t> order(probes.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
     const std::size_t take = std::min(budget_, probes.size());
+    // Score age * priority: a visible probe is due after a few
+    // frames, an unseen one ages until its score wins anyway, so
+    // nothing starves and a camera turn finds a coarse-but-live
+    // field instead of a stale one.
+    std::vector<float> score(probes.size());
+    for (std::size_t i = 0; i < probes.size(); ++i)
+        score[i] = static_cast<float>(probes[i].age_frames) *
+                   OmniGiProbePriority(probes[i], focus);
     std::partial_sort(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(take),
                       order.end(), [&](std::size_t a, std::size_t b) {
-                          return probes[a].age_frames > probes[b].age_frames;
+                          return score[a] > score[b];
                       });
     order.resize(take);
     return order;

@@ -242,10 +242,12 @@ OmniGiFrameStats MeasureOmniGiFrame(std::vector<OmniGiProbe>& probes,
                                     const OmniGiSceneQuery& query,
                                     const OmniGiSettings& settings,
                                     const OmniGiMeasureSettings& measure,
-                                    OmniGiUpdateScheduler& scheduler) {
+                                    OmniGiUpdateScheduler& scheduler,
+                                    const OmniGiViewFocus& focus) {
     OmniGiFrameStats stats{};
     if (settings.quality == OmniGiQuality::Off) return stats;
-    const std::vector<std::size_t> selected = scheduler.SelectForFrame(probes);
+    const std::vector<std::size_t> selected =
+        scheduler.SelectForFrame(probes, focus);
     for (std::size_t index : selected) {
         const OmniGiMeasurement measurement =
             MeasureOmniGiProbe(probes[index], query, measure, index);

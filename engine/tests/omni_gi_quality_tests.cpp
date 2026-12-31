@@ -451,6 +451,55 @@ int main() {
               "exact-triangle scene cap is 8192 (BVH)");
     }
 
+    // ---- View-focus update priority (third quality pass) --------------
+    // Unseen places go coarse, not silent: with a camera focus, the
+    // update budget concentrates on visible probes while behind /
+    // far probes still refresh at a floored rate, so a camera turn
+    // finds a live field and off-screen bounce keeps arriving.
+    {
+        std::vector<OmniGiProbe> field;
+        for (int i = 0; i < 32; ++i) {
+            OmniGiProbe front{}; // in view, near
+            front.position = {static_cast<float>(i % 8) - 3.5f, 1.0f,
+                              -4.0f - static_cast<float>(i / 8)};
+            front.confidence = 1.0f;
+            field.push_back(front);
+            OmniGiProbe back{}; // behind the camera
+            back.position = {static_cast<float>(i % 8) - 3.5f, 1.0f,
+                             4.0f + static_cast<float>(i / 8)};
+            back.confidence = 1.0f;
+            field.push_back(back);
+        }
+        OmniGiViewFocus focus{};
+        focus.position = {0.0f, 1.5f, 0.0f};
+        focus.forward = {0.0f, 0.0f, -1.0f};
+        focus.valid = true;
+        const float front_priority = OmniGiProbePriority(field[0], focus);
+        const float back_priority = OmniGiProbePriority(field[1], focus);
+        OmniGiUpdateScheduler scheduler(8);
+        std::size_t front_updates = 0, back_updates = 0;
+        for (int frame = 0; frame < 60; ++frame) {
+            for (std::size_t index : scheduler.SelectForFrame(field, focus)) {
+                if (index % 2 == 0) ++front_updates; else ++back_updates;
+                field[index].age_frames = 0;
+            }
+        }
+        std::printf("view focus: priority front %.2f back %.2f; updates "
+                    "in 60 frames front %zu back %zu\n",
+                    front_priority, back_priority, front_updates,
+                    back_updates);
+        Check(front_priority > back_priority * 2.0f,
+              "visible probes outrank unseen ones");
+        Check(back_priority >= 0.15f,
+              "unseen priority is floored, never zero");
+        Check(front_updates > back_updates * 2,
+              "budget concentrates on the visible field");
+        Check(back_updates > 0,
+              "unseen probes still refresh (coarse, not stopped)");
+        Check(front_updates + back_updates == 60 * 8,
+              "per-frame update budget unchanged by focus");
+    }
+
     if (failures == 0)
         std::printf("omni_gi_quality_tests: all passed\n");
     return failures == 0 ? 0 : 1;

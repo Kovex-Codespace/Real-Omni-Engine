@@ -235,6 +235,12 @@ public:
     void Configure(const OmniGiSettings& settings);
     const OmniGiSettings& settings() const noexcept { return settings_; }
 
+    // Camera focus for update prioritization (rintaro's direction:
+    // unseen places go coarse, not silent). Set once per frame
+    // before Frame; without it every probe ages equally.
+    void SetViewFocus(const OmniGiViewFocus& focus) noexcept {
+        focus_ = focus;
+    }
     OmniGiAutoStats Frame(const OmniGiAutoScene& scene);
     const std::vector<OmniGiProbe>& probes() const noexcept { return probes_; }
     void Reset() noexcept;
@@ -244,6 +250,7 @@ private:
     OmniGiMeasureSettings measure_{};
     OmniGiUpdateScheduler scheduler_{0};
     std::vector<OmniGiProbe> probes_;
+    OmniGiViewFocus focus_{};
     OmniGiVec3 placed_bounds_min_{0.0f, 0.0f, 0.0f};
     OmniGiVec3 placed_bounds_max_{0.0f, 0.0f, 0.0f};
     bool placement_valid_ = false;

@@ -200,10 +200,30 @@ void UpdateOmniGiProbe(OmniGiProbe& probe, const OmniGiColor& measured_color,
                        const OmniGiVec3& measured_wall_normal,
                        const OmniGiSettings& settings) noexcept;
 
+// Where the camera is looking, for update prioritization: probes in
+// view and near the camera refresh often, probes behind the camera
+// or far away refresh rarely — coarse, never stopped, because an
+// off-screen colored wall is exactly what must keep bouncing into
+// view (test scene 1) and a camera turn must not find a stale field.
+struct OmniGiViewFocus {
+    OmniGiVec3 position{0.0f, 0.0f, 0.0f};
+    OmniGiVec3 forward{0.0f, 0.0f, -1.0f}; // need not be normalized
+    bool valid = false;
+};
+
+// Update priority in [0.15, 1]: 1 for a probe right in front of the
+// camera, falling with view angle and distance, floored at 0.15 so
+// unseen probes still refresh at a coarse rate. Invalid focus = 1
+// everywhere (the original oldest-first behavior).
+float OmniGiProbePriority(const OmniGiProbe& probe,
+                          const OmniGiViewFocus& focus) noexcept;
+
 // Per-frame update budget: each frame selects at most updates_per_frame
 // probes, oldest first, so every probe is refreshed within
 // ceil(count / budget) frames and the per-frame cost is bounded no
-// matter how large the scene is.
+// matter how large the scene is. With a view focus, selection scores
+// age * priority instead: visible probes win the budget, unseen ones
+// age until they are due anyway. The budget itself never changes.
 class OmniGiUpdateScheduler {
 public:
     explicit OmniGiUpdateScheduler(std::size_t updates_per_frame) noexcept
@@ -213,6 +233,8 @@ public:
     // this frame (size <= budget). Selected probes have their age reset
     // by the caller after updating, or via MarkUpdated.
     std::vector<std::size_t> SelectForFrame(std::vector<OmniGiProbe>& probes);
+    std::vector<std::size_t> SelectForFrame(std::vector<OmniGiProbe>& probes,
+                                            const OmniGiViewFocus& focus);
 
     void MarkUpdated(OmniGiProbe& probe) const noexcept { probe.age_frames = 0; }
     std::size_t budget() const noexcept { return budget_; }

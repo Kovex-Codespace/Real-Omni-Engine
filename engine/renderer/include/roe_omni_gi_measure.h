@@ -127,13 +127,16 @@ struct OmniGiFrameStats {
     std::size_t rays_cast = 0; // <= OmniGiRayBudgetPerFrame, always
 };
 
-// One frame of measurement: the scheduler picks the oldest probes under
-// the update budget, each is measured and accumulated. This is the
-// whole per-frame cost of the probe layer, bounded by construction.
+// One frame of measurement: the scheduler picks probes under the
+// update budget (oldest first, or age * view priority when a focus
+// is given: visible probes refresh often, unseen ones coarsely),
+// each is measured and accumulated. This is the whole per-frame cost
+// of the probe layer, bounded by construction either way.
 OmniGiFrameStats MeasureOmniGiFrame(std::vector<OmniGiProbe>& probes,
                                     const OmniGiSceneQuery& query,
                                     const OmniGiSettings& settings,
                                     const OmniGiMeasureSettings& measure,
-                                    OmniGiUpdateScheduler& scheduler);
+                                    OmniGiUpdateScheduler& scheduler,
+                                    const OmniGiViewFocus& focus = {});
 
 } // namespace roe
