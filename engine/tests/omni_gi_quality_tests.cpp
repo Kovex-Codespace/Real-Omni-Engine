@@ -4,7 +4,9 @@
 // surface facing the bounce source receives more than one facing
 // away, a probe near the floor still respects the wall beside it, a
 // small object's face does not become a wall, and light keeps
-// bouncing past the first bounce under the same budgets.
+// bouncing past the first bounce under the same budgets. Third pass
+// adds visible-bounce strength on a dark floor and view-focus update
+// priority (unseen probes coarse, not stopped).
 
 #include "roe_omni_gi_auto.h"
 
