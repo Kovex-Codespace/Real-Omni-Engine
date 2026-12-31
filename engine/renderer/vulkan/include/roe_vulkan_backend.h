@@ -1,6 +1,6 @@
 #pragma once
 
-#include "roe_omni_gi.h"
+#include "roe_omni_gi_auto.h"
 #include "roe_pbr.h"
 #include "roe_post_process.h"
 #include "roe_tonemap.h"
@@ -113,7 +113,17 @@ public:
     bool SetOmniGiProbes(const OmniGiSettings& settings,
                          const OmniGiProbe* probes,
                          std::size_t probe_count) noexcept;
+    // Omni-GI automatic loop (v0.8): the engine places and measures
+    // probes itself from each frame's draw list (meshes approximated
+    // by their world bounding boxes) and feeds the composite, so the
+    // caller only picks a quality tier. Quality Off (Fast Test)
+    // disables it and clears the field. Setting manual probes with
+    // SetOmniGiProbes turns the automatic loop off. Invalid settings
+    // are rejected and the previous state stays.
+    bool SetOmniGiAuto(const OmniGiSettings& settings) noexcept;
     OmniGiSettings GetOmniGiSettings() const noexcept;
+    // Last automatic frame's numbers (zero when the loop is off).
+    OmniGiAutoStats GetOmniGiAutoStats() const noexcept;
 
     bool CreateOffscreenTarget(std::uint32_t width, std::uint32_t height) noexcept;
     bool ClearOffscreenTarget(float r, float g, float b, float a = 1.0f) noexcept;

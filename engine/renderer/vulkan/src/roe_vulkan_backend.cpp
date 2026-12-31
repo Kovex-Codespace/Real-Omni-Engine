@@ -51,6 +51,11 @@ struct VulkanBackend::Impl {
     // Omni-GI probe layer (CPU-measured, uploaded for the composite).
     OmniGiSettings omni_settings{};
     std::vector<OmniGiProbe> omni_probes;
+    // Automatic loop: when enabled, each draw submission rebuilds the
+    // analytic GI scene from the draws and refreshes omni_probes.
+    OmniGiAutoSystem omni_auto;
+    bool omni_auto_enabled = false;
+    OmniGiAutoStats omni_auto_stats{};
     VkBuffer omni_probe_buffer = VK_NULL_HANDLE;
     VkDeviceMemory omni_probe_memory = VK_NULL_HANDLE;
     void* omni_probe_mapped = nullptr;
@@ -67,9 +72,7 @@ struct VulkanBackend::Impl {
             // Per-pixel loop cap by tier: Recommended stays bounded for
             // weaker GPUs, High spends more. Frame cost is unmeasured.
             const std::size_t cap =
-                omni_settings.quality == OmniGiQuality::High
-                    ? kOmniGiMaxScreenProbes
-                    : std::size_t{64};
+                OmniGiScreenProbeCap(omni_settings.quality);
             packed = PackOmniGiProbesForScreen(omni_probes, cap);
         } catch (...) {
             return; // keep previous upload; retry next frame
@@ -79,6 +82,75 @@ struct VulkanBackend::Impl {
             std::memcpy(omni_probe_mapped, packed.data(),
                         packed.size() * sizeof(OmniGiGpuProbe));
         omni_probes_dirty = false;
+    }
+    // Automatic loop frame: rebuild the analytic GI scene from this
+    // frame's draws (world bounding box per mesh, albedo = base color
+    // times average vertex color; overlay sprites excluded), measure
+    // under budget and stage the probes for upload. Invalid draws
+    // skip the update entirely; the caller's own validation then
+    // rejects the frame exactly as before. Allocation failure keeps
+    // the previous probes and retries next frame.
+    void UpdateOmniGiAuto(const MeshDraw* draws, std::uint32_t draw_count,
+                          const PbrSettings& pbr) noexcept {
+        if (!omni_auto_enabled) return;
+        try {
+            OmniGiAutoScene scene;
+            scene.directional_direction = pbr.light_direction;
+            scene.directional_intensity = pbr.light_intensity;
+            scene.ambient = kPbrAmbientIntensity;
+            scene.environment = {clear_color[0], clear_color[1],
+                                 clear_color[2]};
+            for (std::uint32_t i = 0; i < draw_count; ++i) {
+                const MeshDraw& draw = draws[i];
+                if (!draw.mesh.IsValid() || draw.mesh.index >= meshes.size())
+                    return;
+                const MeshSlot& slot = meshes[draw.mesh.index];
+                if (!slot.alive || slot.generation != draw.mesh.generation)
+                    return;
+                for (std::size_t m = 0; m < 16; ++m)
+                    if (!std::isfinite(draw.model[m])) return;
+                if (draw.overlay2d) continue;
+                if (scene.boxes.size() >= kOmniGiAutoMaxBoxes) continue;
+                OmniGiAutoBox box;
+                bool first = true;
+                for (int corner = 0; corner < 8; ++corner) {
+                    const std::array<float, 3> local{
+                        (corner & 1) ? slot.bounds_max[0] : slot.bounds_min[0],
+                        (corner & 2) ? slot.bounds_max[1] : slot.bounds_min[1],
+                        (corner & 4) ? slot.bounds_max[2] : slot.bounds_min[2]};
+                    // Column-major model matrix, translation at 12..14.
+                    std::array<float, 3> world{};
+                    for (int axis = 0; axis < 3; ++axis)
+                        world[axis] = draw.model[axis] * local[0] +
+                                      draw.model[4 + axis] * local[1] +
+                                      draw.model[8 + axis] * local[2] +
+                                      draw.model[12 + axis];
+                    if (first) {
+                        box.min = world;
+                        box.max = world;
+                        first = false;
+                    } else {
+                        for (int axis = 0; axis < 3; ++axis) {
+                            box.min[axis] =
+                                std::min(box.min[axis], world[axis]);
+                            box.max[axis] =
+                                std::max(box.max[axis], world[axis]);
+                        }
+                    }
+                }
+                for (int c = 0; c < 3; ++c)
+                    box.albedo[c] = std::clamp(draw.base_color[c], 0.0f, 1.0f) *
+                                    slot.average_color[c];
+                scene.boxes.push_back(box);
+            }
+            omni_auto_stats = omni_auto.Frame(scene);
+            omni_settings = omni_auto.settings();
+            omni_probes.assign(omni_auto.probes().begin(),
+                               omni_auto.probes().end());
+            omni_probes_dirty = true;
+        } catch (...) {
+            return;
+        }
     }
     std::array<float, 4> clear_color{0.0f, 0.0f, 0.0f, 1.0f};
     VkDescriptorSetLayout post_ubo_layout = VK_NULL_HANDLE;
@@ -125,6 +197,11 @@ struct VulkanBackend::Impl {
         VkDeviceMemory index_memory = VK_NULL_HANDLE;
         std::uint32_t vertex_count = 0, index_count = 0, generation = 1;
         bool alive = false;
+        // Local bounds + average vertex color, kept for the Omni-GI
+        // automatic scene (mesh approximated by its bounding box).
+        std::array<float, 3> bounds_min{0.0f, 0.0f, 0.0f};
+        std::array<float, 3> bounds_max{0.0f, 0.0f, 0.0f};
+        std::array<float, 3> average_color{1.0f, 1.0f, 1.0f};
     };
     // Presentation (window surface) state. Empty in off-screen-only mode.
     VkSurfaceKHR surface = VK_NULL_HANDLE;
@@ -1864,6 +1941,7 @@ PresentResult VulkanBackend::PresentMeshes(const MeshDraw* draws, std::uint32_t 
         vkDeviceWaitIdle(s.device);
         if (!s.CreateSwapchain()) return PresentResult::NeedsRecreate;
     }
+    s.UpdateOmniGiAuto(draws, draw_count, pbr_settings_);
     const bool composite_enabled = HasCompositeEffects(s.post_settings, s.OmniGiEnabled());
     // Validate draws before touching synchronization primitives.
     struct Item {
@@ -2125,7 +2203,36 @@ bool VulkanBackend::SetOmniGiProbes(const OmniGiSettings& settings,
     }
     impl_->omni_settings = settings;
     impl_->omni_probes_dirty = true;
+    // Manual probes take over from the automatic loop.
+    impl_->omni_auto_enabled = false;
+    impl_->omni_auto.Reset();
+    impl_->omni_auto_stats = OmniGiAutoStats{};
     return true;
+}
+
+bool VulkanBackend::SetOmniGiAuto(const OmniGiSettings& settings) noexcept {
+    if (!std::isfinite(settings.strength) || settings.strength < 0.0f ||
+        settings.strength > 4.0f || !std::isfinite(settings.probe_spacing) ||
+        settings.probe_spacing <= 0.0f || settings.probe_spacing > 100.0f ||
+        !std::isfinite(settings.leak_softness) ||
+        settings.leak_softness < 0.0f)
+        return false;
+    if (!impl_) impl_ = new (std::nothrow) Impl();
+    if (!impl_) return false;
+    impl_->omni_auto.Configure(settings);
+    impl_->omni_auto_enabled =
+        settings.quality != OmniGiQuality::Off;
+    impl_->omni_settings = settings;
+    // No stale probes under new settings: the next draw submission
+    // fills the field, and Off stays bit-identical meanwhile.
+    impl_->omni_probes.clear();
+    impl_->omni_auto_stats = OmniGiAutoStats{};
+    impl_->omni_probes_dirty = true;
+    return true;
+}
+
+OmniGiAutoStats VulkanBackend::GetOmniGiAutoStats() const noexcept {
+    return impl_ ? impl_->omni_auto_stats : OmniGiAutoStats{};
 }
 
 OmniGiSettings VulkanBackend::GetOmniGiSettings() const noexcept {
@@ -2441,6 +2548,22 @@ MeshHandle VulkanBackend::CreateMesh(const MeshVertex* vertices, std::uint32_t v
     slot.vertex_buffer = vertex_gpu.buffer; slot.vertex_memory = vertex_gpu.memory;
     slot.index_buffer = index_gpu.buffer; slot.index_memory = index_gpu.memory;
     slot.vertex_count = vertex_count; slot.index_count = index_count; slot.alive = true;
+    slot.bounds_min = {vertices[0].x, vertices[0].y, vertices[0].z};
+    slot.bounds_max = slot.bounds_min;
+    std::array<double, 3> color_sum{0.0, 0.0, 0.0};
+    for (std::uint32_t i = 0; i < vertex_count; ++i) {
+        const std::array<float, 3> p{vertices[i].x, vertices[i].y, vertices[i].z};
+        for (int axis = 0; axis < 3; ++axis) {
+            slot.bounds_min[axis] = std::min(slot.bounds_min[axis], p[axis]);
+            slot.bounds_max[axis] = std::max(slot.bounds_max[axis], p[axis]);
+        }
+        color_sum[0] += vertices[i].r;
+        color_sum[1] += vertices[i].g;
+        color_sum[2] += vertices[i].b;
+    }
+    for (int c = 0; c < 3; ++c)
+        slot.average_color[c] =
+            static_cast<float>(color_sum[c] / vertex_count);
     return {slot_index, slot.generation};
 }
 
@@ -2707,6 +2830,7 @@ bool VulkanBackend::RenderIndexedMeshes(const MeshDraw* draws, std::uint32_t dra
         if (!std::isfinite(view_projection[i])) return false;
 
     auto& s = *impl_;
+    s.UpdateOmniGiAuto(draws, draw_count, pbr_settings_);
     const bool composite_enabled = HasCompositeEffects(s.post_settings, s.OmniGiEnabled());
     if (composite_enabled && (!s.bloom_scene_framebuffer || !s.bloom_composite_framebuffer ||
                           !s.overlay_after_composite_framebuffer ||
