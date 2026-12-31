@@ -25,6 +25,12 @@
 // probes and only their measurements follow, which is what keeps the
 // result flicker-free while things move.
 //
+// Quality slice (v0.8, fifth): probes carry directional light
+// (first-order spherical harmonic) and six axis wall distances, the
+// composite evaluates bounce for the surface normal, and measured
+// surfaces reflect the previous frame's probe field, so the bounce is
+// multi-bounce by feedback under the same ray/probe caps.
+//
 // Metal does not composite Omni-GI yet. Real-screen appearance,
 // weak-PC frame cost and temporal stability on screen are NOT measured
 // yet; the cost numbers below are analytic upper bounds, not timings.
@@ -102,11 +108,16 @@ struct OmniGiAutoScene {
 // hit distance, outgoing radiance (emissive + albedo * irradiance / pi,
 // shadowed) and the surface normal facing the ray's open side.
 // shadow_rays, when given, counts the shadow rays cast for the hit.
+// hit_albedo, when given, receives the hit surface's albedo (clamped
+// [0, 1]); the automatic loop uses it to add the previous frame's
+// probe-field bounce on top of the direct light, which is what makes
+// the bounce multi-bounce instead of single-bounce.
 OmniGiRayHit QueryOmniGiAutoScene(const OmniGiAutoScene& scene,
                                   const OmniGiVec3& origin,
                                   const OmniGiVec3& direction,
                                   float max_distance,
-                                  std::size_t* shadow_rays = nullptr);
+                                  std::size_t* shadow_rays = nullptr,
+                                  OmniGiColor* hit_albedo = nullptr);
 
 struct OmniGiAutoStats {
     std::size_t probes_placed = 0;
@@ -126,6 +137,9 @@ struct OmniGiAutoCostEstimate {
     std::size_t updates_per_frame = 0;
     std::size_t measure_rays_per_frame = 0;
     std::size_t shadow_rays_per_frame_max = 0;
+    // Multi-bounce feedback: each measurement hit samples the previous
+    // probe field once, so at most rays * probes probe evaluations.
+    std::size_t feedback_probe_evals_per_frame_max = 0;
     std::size_t composite_scans_per_pixel = 0;
     std::size_t probe_buffer_bytes = 0;
 };
@@ -144,6 +158,8 @@ EstimateOmniGiAutoCost(const OmniGiSettings& settings) noexcept {
     // kOmniGiAutoMaxPointLights shadow rays.
     estimate.shadow_rays_per_frame_max =
         estimate.measure_rays_per_frame * (1 + kOmniGiAutoMaxPointLights);
+    estimate.feedback_probe_evals_per_frame_max =
+        estimate.measure_rays_per_frame * estimate.max_probes;
     estimate.composite_scans_per_pixel = estimate.max_probes;
     estimate.probe_buffer_bytes =
         estimate.max_probes * sizeof(OmniGiGpuProbe);

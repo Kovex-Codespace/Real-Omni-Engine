@@ -146,13 +146,71 @@ bool Occluded(const OmniGiAutoScene& scene, const OmniGiVec3& origin,
     return IntersectScene(scene, origin, direction, max_distance).hit;
 }
 
+// Previous-frame bounce at a surface point, for multi-bounce feedback.
+// Same weighting as the screen composite (world-fixed influence
+// radius, window, leak factor, facing, directional estimate), so the
+// feedback is local: a bright room's far probes cannot spread bounce
+// into the dark room through normalization. Returns color scaled by
+// confidence and coverage; zero when nothing usable is near.
+OmniGiColor FeedbackBounce(const std::vector<OmniGiProbe>& probes,
+                           const OmniGiVec3& point,
+                           const OmniGiVec3& normal,
+                           const OmniGiSettings& settings) noexcept {
+    OmniGiColor result{0.0f, 0.0f, 0.0f};
+    // Tighter radius than the screen composite: feedback that reaches
+    // across the room spreads one object's bounce everywhere and
+    // stops following it when it moves.
+    const float radius = std::max(2.0f, settings.probe_spacing * 1.0f);
+    double weight_sum = 0.0;
+    std::array<double, 3> color_sum{0.0, 0.0, 0.0};
+    double confidence_sum = 0.0;
+    for (const OmniGiProbe& probe : probes) {
+        if (probe.confidence <= 0.0f) continue;
+        const OmniGiVec3 delta = Sub(point, probe.position);
+        const float dist_sq = Dot(delta, delta);
+        if (dist_sq >= radius * radius) continue;
+        const float leak =
+            OmniGiLeakFactor(probe, point, settings.leak_softness);
+        if (leak <= 0.0f) continue;
+        const float dist = std::sqrt(dist_sq);
+        float facing = 1.0f;
+        if (dist > 1e-4f) {
+            const float cosine = -Dot(normal, delta) / dist;
+            facing = 0.25f +
+                     0.75f * Clamp(cosine * 0.5f + 0.5f, 0.0f, 1.0f);
+        }
+        const float window = 1.0f - dist_sq / (radius * radius);
+        const float confidence = Clamp(probe.confidence, 0.0f, 1.0f);
+        const float weight = window * window * leak * facing * confidence /
+                             (0.25f + dist_sq);
+        if (weight <= 0.0f) continue;
+        weight_sum += weight;
+        const OmniGiColor directional = EvaluateOmniGiProbe(probe, normal);
+        for (int c = 0; c < 3; ++c)
+            color_sum[c] += directional[c] * weight;
+        confidence_sum += confidence * weight;
+    }
+    if (weight_sum <= 0.0) return result;
+    // No coverage fade here (unlike the screen composite): the hit
+    // surface is inside the probe field by construction, and fading
+    // by weight sum would double-count sparsity that the normalized
+    // average already handles, starving the second bounce.
+    const float confidence =
+        Clamp(static_cast<float>(confidence_sum / weight_sum), 0.0f, 1.0f);
+    for (int c = 0; c < 3; ++c)
+        result[c] = static_cast<float>(color_sum[c] / weight_sum) *
+                    confidence;
+    return result;
+}
+
 } // namespace
 
 OmniGiRayHit QueryOmniGiAutoScene(const OmniGiAutoScene& scene,
                                   const OmniGiVec3& origin,
                                   const OmniGiVec3& direction,
                                   float max_distance,
-                                  std::size_t* shadow_rays) {
+                                  std::size_t* shadow_rays,
+                                  OmniGiColor* hit_albedo) {
     OmniGiRayHit result{};
     if (!FiniteVec(origin) || !FiniteVec(direction) ||
         !Finite(max_distance) || max_distance <= 0.0f)
@@ -171,8 +229,9 @@ OmniGiRayHit QueryOmniGiAutoScene(const OmniGiAutoScene& scene,
         point[2] + hit.normal[2] * 1e-3f};
 
     // Irradiance at the hit: ambient plus shadowed directional and
-    // point lights. This is direct light only; the bounce itself comes
-    // from probes measuring these surfaces, never from recursion.
+    // point lights. This is direct light only; the automatic loop adds
+    // the previous frame's probe bounce on top (multi-bounce by
+    // feedback, never by recursion inside one query).
     OmniGiColor irradiance{Clamp(scene.ambient, 0.0f, 4.0f),
                            Clamp(scene.ambient, 0.0f, 4.0f),
                            Clamp(scene.ambient, 0.0f, 4.0f)};
@@ -220,9 +279,11 @@ OmniGiRayHit QueryOmniGiAutoScene(const OmniGiAutoScene& scene,
     result.distance = hit.distance;
     result.normal = hit.normal;
     for (int c = 0; c < 3; ++c) {
+        const float albedo = Clamp(hit.albedo[c], 0.0f, 1.0f);
+        if (hit_albedo) (*hit_albedo)[c] = albedo;
         result.radiance[c] =
             std::max(0.0f, Finite(hit.emissive[c]) ? hit.emissive[c] : 0.0f) +
-            Clamp(hit.albedo[c], 0.0f, 1.0f) * irradiance[c] / kPi;
+            albedo * irradiance[c] / kPi;
     }
     return result;
 }
@@ -341,6 +402,28 @@ OmniGiAutoStats OmniGiAutoSystem::Frame(const OmniGiAutoScene& scene) {
                                         OmniGiScreenProbeCap(settings_.quality));
         std::vector<OmniGiProbe> placed =
             PlaceOmniGiProbes(inner_min, inner_max, placement);
+        // Adaptive density: a small scene at the default spacing uses
+        // only a fraction of the probe budget (11 of 64 in a room),
+        // which is what makes bounce look like round blobs. Shrink
+        // spacing while the grid still fits the same hard cap, so the
+        // budget is spent on locality instead of left unused. The cap
+        // itself never grows, so weak-PC cost bounds are unchanged.
+        for (int guard = 0; guard < 24; ++guard) {
+            if (placed.size() * 2 >= placement.max_probes) break;
+            OmniGiSettings denser = placement;
+            denser.probe_spacing = placement.probe_spacing * 0.85f;
+            if (denser.probe_spacing < 0.35f) break;
+            std::vector<OmniGiProbe> candidate =
+                PlaceOmniGiProbes(inner_min, inner_max, denser);
+            if (candidate.size() < placed.size() ||
+                candidate.size() > placement.max_probes)
+                break;
+            // Equal counts still shrink spacing: the grid count jumps
+            // in steps, so keep going until it actually grows.
+            placement = denser;
+            if (candidate.size() > placed.size())
+                placed = std::move(candidate);
+        }
         // Cull probes embedded in solid geometry: they would measure
         // the inside of a wall and leak its color everywhere.
         std::vector<OmniGiProbe> kept;
@@ -390,12 +473,43 @@ OmniGiAutoStats OmniGiAutoSystem::Frame(const OmniGiAutoScene& scene) {
     OmniGiMeasureSettings measure = measure_;
     measure.environment = scene.environment;
     std::size_t shadow_rays = 0;
+    // Multi-bounce by feedback: surfaces measured this frame also
+    // reflect the previous frame's probe field, so light bounces
+    // wall -> floor -> wall over successive frames instead of stopping
+    // after one bounce. The snapshot is the field as of last frame
+    // (probes are updated in place below); sampling it is bounded by
+    // rays_cast * probes_placed evaluations. The feedback gain is
+    // capped at 0.25 (times albedo <= 1 and confidence <= 1): a white
+    // room's physical gain is higher, but uncapped feedback converges
+    // too slowly and follows moving objects late, which breaks the
+    // flicker and follow budgets. Leak guards apply to the feedback
+    // sample too, so bounce does not cross walls either.
+    constexpr float kFeedbackGain = 0.25f;
+    const std::vector<OmniGiProbe> previous = probes_;
+    const OmniGiSettings settings = settings_;
     const OmniGiSceneQuery query =
-        [&scene, &shadow_rays](const OmniGiVec3& origin,
-                               const OmniGiVec3& direction,
-                               float max_distance) {
-            return QueryOmniGiAutoScene(scene, origin, direction,
-                                        max_distance, &shadow_rays);
+        [&scene, &shadow_rays, &previous, &settings](
+            const OmniGiVec3& origin, const OmniGiVec3& direction,
+            float max_distance) {
+            OmniGiColor albedo{0.0f, 0.0f, 0.0f};
+            OmniGiRayHit hit = QueryOmniGiAutoScene(
+                scene, origin, direction, max_distance, &shadow_rays,
+                &albedo);
+            if (hit.hit && !previous.empty()) {
+                const OmniGiVec3 point{
+                    origin[0] + direction[0] * hit.distance +
+                        hit.normal[0] * 0.1f,
+                    origin[1] + direction[1] * hit.distance +
+                        hit.normal[1] * 0.1f,
+                    origin[2] + direction[2] * hit.distance +
+                        hit.normal[2] * 0.1f};
+                const OmniGiColor bounce =
+                    FeedbackBounce(previous, point, hit.normal, settings);
+                for (int c = 0; c < 3; ++c)
+                    hit.radiance[c] +=
+                        kFeedbackGain * albedo[c] * bounce[c];
+            }
+            return hit;
         };
     const OmniGiFrameStats frame =
         MeasureOmniGiFrame(probes_, query, settings_, measure, scheduler_);

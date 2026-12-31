@@ -39,17 +39,27 @@ inline constexpr float OmniGiTierStrengthScale(OmniGiQuality quality) noexcept {
     return 0.0f;
 }
 
-// One probe as the GPU sees it: three vec4s, matching the storage buffer
-// layout in bloom_composite.frag.
+// One probe as the GPU sees it: eight vec4s, matching the storage
+// buffer layout in bloom_composite.frag.
 //   position_confidence: xyz = world position, w = confidence [0, 1]
-//   color_wall:          rgb = indirect irradiance, w = wall distance
+//   color_wall:          rgb = mean indirect irradiance, w = wall dist
 //   wall_normal_valid:   xyz = wall normal (open side), w = 1 if usable
+//   gradient_x/y/z:      rgb = directional color gradient per axis
+//   wall_distances_a:    wall plane offsets +x, -x, +y, -y
+//   wall_distances_b:    +z, -z, w = 1 when axis distances are measured
+// 128 bytes per probe: 8KB at the Recommended cap of 64, 32KB at the
+// High cap of 256. Still negligible next to any texture.
 struct OmniGiGpuProbe {
     std::array<float, 4> position_confidence{};
     std::array<float, 4> color_wall{};
     std::array<float, 4> wall_normal_valid{};
+    std::array<float, 4> gradient_x{};
+    std::array<float, 4> gradient_y{};
+    std::array<float, 4> gradient_z{};
+    std::array<float, 4> wall_distances_a{};
+    std::array<float, 4> wall_distances_b{};
 };
-static_assert(sizeof(OmniGiGpuProbe) == sizeof(float) * 12);
+static_assert(sizeof(OmniGiGpuProbe) == sizeof(float) * 32);
 
 // Packs probes for upload, stride-sampling down to cap (default the
 // screen cap) so a large field still covers the scene. Probes with no
@@ -68,6 +78,16 @@ OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
                                const std::vector<OmniGiProbe>& probes,
                                const OmniGiSettings& settings) noexcept;
 
+// Same, with the surface normal: probes contribute their directional
+// estimate for that normal and probes behind the surface plane are
+// down-weighted. The Vulkan shader passes its depth-reconstructed
+// normal, so floor and walls receive different bounce on screen.
+OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
+                               const OmniGiVec3& world_position,
+                               const OmniGiVec3& world_normal,
+                               const std::vector<OmniGiProbe>& probes,
+                               const OmniGiSettings& settings) noexcept;
+
 // CPU reference over an RGBA8 image with a world position per pixel
 // (row-major, width*height entries; sky pixels should pass a position
 // far away or NaN, both receive nothing). Returns false on invalid
@@ -75,6 +95,13 @@ OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
 // the image stays bit-identical, which is the Fast Test guarantee.
 bool ApplyOmniGiToImage(ImageData& image,
                         const std::vector<OmniGiVec3>& world_positions,
+                        const std::vector<OmniGiProbe>& probes,
+                        const OmniGiSettings& settings) noexcept;
+
+// Same, with a world normal per pixel (same layout as positions).
+bool ApplyOmniGiToImage(ImageData& image,
+                        const std::vector<OmniGiVec3>& world_positions,
+                        const std::vector<OmniGiVec3>& world_normals,
                         const std::vector<OmniGiProbe>& probes,
                         const OmniGiSettings& settings) noexcept;
 

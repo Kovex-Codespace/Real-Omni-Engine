@@ -41,6 +41,31 @@ std::vector<OmniGiGpuProbe> PackOmniGiProbesForScreen(
         gpu.wall_normal_valid = {probe.wall_normal[0], probe.wall_normal[1],
                                  probe.wall_normal[2],
                                  usable ? 1.0f : 0.0f};
+        // Gradient window 0.75, matching EvaluateOmniGiProbe.
+        gpu.gradient_x = {probe.gradient[0][0] * 0.75f,
+                          probe.gradient[0][1] * 0.75f,
+                          probe.gradient[0][2] * 0.75f, 0.0f};
+        gpu.gradient_y = {probe.gradient[1][0] * 0.75f,
+                          probe.gradient[1][1] * 0.75f,
+                          probe.gradient[1][2] * 0.75f, 0.0f};
+        gpu.gradient_z = {probe.gradient[2][0] * 0.75f,
+                          probe.gradient[2][1] * 0.75f,
+                          probe.gradient[2][2] * 0.75f, 0.0f};
+        bool measured = false;
+        std::array<float, kOmniGiWallDirections> distances{};
+        for (std::size_t i = 0; i < kOmniGiWallDirections; ++i) {
+            const float value = probe.wall_distances[i];
+            if (Finite(value) && value >= 0.0f) {
+                measured = true;
+                distances[i] = value;
+            } else {
+                distances[i] = 1.0e4f; // open side
+            }
+        }
+        gpu.wall_distances_a = {distances[0], distances[1], distances[2],
+                                distances[3]};
+        gpu.wall_distances_b = {distances[4], distances[5],
+                                measured ? 1.0f : 0.0f, 0.0f};
         packed.push_back(gpu);
     }
     return packed;
@@ -50,11 +75,28 @@ OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
                                const OmniGiVec3& world_position,
                                const std::vector<OmniGiProbe>& probes,
                                const OmniGiSettings& settings) noexcept {
+    return ApplyOmniGiToPixel(base, world_position,
+                              OmniGiVec3{0.0f, 0.0f, 0.0f}, probes,
+                              settings);
+}
+
+OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
+                               const OmniGiVec3& world_position,
+                               const OmniGiVec3& world_normal,
+                               const std::vector<OmniGiProbe>& probes,
+                               const OmniGiSettings& settings) noexcept {
     const float tier = OmniGiTierStrengthScale(settings.quality);
     if (tier <= 0.0f || probes.empty()) return base;
     if (!Finite(world_position[0]) || !Finite(world_position[1]) ||
         !Finite(world_position[2]))
         return base;
+    const float normal_length_sq = world_normal[0] * world_normal[0] +
+                                   world_normal[1] * world_normal[1] +
+                                   world_normal[2] * world_normal[2];
+    const bool has_normal = Finite(normal_length_sq) &&
+                            normal_length_sq > 1e-8f;
+    const float inv_normal_length =
+        has_normal ? 1.0f / std::sqrt(normal_length_sq) : 0.0f;
 
     // Screen sampling adds a distance window on top of the probe field:
     // a probe farther than 1.5 spacings contributes nothing, so a bright
@@ -79,12 +121,26 @@ OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
             OmniGiLeakFactor(probe, world_position, settings.leak_softness);
         if (leak <= 0.0f) continue;
         const float window = 1.0f - dist_sq / (radius * radius);
-        const float weight = window * window * leak *
+        float facing = 1.0f;
+        const float dist = std::sqrt(dist_sq);
+        if (has_normal && dist > 1e-4f) {
+            // Same rule as SampleOmniGiProbes: probes behind the
+            // surface plane keep only a quarter weight.
+            const float cosine =
+                (world_normal[0] * -dx + world_normal[1] * -dy +
+                 world_normal[2] * -dz) * inv_normal_length / dist;
+            facing = 0.25f + 0.75f * Clamp01(cosine * 0.5f + 0.5f);
+        }
+        const float weight = window * window * leak * facing *
                              Clamp01(probe.confidence) /
                              (0.25f + dist_sq);
         if (weight <= 0.0f) continue;
         weight_sum += weight;
-        for (int c = 0; c < 3; ++c) color_sum[c] += probe.color[c] * weight;
+        const OmniGiColor directional =
+            has_normal ? EvaluateOmniGiProbe(probe, world_normal)
+                       : probe.color;
+        for (int c = 0; c < 3; ++c)
+            color_sum[c] += directional[c] * weight;
         confidence_sum += Clamp01(probe.confidence) * weight;
     }
     if (weight_sum <= 0.0) return base;
@@ -123,19 +179,32 @@ bool ApplyOmniGiToImage(ImageData& image,
                         const std::vector<OmniGiVec3>& world_positions,
                         const std::vector<OmniGiProbe>& probes,
                         const OmniGiSettings& settings) noexcept {
+    return ApplyOmniGiToImage(image, world_positions, {}, probes, settings);
+}
+
+bool ApplyOmniGiToImage(ImageData& image,
+                        const std::vector<OmniGiVec3>& world_positions,
+                        const std::vector<OmniGiVec3>& world_normals,
+                        const std::vector<OmniGiProbe>& probes,
+                        const OmniGiSettings& settings) noexcept {
     if (!image.IsValid()) return false;
     const std::size_t pixel_count =
         static_cast<std::size_t>(image.width) * image.height;
     if (world_positions.size() != pixel_count) return false;
+    if (!world_normals.empty() && world_normals.size() != pixel_count)
+        return false;
     if (settings.quality == OmniGiQuality::Off || probes.empty())
         return true; // Fast Test guarantee: bit-identical image
 
+    const OmniGiVec3 no_normal{0.0f, 0.0f, 0.0f};
     for (std::size_t i = 0; i < pixel_count; ++i) {
         std::uint8_t* pixel = &image.pixels[i * 4];
         const OmniGiColor base{pixel[0] / 255.0f, pixel[1] / 255.0f,
                                pixel[2] / 255.0f};
-        const OmniGiColor lit =
-            ApplyOmniGiToPixel(base, world_positions[i], probes, settings);
+        const OmniGiColor lit = ApplyOmniGiToPixel(
+            base, world_positions[i],
+            world_normals.empty() ? no_normal : world_normals[i], probes,
+            settings);
         for (int c = 0; c < 3; ++c) {
             pixel[c] = static_cast<std::uint8_t>(std::lround(
                 Clamp01(lit[c]) * 255.0f));

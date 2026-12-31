@@ -84,9 +84,31 @@ IndirectLightSample CompositeIndirectLight(const IndirectLightSample& probe_laye
                                            float strength) noexcept;
 
 // ---- Probe layer ------------------------------------------------------
+// Directional indirect light is stored as a first-order spherical
+// harmonic: the mean color plus one color gradient per axis, so the
+// indirect light a surface with unit normal n receives is
+//   E(n) = max(color + n.x*gradient[0] + n.y*gradient[1]
+//                  + n.z*gradient[2], 0)
+// A floor (n = +y) and a wall facing the bounce source therefore get
+// different light from the same probe, which is what stops the bounce
+// looking like a round blob. Cost is 9 extra floats per probe and a
+// dot product per sample; no extra rays. A uniform environment has
+// zero gradient, so E(n) is the same from every direction, as it must
+// be.
+//
+// Wall distances are kept per axis direction (+x, -x, +y, -y, +z, -z)
+// instead of only the single nearest surface: a probe hovering just
+// above the floor remembers the floor below AND the wall beside it,
+// so the wall still blocks leak sideways. -1 means "not measured";
+// probes without measured axis distances fall back to the single
+// nearest-wall plane below.
+inline constexpr std::size_t kOmniGiWallDirections = 6;
+
 struct OmniGiProbe {
     OmniGiVec3 position{0.0f, 0.0f, 0.0f};
-    OmniGiColor color{0.0f, 0.0f, 0.0f}; // measured indirect irradiance
+    OmniGiColor color{0.0f, 0.0f, 0.0f}; // mean indirect irradiance
+    // Per-axis color gradient of the directional estimate (see above).
+    std::array<OmniGiColor, 3> gradient{};
     float wall_distance = 0.0f; // distance to nearest wall, world units
     OmniGiVec3 wall_normal{0.0f, 1.0f, 0.0f}; // direction from that wall
                                 // into the probe's open side. Together
@@ -94,9 +116,18 @@ struct OmniGiProbe {
                                 // the far side of it must not be lit by
                                 // this probe, points on the open side
                                 // are lit however far away they are.
+    // Distance to the nearest wall in each axis direction
+    // (+x, -x, +y, -y, +z, -z); -1 = not measured yet.
+    std::array<float, kOmniGiWallDirections> wall_distances{
+        -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f};
     float confidence = 0.0f;    // [0, 1], grows as the probe is updated
     std::uint32_t age_frames = 0; // frames since last update
 };
+
+// Indirect light from one probe for a surface with the given normal.
+// A zero or non-finite normal returns the directionless mean color.
+OmniGiColor EvaluateOmniGiProbe(const OmniGiProbe& probe,
+                                const OmniGiVec3& normal) noexcept;
 
 // Auto-placement: a regular grid over the bounds, no baking and no manual
 // placement. If the grid would exceed max_probes, spacing grows until it
@@ -117,6 +148,15 @@ float OmniGiLeakFactor(const OmniGiProbe& probe, const OmniGiVec3& point,
 // the probe layer flicker-free while the camera rotates.
 IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
                                        const OmniGiVec3& point,
+                                       const OmniGiSettings& settings) noexcept;
+
+// Same, for a surface with the given normal: each probe contributes its
+// directional estimate for that normal, and probes behind the surface
+// plane are down-weighted (their light would have to pass through the
+// surface to reach its front face).
+IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
+                                       const OmniGiVec3& point,
+                                       const OmniGiVec3& normal,
                                        const OmniGiSettings& settings) noexcept;
 
 // One incremental probe update: blend a fresh measurement in. Repeated

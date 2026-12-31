@@ -56,31 +56,106 @@ OmniGiMeasurement MeasureOmniGiProbe(const OmniGiProbe& probe,
         OmniGiMeasureDirections(measure.rays_per_update, ProbePhase(probe_index));
 
     std::array<double, 3> radiance_sum{0.0, 0.0, 0.0};
+    // Direction-weighted radiance sum for the gradient estimate:
+    // gradient[axis] = 2 * mean(radiance * direction[axis]) is the
+    // first-order spherical-harmonic fit of the incoming light, so a
+    // surface facing the bright side receives more than one facing
+    // away, and a uniform environment gives exactly zero gradient.
+    std::array<std::array<double, 3>, 3> directional_sum{};
     float nearest = max_distance;
     OmniGiVec3 nearest_normal{0.0f, 1.0f, 0.0f};
+    result.wall_distances.fill(max_distance);
+    struct HitRecord {
+        OmniGiVec3 direction;
+        OmniGiVec3 point; // relative to the probe
+        OmniGiVec3 normal;
+        float distance;
+    };
+    std::vector<HitRecord> hit_records;
+    hit_records.reserve(directions.size());
     for (const OmniGiVec3& direction : directions) {
         const OmniGiRayHit hit = query(probe.position, direction, max_distance);
         ++result.rays_cast;
+        OmniGiColor radiance = measure.environment;
         if (hit.hit && std::isfinite(hit.distance) && hit.distance > 0.0f &&
             hit.distance <= max_distance) {
             ++result.hits;
-            for (int c = 0; c < 3; ++c) {
-                radiance_sum[c] += std::max(0.0f, hit.radiance[c]);
-            }
+            radiance = hit.radiance;
             if (hit.distance < nearest) {
                 nearest = hit.distance;
                 nearest_normal = hit.normal;
             }
-        } else {
-            for (int c = 0; c < 3; ++c) {
-                radiance_sum[c] += std::max(0.0f, measure.environment[c]);
+            hit_records.push_back(
+                {direction,
+                 {direction[0] * hit.distance,
+                  direction[1] * hit.distance,
+                  direction[2] * hit.distance},
+                 hit.normal, hit.distance});
+        }
+        for (int c = 0; c < 3; ++c) {
+            const float value = std::max(0.0f, radiance[c]);
+            radiance_sum[c] += value;
+            for (int axis = 0; axis < 3; ++axis)
+                directional_sum[axis][c] += value * direction[axis];
+        }
+    }
+
+    // Per-axis wall planes: a hit counts toward the wall in direction
+    // s*axis only when its surface faces back along that axis (normal
+    // mostly -s*axis), so the floor below never masquerades as a side
+    // wall. The plane offset is the hit distance projected onto the
+    // axis. A plane is accepted as a wall only when its supporting
+    // hits spread at least a world unit laterally: a small object's
+    // face (a lamp, a crate) must not become an infinite wall plane
+    // that blocks bounce around it, while a room wall or divider
+    // spreads wide. Trade-off: walls of a sub-unit closet are not
+    // recognized as planes and can leak.
+    for (int axis = 0; axis < 3; ++axis) {
+        for (int sign = 0; sign < 2; ++sign) {
+            const float s = sign == 0 ? 1.0f : -1.0f;
+            float plane_offset = max_distance;
+            for (const HitRecord& record : hit_records) {
+                const float along = record.direction[axis] * s;
+                if (along <= 0.2f) continue;
+                if (record.normal[axis] * s > -0.5f) continue;
+                plane_offset =
+                    std::min(plane_offset, record.distance * along);
             }
+            if (plane_offset >= max_distance) continue;
+            float lateral_min[3] = {1e30f, 1e30f, 1e30f};
+            float lateral_max[3] = {-1e30f, -1e30f, -1e30f};
+            for (const HitRecord& record : hit_records) {
+                const float along = record.direction[axis] * s;
+                if (along <= 0.2f) continue;
+                if (record.normal[axis] * s > -0.5f) continue;
+                if (record.distance * along > plane_offset + 0.75f)
+                    continue;
+                for (int other = 0; other < 3; ++other) {
+                    if (other == axis) continue;
+                    lateral_min[other] =
+                        std::min(lateral_min[other], record.point[other]);
+                    lateral_max[other] =
+                        std::max(lateral_max[other], record.point[other]);
+                }
+            }
+            float spread = 0.0f;
+            for (int other = 0; other < 3; ++other) {
+                if (other == axis) continue;
+                if (lateral_max[other] >= lateral_min[other])
+                    spread = std::max(
+                        spread, lateral_max[other] - lateral_min[other]);
+            }
+            if (spread >= 1.0f)
+                result.wall_distances[axis * 2 + sign] = plane_offset;
         }
     }
 
     const double inv_rays = 1.0 / static_cast<double>(result.rays_cast);
     for (int c = 0; c < 3; ++c) {
         result.color[c] = static_cast<float>(radiance_sum[c] * inv_rays);
+        for (int axis = 0; axis < 3; ++axis)
+            result.gradient[axis][c] =
+                static_cast<float>(2.0 * directional_sum[axis][c] * inv_rays);
     }
     result.wall_distance = nearest;
     result.wall_normal = nearest_normal;
@@ -100,12 +175,32 @@ void AccumulateOmniGiMeasurement(OmniGiProbe& probe,
     const float blend = std::clamp(settings.temporal_blend, 0.01f, 1.0f);
     if (probe.confidence <= 0.0f) {
         probe.color = measurement.color; // first measurement lands fully
+        probe.gradient = measurement.gradient;
         probe.wall_distance = measurement.wall_distance;
         probe.wall_normal = measurement.wall_normal;
+        probe.wall_distances = measurement.wall_distances;
         probe.confidence = measurement.confidence;
     } else {
+        // Adaptive blend: a large measured change (a light or emissive
+        // object just moved) is adopted faster, up to 0.65, while a
+        // steady scene keeps the base blend and stays flicker-free.
+        float change = 0.0f;
+        float scale = 0.0f;
         for (int c = 0; c < 3; ++c) {
-            probe.color[c] += (measurement.color[c] - probe.color[c]) * blend;
+            change += std::abs(measurement.color[c] - probe.color[c]);
+            scale += measurement.color[c] + probe.color[c];
+        }
+        const float relative =
+            scale > 1e-6f ? Clamp01(change / scale * 1.5f) : 0.0f;
+        const float effective =
+            std::min(0.65f, blend + (1.0f - blend) * relative * 0.5f);
+        for (int c = 0; c < 3; ++c) {
+            probe.color[c] +=
+                (measurement.color[c] - probe.color[c]) * effective;
+            for (int axis = 0; axis < 3; ++axis)
+                probe.gradient[axis][c] +=
+                    (measurement.gradient[axis][c] -
+                     probe.gradient[axis][c]) * effective;
         }
         if (measurement.wall_distance < probe.wall_distance) {
             // Wall came closer: adopt now, leaking is worse than a pop.
@@ -114,6 +209,15 @@ void AccumulateOmniGiMeasurement(OmniGiProbe& probe,
         } else {
             probe.wall_distance +=
                 (measurement.wall_distance - probe.wall_distance) * blend;
+        }
+        for (std::size_t i = 0; i < kOmniGiWallDirections; ++i) {
+            const float measured = measurement.wall_distances[i];
+            float& slot = probe.wall_distances[i];
+            if (slot < 0.0f || measured < slot) {
+                slot = measured; // closer wall: adopt now (leak safety)
+            } else {
+                slot += (measured - slot) * blend; // opening: follow slowly
+            }
         }
         probe.confidence +=
             (measurement.confidence - probe.confidence) * blend;

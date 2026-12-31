@@ -30,12 +30,21 @@ layout(set = 0, binding = 2) uniform PostProcessUniforms {
 
 // Omni-GI probes (CPU-measured, packed by PackOmniGiProbesForScreen):
 // positionConfidence: xyz = world position, w = confidence
-// colorWall: rgb = indirect irradiance, w = wall distance
+// colorWall: rgb = mean indirect irradiance, w = wall distance
 // wallNormalValid: xyz = wall normal (open side), w = 1 if usable
+// gradientX/Y/Z: rgb = directional color gradient per axis, so the
+//   light for surface normal n is color + n.x*gx + n.y*gy + n.z*gz
+// wallDistancesA: wall plane offsets +x, -x, +y, -y
+// wallDistancesB: +z, -z, z = 1 when axis distances are measured
 struct OmniGiProbe {
     vec4 positionConfidence;
     vec4 colorWall;
     vec4 wallNormalValid;
+    vec4 gradientX;
+    vec4 gradientY;
+    vec4 gradientZ;
+    vec4 wallDistancesA;
+    vec4 wallDistancesB;
 };
 layout(set = 0, binding = 3) readonly buffer OmniGiProbes {
     OmniGiProbe probes[];
@@ -206,11 +215,16 @@ vec3 applyVolumetricFog(vec3 base, vec3 worldPos, float centerDepth,
 }
 
 // Omni-GI probe composite, mirroring ApplyOmniGiToPixel on the CPU:
-// inverse-distance weights times the wall-plane leak factor inside a
-// world-fixed influence radius, confidence-weighted (never double-added
-// when the screen-space layer joins), scaled by the surface brightness
-// estimate. Disabled (Fast Test) returns base unchanged.
-vec3 applyOmniGi(vec3 base, vec3 worldPos, float centerDepth) {
+// inverse-distance weights times the leak factor inside a world-fixed
+// influence radius, confidence-weighted (never double-added when the
+// screen-space layer joins), scaled by the surface brightness
+// estimate. Each probe contributes its directional estimate for the
+// surface normal, probes behind the surface plane are down-weighted,
+// and leak uses the six axis wall planes when measured (the floor
+// below a probe no longer hides the wall beside it). Disabled (Fast
+// Test) returns base unchanged.
+vec3 applyOmniGi(vec3 base, vec3 worldPos, vec3 normal,
+                 float centerDepth) {
     if (post.omniParams.y < 0.5 || post.omniParams.x <= 0.0 ||
         centerDepth >= 0.9999)
         return base;
@@ -228,15 +242,41 @@ vec3 applyOmniGi(vec3 base, vec3 worldPos, float centerDepth) {
         vec3 delta = worldPos - probe.positionConfidence.xyz;
         float distSq = dot(delta, delta);
         if (distSq >= radius * radius) continue;
-        float signedDistance = probe.colorWall.w +
-                               dot(delta, probe.wallNormalValid.xyz);
-        float leak = smoothstep(-softness, softness, signedDistance);
+        float leak;
+        if (probe.wallDistancesB.z > 0.5) {
+            // Six axis wall planes; the tightest one decides.
+            vec3 plus = vec3(probe.wallDistancesA.x,
+                             probe.wallDistancesA.z,
+                             probe.wallDistancesB.x) - delta;
+            vec3 minus = vec3(probe.wallDistancesA.y,
+                              probe.wallDistancesA.w,
+                              probe.wallDistancesB.y) + delta;
+            float signedDistance = min(min(plus.x, plus.y),
+                                       min(plus.z, minus.x));
+            signedDistance = min(signedDistance, min(minus.y, minus.z));
+            leak = smoothstep(-softness, softness, signedDistance);
+        } else {
+            float signedDistance = probe.colorWall.w +
+                                   dot(delta, probe.wallNormalValid.xyz);
+            leak = smoothstep(-softness, softness, signedDistance);
+        }
         if (leak <= 0.0) continue;
         float window = 1.0 - distSq / (radius * radius);
-        float weight = window * window * leak * confidence /
+        float dist = sqrt(distSq);
+        float facing = 1.0;
+        if (dist > 1e-4) {
+            float cosine = dot(normal, -delta) / dist;
+            facing = 0.25 + 0.75 * clamp(cosine * 0.5 + 0.5, 0.0, 1.0);
+        }
+        float weight = window * window * leak * facing * confidence /
                        (0.25 + distSq);
         weightSum += weight;
-        colorSum += max(probe.colorWall.rgb, vec3(0.0)) * weight;
+        vec3 directional = max(probe.colorWall.rgb +
+                                   normal.x * probe.gradientX.rgb +
+                                   normal.y * probe.gradientY.rgb +
+                                   normal.z * probe.gradientZ.rgb,
+                               vec3(0.0));
+        colorSum += directional * weight;
         confidenceSum += confidence * weight;
     }
     if (weightSum <= 0.0) return base;
@@ -321,7 +361,7 @@ void main() {
 
     // Omni-GI after GTAO, before fog: indirect bounce joins the scene
     // color, then fog and bloom treat it like any other light.
-    base = applyOmniGi(base, worldPos, centerDepth);
+    base = applyOmniGi(base, worldPos, normal, centerDepth);
 
     // Volumetric fog after contact/GTAO/Omni-GI, before bloom. The
     // view-projection for shadow occlusion is recovered once per pixel

@@ -93,16 +93,74 @@ std::vector<OmniGiProbe> PlaceOmniGiProbes(const OmniGiVec3& bounds_min,
     return probes;
 }
 
+OmniGiColor EvaluateOmniGiProbe(const OmniGiProbe& probe,
+                                const OmniGiVec3& normal) noexcept {
+    OmniGiColor result = probe.color;
+    const float length_sq = normal[0] * normal[0] + normal[1] * normal[1] +
+                            normal[2] * normal[2];
+    if (!Finite(length_sq) || length_sq <= 1e-8f) return result;
+    const float inv_length = 1.0f / std::sqrt(length_sq);
+    // Window the gradient: the raw first-order fit overshoots opposite
+    // a bright source (clamping to black backsides); 0.75 keeps the
+    // directionality while leaving the multi-bounce fill the linear
+    // fit cannot represent. PackOmniGiProbesForScreen applies the same
+    // scale so the shader matches.
+    constexpr float kGradientWindow = 0.75f;
+    for (int c = 0; c < 3; ++c) {
+        float value = probe.color[c];
+        for (int axis = 0; axis < 3; ++axis) {
+            const float gradient = probe.gradient[axis][c];
+            if (Finite(gradient))
+                value += normal[axis] * inv_length * gradient *
+                         kGradientWindow;
+        }
+        // The linear estimate can overshoot below zero opposite a
+        // bright source; indirect light never goes negative.
+        result[c] = std::max(0.0f, value);
+    }
+    return result;
+}
+
 float OmniGiLeakFactor(const OmniGiProbe& probe, const OmniGiVec3& point,
                        float leak_softness) noexcept {
-    if (!Finite(probe.wall_distance)) return 0.0f;
     const float softness = std::max(0.01f, leak_softness);
-    // Signed distance from the point to the probe's nearest-wall plane,
-    // positive on the probe's open side. Behind the wall it goes
-    // negative and the contribution fades out across the softness band.
+    for (int axis = 0; axis < 3; ++axis)
+        if (!Finite(point[axis]) || !Finite(probe.position[axis]))
+            return 0.0f;
+
+    // Multi-direction walls: one plane per axis direction. The factor
+    // is the minimum over the six planes, so the floor below a probe
+    // only blocks points under the floor, while the wall beside it
+    // still blocks points across the wall. (With only the single
+    // nearest surface, a probe near the floor remembered the floor and
+    // leaked sideways through the wall.)
+    bool measured = false;
+    float factor = 1.0f;
+    for (int axis = 0; axis < 3; ++axis) {
+        const float delta = point[axis] - probe.position[axis];
+        const float plus = probe.wall_distances[axis * 2];
+        const float minus = probe.wall_distances[axis * 2 + 1];
+        if (Finite(plus) && plus >= 0.0f) {
+            measured = true;
+            factor = std::min(
+                factor, SmoothStep(-softness, softness, plus - delta));
+        }
+        if (Finite(minus) && minus >= 0.0f) {
+            measured = true;
+            factor = std::min(
+                factor, SmoothStep(-softness, softness, minus + delta));
+        }
+    }
+    if (measured) return factor;
+
+    // Fallback for probes without measured axis distances: the single
+    // nearest-wall plane. Signed distance from the point to that
+    // plane, positive on the probe's open side; behind the wall it
+    // goes negative and the contribution fades across the softness.
+    if (!Finite(probe.wall_distance)) return 0.0f;
     float signed_distance = probe.wall_distance;
     for (int axis = 0; axis < 3; ++axis) {
-        if (!Finite(probe.wall_normal[axis]) || !Finite(point[axis])) return 0.0f;
+        if (!Finite(probe.wall_normal[axis])) return 0.0f;
         signed_distance += (point[axis] - probe.position[axis]) *
                            probe.wall_normal[axis];
     }
@@ -112,8 +170,24 @@ float OmniGiLeakFactor(const OmniGiProbe& probe, const OmniGiVec3& point,
 IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
                                        const OmniGiVec3& point,
                                        const OmniGiSettings& settings) noexcept {
+    return SampleOmniGiProbes(probes, point, OmniGiVec3{0.0f, 0.0f, 0.0f},
+                              settings);
+}
+
+IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
+                                       const OmniGiVec3& point,
+                                       const OmniGiVec3& normal,
+                                       const OmniGiSettings& settings) noexcept {
     IndirectLightSample result{};
     if (settings.quality == OmniGiQuality::Off || probes.empty()) return result;
+
+    const float normal_length_sq = normal[0] * normal[0] +
+                                   normal[1] * normal[1] +
+                                   normal[2] * normal[2];
+    const bool has_normal = Finite(normal_length_sq) &&
+                            normal_length_sq > 1e-8f;
+    const float inv_normal_length =
+        has_normal ? 1.0f / std::sqrt(normal_length_sq) : 0.0f;
 
     double weight_sum = 0.0;
     std::array<double, 3> color_sum{0.0, 0.0, 0.0};
@@ -121,16 +195,37 @@ IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
     float nearest_wall = 0.0f;
     float best_weight = 0.0f;
 
+    // Gentle influence window: far probes describe a different place
+    // and should not spread one object's bounce across the room
+    // through normalization. Wider than the screen composite radius
+    // so sparse fields still answer.
+    const float radius = std::max(4.0f, settings.probe_spacing * 2.0f);
     for (const OmniGiProbe& probe : probes) {
         if (probe.confidence <= 0.0f) continue;
         const float dist = Distance(probe.position, point);
+        if (dist >= radius) continue;
         const float leak = OmniGiLeakFactor(probe, point, settings.leak_softness);
         if (leak <= 0.0f) continue;
-        const float falloff = 1.0f / (0.25f + dist * dist);
-        const float weight = falloff * leak * Clamp01(probe.confidence);
+        const float window = 1.0f - (dist * dist) / (radius * radius);
+        float facing = 1.0f;
+        if (has_normal && dist > 1e-4f) {
+            // Probes behind the surface plane mostly describe light
+            // that cannot reach the front face; keep a quarter weight
+            // instead of cutting them off, so corners do not go black.
+            float cosine = 0.0f;
+            for (int axis = 0; axis < 3; ++axis)
+                cosine += normal[axis] * inv_normal_length *
+                          (probe.position[axis] - point[axis]) / dist;
+            facing = 0.25f + 0.75f * Clamp01(cosine * 0.5f + 0.5f);
+        }
+        const float falloff = window * window / (0.25f + dist * dist);
+        const float weight =
+            falloff * leak * facing * Clamp01(probe.confidence);
         if (weight <= 0.0f) continue;
         weight_sum += weight;
-        for (int c = 0; c < 3; ++c) color_sum[c] += probe.color[c] * weight;
+        const OmniGiColor directional =
+            has_normal ? EvaluateOmniGiProbe(probe, normal) : probe.color;
+        for (int c = 0; c < 3; ++c) color_sum[c] += directional[c] * weight;
         confidence_sum += Clamp01(probe.confidence) * weight;
         if (weight > best_weight) {
             best_weight = weight;

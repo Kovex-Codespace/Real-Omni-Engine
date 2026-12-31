@@ -86,9 +86,17 @@ std::vector<OmniGiVec3> OmniGiMeasureDirections(std::size_t count,
 
 // ---- Measurement -------------------------------------------------------
 struct OmniGiMeasurement {
-    OmniGiColor color{0.0f, 0.0f, 0.0f}; // indirect color estimate
+    OmniGiColor color{0.0f, 0.0f, 0.0f}; // mean indirect color estimate
+    // Directional gradient (first-order spherical harmonic, see
+    // OmniGiProbe): gradient[axis] is how the received light changes
+    // for surfaces facing that axis. Zero for a uniform environment.
+    std::array<OmniGiColor, 3> gradient{};
     float wall_distance = 0.0f;           // nearest surface distance
     OmniGiVec3 wall_normal{0.0f, 1.0f, 0.0f}; // into the probe's open side
+    // Nearest wall plane offset per axis direction (+x, -x, +y, -y,
+    // +z, -z), estimated from hits whose surface faces back along
+    // that axis; max_distance when no such wall was seen (open side).
+    std::array<float, kOmniGiWallDirections> wall_distances{};
     float confidence = 0.0f;              // [0, 1], see MeasureOmniGiProbe
     std::size_t rays_cast = 0;
     std::size_t hits = 0;
