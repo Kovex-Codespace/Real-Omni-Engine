@@ -307,10 +307,17 @@ vec3 applyOmniGi(vec3 base, vec3 worldPos, vec3 normal,
     }
     if (weightSum <= 0.0) return base;
     vec3 indirect = colorSum / weightSum;
-    float coverage = clamp(weightSum / 1.5, 0.0, 1.0);
+    // Coverage divisor 0.6 mirrors the CPU composite (was 1.5, which
+    // faded the bounce out across most of a room).
+    float coverage = clamp(weightSum / 0.6, 0.0, 1.0);
     float confidence = clamp(confidenceSum / weightSum, 0.0, 1.0) * coverage;
+    // Albedo estimate with a 0.35 floor, mirroring the CPU composite:
+    // base is lit color, not material color, so scaling by base alone
+    // double-darkened shadowed surfaces.
+    vec3 albedoEstimate = vec3(0.35) + 0.65 * clamp(base, vec3(0.0),
+                                                    vec3(1.0));
     return base + indirect * post.omniParams.x * confidence *
-                      clamp(base, vec3(0.0), vec3(1.0));
+                      albedoEstimate;
 }
 
 layout(location = 0) out vec4 outColor;

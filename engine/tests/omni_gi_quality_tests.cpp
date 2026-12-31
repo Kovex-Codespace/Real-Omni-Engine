@@ -108,6 +108,50 @@ int main() {
                              system.probes(), off) == base,
           "Off with normal returns base unchanged (Fast Test)");
 
+    // ---- Visible bounce on a dark floor (third quality pass) ----------
+    // The bounce passed every numeric test yet was barely visible in
+    // the comparison image: the composite scaled by coverage (low
+    // across most of a room) and by the dark base color itself
+    // (double-darkening). Pin the visible result: a shadowed floor
+    // at base 0.12 must gain clearly visible red, High must be
+    // richer than Recommended, the far floor must still receive
+    // spread bounce, and a surface facing away must stay calmer.
+    const OmniGiColor dark_base{0.12f, 0.12f, 0.12f};
+    const OmniGiVec3 floor_point{-1.0f, 0.0f, 0.0f};
+    const OmniGiVec3 up{0.0f, 1.0f, 0.0f};
+    const float dark_gain_rec =
+        ApplyOmniGiToPixel(dark_base, floor_point, up, system.probes(),
+                           recommended)[0] -
+        dark_base[0];
+    const float dark_gain_high =
+        ApplyOmniGiToPixel(dark_base, floor_point, up, system.probes(),
+                           high)[0] -
+        dark_base[0];
+    const float far_gain_rec =
+        ApplyOmniGiToPixel(dark_base, OmniGiVec3{2.5f, 0.0f, 0.0f}, up,
+                           system.probes(), recommended)[0] -
+        dark_base[0];
+    const float away_gain_rec =
+        ApplyOmniGiToPixel(dark_base, point, OmniGiVec3{1.0f, 0.0f, 0.0f},
+                           system.probes(), recommended)[0] -
+        dark_base[0];
+    const float facing_gain_rec =
+        ApplyOmniGiToPixel(dark_base, point, OmniGiVec3{-1.0f, 0.0f, 0.0f},
+                           system.probes(), recommended)[0] -
+        dark_base[0];
+    std::printf("dark floor red gain: Recommended %.3f, High %.3f, "
+                "far floor %.3f, facing %.3f, away %.3f\n",
+                dark_gain_rec, dark_gain_high, far_gain_rec,
+                facing_gain_rec, away_gain_rec);
+    Check(dark_gain_rec > 0.10f,
+          "red bounce is visible on a dark floor (Recommended)");
+    Check(dark_gain_high > dark_gain_rec * 1.2f,
+          "High is visibly richer than Recommended on a dark floor");
+    Check(far_gain_rec > 0.03f,
+          "bounce spreads to the far side of the room");
+    Check(away_gain_rec < facing_gain_rec * 0.6f,
+          "back side stays calmer than the facing side");
+
     // ---- Multi-bounce feedback ----------------------------------------
     const float converged = Brightness(
         SampleOmniGiProbes(system.probes(), {2.5f, 0.0f, 0.0f},

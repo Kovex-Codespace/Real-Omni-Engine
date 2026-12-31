@@ -141,10 +141,8 @@ OmniGiColor ApplyCore(const OmniGiColor& base,
     // room's far probes cannot light the dark room through normalization
     // (their wall plane is the red wall, not the divider). The shader
     // mirrors this loop over the packed probes.
-    // Influence radius is world-fixed (at least 3 units): denser High
-    // probes improve quality inside the same radius instead of
-    // shrinking it, which would cancel the tier strength gain.
-    const float radius = std::max(3.0f, settings.probe_spacing * 1.5f);
+    // Influence radius is world-fixed; see OmniGiInfluenceRadius.
+    const float radius = OmniGiInfluenceRadius(settings);
     double weight_sum = 0.0;
     std::array<double, 3> color_sum{0.0, 0.0, 0.0};
     double confidence_sum = 0.0;
@@ -190,9 +188,13 @@ OmniGiColor ApplyCore(const OmniGiColor& base,
     for (int c = 0; c < 3; ++c)
         sample.color[c] = static_cast<float>(color_sum[c] / weight_sum);
     // Coverage: sparse/far probes trust less, a surrounded point trusts
-    // fully. This is what fades indirect light out with distance.
+    // fully. This is what fades indirect light out with distance. The
+    // divisor was 1.5, which kept coverage low across most of a room
+    // (weights fall as 1/(0.25+d^2)) and made the bounce invisible
+    // away from probes; 0.6 reaches full trust at a normal probe
+    // spacing while still fading out in truly sparse areas.
     const float coverage =
-        Clamp01(static_cast<float>(weight_sum) / 1.5f);
+        Clamp01(static_cast<float>(weight_sum) / 0.6f);
     sample.confidence =
         Clamp01(static_cast<float>(confidence_sum / weight_sum)) * coverage;
     sample.valid = sample.confidence > 0.0f;
@@ -208,9 +210,15 @@ OmniGiColor ApplyCore(const OmniGiColor& base,
 
     OmniGiColor result = base;
     for (int c = 0; c < 3; ++c) {
-        // Surface brightness estimate: a white floor takes the full
-        // bounce, a dark surface takes little. The shader mirrors this.
-        const float albedo_estimate = Clamp01(base[c]);
+        // Albedo estimate with a floor: base is the lit color, not the
+        // material color, so using it directly double-darkens — a
+        // white floor in shadow (base 0.12) kept only 12% of the
+        // bounce, which is exactly where indirect light matters most.
+        // The 0.35 floor assumes an unlit surface is mid-tone until
+        // proven bright; a truly black material still receives more
+        // bounce than it should, which is the known limit of having
+        // no albedo buffer here. The shader mirrors this.
+        const float albedo_estimate = 0.35f + 0.65f * Clamp01(base[c]);
         result[c] = base[c] +
                     mixed.color[c] * mixed.confidence * albedo_estimate;
     }
@@ -267,7 +275,7 @@ bool ApplyOmniGiToImage(ImageData& image,
     const OmniGiVec3 no_normal{0.0f, 0.0f, 0.0f};
     // One grid for the whole image: per-pixel cost follows local
     // density instead of field size.
-    const float radius = std::max(3.0f, settings.probe_spacing * 1.5f);
+    const float radius = OmniGiInfluenceRadius(settings);
     const OmniGiProbeGrid grid = BuildOmniGiProbeGrid(probes, radius);
     std::vector<std::uint32_t> candidates;
     candidates.reserve(64);

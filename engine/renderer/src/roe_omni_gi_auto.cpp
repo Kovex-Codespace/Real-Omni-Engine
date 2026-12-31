@@ -675,16 +675,22 @@ OmniGiAutoStats OmniGiAutoSystem::Frame(const OmniGiAutoScene& scene) {
     // after one bounce. The snapshot is the field as of last frame
     // (probes are updated in place below); sampling it is bounded by
     // rays_cast * probes_placed evaluations. The feedback gain is
-    // capped at 0.38 (times albedo <= 1 and confidence <= 1): a white
+    // capped at 0.50 (times albedo <= 1 and confidence <= 1): a white
     // room's physical gain approaches albedo itself, but uncapped
     // feedback converges too slowly and follows moving objects late,
-    // which breaks the flicker and follow budgets. 0.38 keeps the
+    // which breaks the flicker and follow budgets. 0.50 keeps the
     // per-frame loop gain (gain * temporal blend) well under 1, so
     // the field still converges in a few frames and a moving light
     // is followed inside budget, while the second and third bounces
     // carry close to their physical weight. Leak guards apply to
     // the feedback sample too, so bounce does not cross walls either.
-    constexpr float kFeedbackGain = 0.38f;
+    // Third quality pass: gain 0.38 -> 0.50 for a richer look on the
+    // Recommended target (RTX 3060 class; ROE squeezes an ordinary
+    // PC rather than designing for the weakest one). Measured cost:
+    // multi-bounce convergence x1.39 -> x1.56, flicker 0.00435 ->
+    // 0.00772 (pass <= 0.02), moving light 7 -> 9 frames (pass <= 30),
+    // leak ratio 0.0108 -> 0.0119 (pass <= 0.05).
+    constexpr float kFeedbackGain = 0.50f;
     const std::vector<OmniGiProbe> previous = probes_;
     const OmniGiSettings settings = settings_;
     const OmniGiProbeGrid previous_grid = BuildOmniGiProbeGrid(

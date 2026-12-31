@@ -83,8 +83,7 @@ struct VulkanBackend::Impl {
             // under the same ray budget. Frame cost is unmeasured.
             const std::size_t cap =
                 OmniGiScreenProbeCap(omni_settings.quality);
-            const float radius =
-                std::max(3.0f, omni_settings.probe_spacing * 1.5f);
+            const float radius = OmniGiInfluenceRadius(omni_settings);
             packed = PackOmniGiProbesWithGrid(omni_probes, cap, radius);
         } catch (...) {
             return; // keep previous upload; retry next frame
@@ -1822,8 +1821,7 @@ void VulkanBackend::Impl::UpdatePostUniforms(const float* view_projection) noexc
     uniforms.omni_params[1] = omni_enabled ? 1.0f : 0.0f;
     uniforms.omni_params[2] = omni_settings.leak_softness;
     uniforms.omni_params[3] = static_cast<float>(omni_packed_count);
-    uniforms.omni_params2[0] =
-        std::max(3.0f, omni_settings.probe_spacing * 1.5f);
+    uniforms.omni_params2[0] = OmniGiInfluenceRadius(omni_settings);
     uniforms.omni_grid_origin[0] = omni_grid_origin[0];
     uniforms.omni_grid_origin[1] = omni_grid_origin[1];
     uniforms.omni_grid_origin[2] = omni_grid_origin[2];

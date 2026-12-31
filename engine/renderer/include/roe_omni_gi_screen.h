@@ -28,15 +28,35 @@ namespace roe {
 // down to the cap so coverage stays spread over the whole scene.
 inline constexpr std::size_t kOmniGiMaxScreenProbes = 256;
 
-// Strength multiplier per quality tier: High is visibly stronger than
-// Recommended, Off is exactly zero (bit-identical output).
+// Strength multiplier per quality tier: Recommended is the natural
+// look, High is visibly richer, Off is exactly zero (bit-identical
+// output). Raised in the third quality pass: at 1.0/1.5 the bounce
+// passed every numeric test yet was barely visible on a dark floor,
+// because the composite also scaled by coverage and by the (dark)
+// base color. The albedo estimate and coverage were fixed alongside;
+// these scales are the remaining tier difference.
 inline constexpr float OmniGiTierStrengthScale(OmniGiQuality quality) noexcept {
     switch (quality) {
-        case OmniGiQuality::High: return 1.5f;
-        case OmniGiQuality::Recommended: return 1.0f;
+        case OmniGiQuality::High: return 2.1f;
+        case OmniGiQuality::Recommended: return 1.35f;
         case OmniGiQuality::Off: return 0.0f;
     }
     return 0.0f;
+}
+
+// Influence radius in world units, shared by the CPU composite, the
+// grid packing and the Vulkan uniform so all three agree. World-fixed
+// (at least 3 units, 1.5 probe spacings): denser High probes improve
+// quality inside the same radius instead of shrinking it, which would
+// cancel the tier strength gain. A wider radius was tried in the
+// third quality pass and reverted: far probes whose remembered wall
+// is not the divider then reach across it (screen leak ratio rose
+// past 0.05). Spread comes from the coverage and albedo fixes
+// instead, which do not weaken the leak guard.
+inline constexpr float OmniGiInfluenceRadius(
+    const OmniGiSettings& settings) noexcept {
+    const float by_spacing = settings.probe_spacing * 1.5f;
+    return by_spacing > 3.0f ? by_spacing : 3.0f;
 }
 
 // One probe as the GPU sees it: eight vec4s, matching the storage
@@ -47,8 +67,8 @@ inline constexpr float OmniGiTierStrengthScale(OmniGiQuality quality) noexcept {
 //   gradient_x/y/z:      rgb = directional color gradient per axis
 //   wall_distances_a:    wall plane offsets +x, -x, +y, -y
 //   wall_distances_b:    +z, -z, w = 1 when axis distances are measured
-// 128 bytes per probe: 8KB at the Recommended cap of 64, 32KB at the
-// High cap of 256. Still negligible next to any texture.
+// 128 bytes per probe: 16KB at the Recommended cap of 128, 32KB at
+// the High cap of 256. Still negligible next to any texture.
 struct OmniGiGpuProbe {
     std::array<float, 4> position_confidence{};
     std::array<float, 4> color_wall{};
