@@ -14,6 +14,7 @@
 #include <limits>
 #include <new>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 // SPIR-V is embedded at build time (cmake/EmbedSpirv.cmake) so the
@@ -2697,7 +2698,7 @@ MeshHandle VulkanBackend::CreateMesh(const MeshVertex* vertices, std::uint32_t v
                     : static_cast<std::uint32_t>(
                           (static_cast<std::uint64_t>(i) * triangle_count) /
                           keep);
-            decltype(slot)::GiTriangle tri{};
+            std::remove_reference_t<decltype(slot)>::GiTriangle tri{};
             std::array<double, 3> tri_color{0.0, 0.0, 0.0};
             for (int corner = 0; corner < 3; ++corner) {
                 const MeshVertex& v = vertices[indices[tri_index * 3 + corner]];
