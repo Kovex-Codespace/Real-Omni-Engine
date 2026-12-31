@@ -356,8 +356,9 @@ fn write_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
 // C++ scene on every call, validated it, and destroyed it. The editor now
 // keeps one native scene alive for the whole editing session, so hierarchy
 // and inspector edits sync to the same native scene the save/load path
-// validates. The viewport is still the Three.js preview; native viewport
-// rendering is a later slice.
+// validates. The scene pane's primary rendering is the native embedded
+// viewport; Three.js remains the labeled fallback preview plus model
+// loading and gizmo/orbit interaction.
 //
 // The handle is stored as a `usize` address so the state stays `Send + Sync`.
 // It is only ever a `BridgeScene*` created by `RoeScene_Create` and is
@@ -2375,8 +2376,9 @@ fn find_native_viewport() -> Result<PathBuf, String> {
 /// Launch the native viewport window showing the editor's current scene.
 /// The current document (including unsaved edits) is written to a temp
 /// scene file and handed to roe_native_viewport with the project root, so
-/// imported models resolve under Assets/. The Three.js pane stays a
-/// preview; this is the real native rendering path.
+/// imported models resolve under Assets/. This launches the real native
+/// rendering path in its own window; the editor pane itself primarily
+/// uses the native embedded viewport, with Three.js as labeled fallback.
 #[tauri::command]
 fn launch_native_viewport(project_path: String, scene_json: String) -> Result<String, String> {
     let parsed: serde_json::Value = serde_json::from_str(&scene_json)

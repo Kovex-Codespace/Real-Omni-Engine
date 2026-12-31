@@ -11,7 +11,12 @@ writing; it is not a substitute for that release-time check.
 
 ## Three.js
 
-- Used by: editor preview (`editor/`, npm dependency `three` 0.160.0).
+- Used by: the editor's fallback preview and interaction layer (`editor/`,
+  npm dependency `three` 0.160.0): the labeled preview shown only when the
+  native embedded viewport (Metal on macOS, Vulkan child window on
+  Windows/Linux-X11) is unavailable, plus model loading (GLTF/FBX loaders)
+  and gizmo/orbit interaction. The editor scene pane's primary rendering
+  is the native embedded viewport, not Three.js.
 - License: MIT License.
 - Copyright (c) 2010-2024 three.js authors.
 - Project: https://threejs.org/

@@ -66,12 +66,11 @@ in the GTAO and contact shadows section below.
 
 ## Current limitations
 
-- Vulkan rendering is off-screen; no native window, surface, swapchain or present loop.
 - `RenderIndexedMeshes` records multiple indexed meshes in one render pass and shares the depth buffer across those draws. Imported UVs and metallic/roughness values are consumed by the Vulkan shader (PBR, below); imported smooth normals and texture paths are retained by the importer but not yet consumed -- shading uses face normals and the bridge uses material base color only for textures.
 - The 2D sprite foundation draws sprites as alpha-blended textured quads on the overlay pipeline; there is no sprite animation, atlas/tiling, 2D physics, or editor 2D authoring UI yet.
-- Vulkan remains off-screen; there is no native window, surface, swapchain or presentation loop.
+- An off-screen Vulkan path remains for tests and screenshots, alongside the native window/swapchain presentation path.
 - The editor scene pane embeds native presentation (below): Metal on macOS, Vulkan child window on Windows/Linux-X11. Wayland and builds without the Vulkan SDK still show the labeled Three.js/WebView preview.
-- DirectX 12 backend, automatic hardware probing and Omni-GI renderer are not implemented.
+- DirectX 12 backend and automatic hardware probing are not implemented. Omni-GI has a CPU foundation and probe measurement core; GPU renderer integration is not implemented yet.
 - The backend-independent RenderCommandList is not yet connected to Vulkan execution.
 - Scene component storage is a typed-pool foundation, not a cache-optimized production ECS.
 
