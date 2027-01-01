@@ -179,9 +179,8 @@ OmniGiColor ApplyCore(const OmniGiColor& base,
                  world_normal[2] * -dz) * inv_normal_length / dist;
             facing = 0.25f + 0.75f * Clamp01(cosine * 0.5f + 0.5f);
         }
-        const float weight = window * window * leak * facing *
-                             Clamp01(probe.confidence) /
-                             (0.25f + dist_sq);
+        const float weight = OmniGiProbeWeight(window, dist_sq) * leak *
+                             facing * Clamp01(probe.confidence);
         if (weight <= 0.0f) continue;
         weight_sum += weight;
         const OmniGiColor directional =
@@ -198,7 +197,7 @@ OmniGiColor ApplyCore(const OmniGiColor& base,
     // Coverage: sparse/far probes trust less, a surrounded point trusts
     // fully. This is what fades indirect light out with distance. The
     // divisor was 1.5, which kept coverage low across most of a room
-    // (weights fall as 1/(0.25+d^2)) and made the bounce invisible
+    // and made the bounce invisible
     // away from probes; 0.6 reaches full trust at a normal probe
     // spacing while still fading out in truly sparse areas.
     const float coverage =

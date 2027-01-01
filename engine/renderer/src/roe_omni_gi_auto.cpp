@@ -370,8 +370,8 @@ OmniGiColor FeedbackBounce(const std::vector<OmniGiProbe>& probes,
         }
         const float window = 1.0f - dist_sq / (radius * radius);
         const float confidence = Clamp(probe.confidence, 0.0f, 1.0f);
-        const float weight = window * window * leak * facing * confidence /
-                             (0.25f + dist_sq);
+        const float weight = OmniGiProbeWeight(window, dist_sq) * leak *
+                             facing * confidence;
         if (weight <= 0.0f) continue;
         weight_sum += weight;
         const OmniGiColor directional = EvaluateOmniGiProbe(probe, normal);

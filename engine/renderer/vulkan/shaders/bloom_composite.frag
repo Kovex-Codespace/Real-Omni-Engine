@@ -2,6 +2,11 @@
 layout(location = 0) in vec2 uv;
 layout(set = 0, binding = 0) uniform sampler2D sceneColor;
 layout(set = 0, binding = 1) uniform sampler2D depthTexture;
+// Material albedo from the scene pass (second color attachment):
+// rgb = true albedo, a = 1 where a surface was drawn, 0 on sky /
+// cleared pixels, where the composite falls back to estimating
+// albedo from the lit base color.
+layout(set = 0, binding = 5) uniform sampler2D albedoTexture;
 
 // Volumetric fog uniforms (same buffer as the scene-pass post uniforms):
 // volColorDensity: rgb = fog color, a = density (0 = off)
@@ -293,8 +298,12 @@ vec3 applyOmniGi(vec3 base, vec3 worldPos, vec3 normal,
             float cosine = dot(normal, -delta) / dist;
             facing = 0.25 + 0.75 * clamp(cosine * 0.5 + 0.5, 0.0, 1.0);
         }
-        float weight = window * window * leak * facing * confidence /
-                       (0.25 + distSq);
+        // Smootherstep window over softened falloff, mirroring
+        // OmniGiProbeWeight: half the old peak at the probe, same
+        // mid-field, wider far field, so probes blend smoothly.
+        float smoothWindow = window * window * (3.0 - 2.0 * window);
+        float weight = smoothWindow * leak * facing * confidence /
+                       (0.5 + distSq);
         weightSum += weight;
         vec3 directional = max(probe.colorWall.rgb +
                                    normal.x * probe.gradientX.rgb +
@@ -311,16 +320,20 @@ vec3 applyOmniGi(vec3 base, vec3 worldPos, vec3 normal,
     // faded the bounce out across most of a room).
     float coverage = clamp(weightSum / 0.6, 0.0, 1.0);
     float confidence = clamp(confidenceSum / weightSum, 0.0, 1.0) * coverage;
-    // Albedo estimate curve, mirroring OmniGiAlbedoEstimate on CPU:
-    // base is lit color, not material color. A shadowed white floor
-    // (base 0.12) estimates ~0.47 so bounce stays visible, while a
-    // near-black material (base 0.01) estimates ~0.13 instead of the
-    // old linear floor's 0.36. No albedo buffer exists yet.
+    // True material albedo from the scene pass when available
+    // (alpha 1): bounce scales by albedo exactly, so a dark
+    // material in bright light stays dark and a white shadowed
+    // floor receives the full bounce. Where no albedo was drawn
+    // (alpha 0), fall back to the estimate curve mirroring
+    // OmniGiAlbedoEstimate on CPU.
+    vec4 albedoSample = texture(albedoTexture, uv);
     vec3 albedoEstimate = min(vec3(1.0),
         vec3(0.04) + 0.96 * pow(min(vec3(1.0),
             clamp(base, vec3(0.0), vec3(1.0)) * 2.4), vec3(0.65)));
-    return base + indirect * post.omniParams.x * confidence *
-                      albedoEstimate;
+    vec3 albedo = albedoSample.a > 0.5
+                      ? clamp(albedoSample.rgb, vec3(0.0), vec3(1.0))
+                      : albedoEstimate;
+    return base + indirect * post.omniParams.x * confidence * albedo;
 }
 
 layout(location = 0) out vec4 outColor;

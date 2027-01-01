@@ -331,7 +331,7 @@ IndirectLightSample SampleCore(const std::vector<OmniGiProbe>& probes,
                           (probe.position[axis] - point[axis]) / dist;
             facing = 0.25f + 0.75f * Clamp01(cosine * 0.5f + 0.5f);
         }
-        const float falloff = window * window / (0.25f + dist * dist);
+        const float falloff = OmniGiProbeWeight(window, dist * dist);
         const float weight =
             falloff * leak * facing * Clamp01(probe.confidence);
         if (weight <= 0.0f) continue;

@@ -9,7 +9,8 @@
 // priority (unseen probes coarse, not stopped). Fourth pass adds
 // per-probe direction counts by view priority and a black-material
 // albedo estimate (Unity-parity look: smooth bounce, honest color,
-// grounded dark materials).
+// grounded dark materials). Fifth pass adds true material albedo
+// to the GPU composite and a smoother probe interpolation kernel.
 
 #include "roe_omni_gi_auto.h"
 
@@ -615,6 +616,73 @@ int main() {
               "true albedo: black stays black, white receives bounce");
         Check(true_white_gain > dark_gain_rec,
               "true white albedo receives more than the estimate");
+    }
+
+    // ---- True albedo + smooth interpolation (fifth quality pass) -----
+    {
+        // Dark material in BRIGHT light: lit base is high, so the
+        // estimate path would give it a large bounce; true albedo
+        // keeps it grounded. White shadowed floor keeps its bounce.
+        const OmniGiColor bright_base{0.8f, 0.8f, 0.8f};
+        const float estimate_gain =
+            ApplyOmniGiToPixel(bright_base, floor_point, up,
+                               system.probes(), recommended)[0] -
+            bright_base[0];
+        const float true_dark_gain =
+            ApplyOmniGiToPixel(bright_base, floor_point, up,
+                               OmniGiColor{0.02f, 0.02f, 0.02f},
+                               system.probes(), recommended)[0] -
+            bright_base[0];
+        const float true_white_gain =
+            ApplyOmniGiToPixel(dark_base, floor_point, up,
+                               OmniGiColor{0.9f, 0.9f, 0.9f},
+                               system.probes(), recommended)[0] -
+            dark_base[0];
+        std::printf("fifth pass albedo: bright dark-material gain "
+                    "estimate %.3f true %.3f, white shadow floor %.3f\n",
+                    estimate_gain, true_dark_gain, true_white_gain);
+        Check(true_dark_gain < estimate_gain * 0.1f,
+              "true albedo grounds dark material in bright light");
+        Check(true_white_gain > 0.10f,
+              "true albedo keeps white shadowed floor bounce visible");
+
+        // Smoothness: two probes (red / blue) 4 units apart, sample
+        // the blend along the line between them. The old kernel
+        // peaked at each probe; pin the largest adjacent step and
+        // the kernel peak/mid-field values.
+        std::vector<OmniGiProbe> pair(2);
+        pair[0].position = {-2.0f, 1.0f, 0.0f};
+        pair[0].color = {1.0f, 0.0f, 0.0f};
+        pair[0].confidence = 1.0f;
+        pair[0].wall_distance = 10.0f;
+        pair[1].position = {2.0f, 1.0f, 0.0f};
+        pair[1].color = {0.0f, 0.0f, 1.0f};
+        pair[1].confidence = 1.0f;
+        pair[1].wall_distance = 10.0f;
+        float previous = -1.0f, max_step = 0.0f, total = 0.0f;
+        for (int i = 0; i <= 80; ++i) {
+            const float x = -2.0f + 4.0f * static_cast<float>(i) / 80.0f;
+            const float red = SampleOmniGiProbes(
+                                  pair, {x, 1.0f, 0.0f}, up, recommended)
+                                  .color[0];
+            if (previous >= 0.0f) {
+                const float step = std::fabs(red - previous);
+                if (step > max_step) max_step = step;
+                total += step;
+            }
+            previous = red;
+        }
+        std::printf("smooth blend: max adjacent step %.4f over total "
+                    "variation %.3f, kernel peak %.3f mid %.3f\n",
+                    max_step, total, OmniGiProbeWeight(1.0f, 0.0f),
+                    OmniGiProbeWeight(1.0f - 1.0f / 9.0f, 1.0f));
+        Check(max_step < 0.05f,
+              "probe blend has no visible step between neighbours");
+        Check(total > 0.8f, "blend still crosses from red to blue");
+        Check(OmniGiProbeWeight(1.0f, 0.0f) <= 2.01f,
+              "kernel peak halved vs old window^2/(0.25+d^2)");
+        Check(OmniGiProbeWeight(1.0f - 1.0f / 9.0f, 1.0f) > 0.55f,
+              "kernel mid-field weight preserved (bounce not faded)");
     }
 
     if (failures == 0)

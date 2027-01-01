@@ -125,7 +125,9 @@ OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
                                const std::vector<OmniGiProbe>& probes,
                                const OmniGiSettings& settings) noexcept;
 // Albedo estimate from the lit base color when no material albedo
-// is available (the Vulkan composite has no albedo buffer yet).
+// is available. The Vulkan composite now receives true albedo from
+// the scene pass's second attachment (alpha marks drawn surfaces)
+// and only falls back to this curve where none was drawn.
 // Fourth quality pass: the old linear 0.35 floor made a truly black
 // material receive a third of the bounce. This curve keeps a
 // shadowed white floor (base 0.12) at ~0.47 so bounce stays
@@ -137,8 +139,8 @@ float OmniGiAlbedoEstimate(float base_channel) noexcept;
 
 // Same, with the true material albedo: bounce scales by albedo
 // exactly, so black materials stay black and white shadowed floors
-// receive the full bounce. This is the shape an albedo buffer
-// will feed later.
+// receive the full bounce. The Vulkan albedo attachment feeds the
+// shader the same values per pixel.
 OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
                                const OmniGiVec3& world_position,
                                const OmniGiVec3& world_normal,

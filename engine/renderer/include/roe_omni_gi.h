@@ -62,6 +62,22 @@ inline constexpr OmniGiSettings DefaultOmniGiSettings(bool fast_test_profile,
     return settings;
 }
 
+// Probe interpolation weight (fifth quality pass): smootherstep
+// window over a softened inverse-distance falloff. The old
+// window^2/(0.25+d^2) peaked hard at each probe (weight 4 at d=0,
+// 0.63 one unit away), which read as round blobs around probes.
+// This kernel halves the peak (2 at d=0), keeps the mid-field
+// weight (~0.64 at one unit, radius 3), and spreads more into the
+// far field, so neighbouring probes blend instead of taking turns.
+// Shared by the probe sampler, multi-bounce feedback, the CPU
+// screen composite and (mirrored) the Vulkan composite shader.
+inline constexpr float OmniGiProbeWeight(float window,
+                                        float dist_sq) noexcept {
+    const float w = window < 0.0f ? 0.0f : (window > 1.0f ? 1.0f : window);
+    const float smooth = w * w * (3.0f - 2.0f * w);
+    return smooth / (0.5f + dist_sq);
+}
+
 // ---- Handoff contract -------------------------------------------------
 // What each layer hands to compositing, per shaded point. The probe layer
 // fills this from the probe field; the screen-space layer fills the same
