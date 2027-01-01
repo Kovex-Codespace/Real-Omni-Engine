@@ -36,7 +36,9 @@ static_assert(sel::kPresentMailbox == VK_PRESENT_MODE_MAILBOX_KHR);
 static_assert(sel::kPresentImmediate == VK_PRESENT_MODE_IMMEDIATE_KHR);
 static_assert(sel::kPresentFifoRelaxed == VK_PRESENT_MODE_FIFO_RELAXED_KHR);
 
+namespace {
 void InvertMat4(const float* in, float* out) noexcept;
+} // namespace
 
 struct VulkanBackend::Impl {
     VkInstance instance = VK_NULL_HANDLE;
@@ -1716,7 +1718,7 @@ void record_batch(VkCommandBuffer command, void* opaque) {
     VkClearValue clear_values[2]{};
     clear_values[1].depthStencil = {1.0f, 0};
     pass.clearValueCount = 2;
-    pass.pClearValues = composite_enabled ? clear_values : direct_clear;
+    pass.pClearValues = clear_values;
     vkCmdBeginRenderPass(command, &pass, VK_SUBPASS_CONTENTS_INLINE);
     VkViewport viewport{0.0f, 0.0f, static_cast<float>(c.width),
                         static_cast<float>(c.height), 0.0f, 1.0f};
@@ -2255,7 +2257,7 @@ PresentResult VulkanBackend::PresentMeshes(const MeshDraw* draws, std::uint32_t 
                                      : s.swapchain_framebuffers[image_index];
     pass.renderArea.extent = s.swapchain_extent;
     pass.clearValueCount = composite_enabled ? 3u : 2u;
-    pass.pClearValues = clear_values;
+    pass.pClearValues = composite_enabled ? clear_values : direct_clear;
     vkCmdBeginRenderPass(command, &pass, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdSetViewport(command, 0, 1, &viewport);
     vkCmdSetScissor(command, 0, 1, &scissor);
