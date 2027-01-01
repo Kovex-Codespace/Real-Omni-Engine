@@ -36,7 +36,12 @@ static_assert(sel::kPresentMailbox == VK_PRESENT_MODE_MAILBOX_KHR);
 static_assert(sel::kPresentImmediate == VK_PRESENT_MODE_IMMEDIATE_KHR);
 static_assert(sel::kPresentFifoRelaxed == VK_PRESENT_MODE_FIFO_RELAXED_KHR);
 
+// The definition lives in the anonymous namespace further down;
+// declare it there too, or this names a different (undefined)
+// roe::InvertMat4 and the Linux link fails.
+namespace {
 void InvertMat4(const float* in, float* out) noexcept;
+} // namespace
 
 struct VulkanBackend::Impl {
     VkInstance instance = VK_NULL_HANDLE;
