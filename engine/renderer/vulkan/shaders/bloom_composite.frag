@@ -311,11 +311,14 @@ vec3 applyOmniGi(vec3 base, vec3 worldPos, vec3 normal,
     // faded the bounce out across most of a room).
     float coverage = clamp(weightSum / 0.6, 0.0, 1.0);
     float confidence = clamp(confidenceSum / weightSum, 0.0, 1.0) * coverage;
-    // Albedo estimate with a 0.35 floor, mirroring the CPU composite:
-    // base is lit color, not material color, so scaling by base alone
-    // double-darkened shadowed surfaces.
-    vec3 albedoEstimate = vec3(0.35) + 0.65 * clamp(base, vec3(0.0),
-                                                    vec3(1.0));
+    // Albedo estimate curve, mirroring OmniGiAlbedoEstimate on CPU:
+    // base is lit color, not material color. A shadowed white floor
+    // (base 0.12) estimates ~0.47 so bounce stays visible, while a
+    // near-black material (base 0.01) estimates ~0.13 instead of the
+    // old linear floor's 0.36. No albedo buffer exists yet.
+    vec3 albedoEstimate = min(vec3(1.0),
+        vec3(0.04) + 0.96 * pow(min(vec3(1.0),
+            clamp(base, vec3(0.0), vec3(1.0)) * 2.4), vec3(0.65)));
     return base + indirect * post.omniParams.x * confidence *
                       albedoEstimate;
 }

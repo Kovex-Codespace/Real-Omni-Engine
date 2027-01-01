@@ -124,6 +124,27 @@ OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
                                const OmniGiVec3& world_normal,
                                const std::vector<OmniGiProbe>& probes,
                                const OmniGiSettings& settings) noexcept;
+// Albedo estimate from the lit base color when no material albedo
+// is available (the Vulkan composite has no albedo buffer yet).
+// Fourth quality pass: the old linear 0.35 floor made a truly black
+// material receive a third of the bounce. This curve keeps a
+// shadowed white floor (base 0.12) at ~0.47 so bounce stays
+// visible where it matters, while a near-black surface (base 0.01)
+// drops to ~0.13 and pure black to 0.04. It cannot fully tell a
+// dark material in bright light from a white one in shadow; the
+// albedo overload below is exact when material color is known.
+float OmniGiAlbedoEstimate(float base_channel) noexcept;
+
+// Same, with the true material albedo: bounce scales by albedo
+// exactly, so black materials stay black and white shadowed floors
+// receive the full bounce. This is the shape an albedo buffer
+// will feed later.
+OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
+                               const OmniGiVec3& world_position,
+                               const OmniGiVec3& world_normal,
+                               const OmniGiColor& material_albedo,
+                               const std::vector<OmniGiProbe>& probes,
+                               const OmniGiSettings& settings) noexcept;
 // Grid-accelerated pixel: same result, candidates from the grid.
 OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
                                const OmniGiVec3& world_position,
@@ -139,6 +160,15 @@ OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
 // the image stays bit-identical, which is the Fast Test guarantee.
 bool ApplyOmniGiToImage(ImageData& image,
                         const std::vector<OmniGiVec3>& world_positions,
+                        const std::vector<OmniGiProbe>& probes,
+                        const OmniGiSettings& settings) noexcept;
+
+// Same, with a world normal and a true material albedo per pixel
+// (same layout as positions; empty albedo = estimate from base).
+bool ApplyOmniGiToImage(ImageData& image,
+                        const std::vector<OmniGiVec3>& world_positions,
+                        const std::vector<OmniGiVec3>& world_normals,
+                        const std::vector<OmniGiColor>& world_albedos,
                         const std::vector<OmniGiProbe>& probes,
                         const OmniGiSettings& settings) noexcept;
 

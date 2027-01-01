@@ -125,13 +125,26 @@ void AccumulateOmniGiMeasurement(OmniGiProbe& probe,
 struct OmniGiFrameStats {
     std::size_t probes_updated = 0;
     std::size_t rays_cast = 0; // <= OmniGiRayBudgetPerFrame, always
+    std::size_t max_rays_per_probe = 0; // finest measurement this frame
+    std::size_t min_rays_per_probe = 0; // coarsest (unseen probes)
 };
+
+// Direction count for one probe given its view priority (fourth
+// quality pass): visible/near probes measure finely (up to twice the
+// base count), unseen/far probes coarsely (down to half), quantized
+// to coarse steps so a slowly moving camera does not resample the
+// direction set every frame (flicker guard). The frame allocator
+// keeps the total under the same ray budget, so density moves to
+// where the eye is instead of growing the cost.
+std::size_t OmniGiRaysForPriority(float priority,
+                                  std::size_t base_rays) noexcept;
 
 // One frame of measurement: the scheduler picks probes under the
 // update budget (oldest first, or age * view priority when a focus
-// is given: visible probes refresh often, unseen ones coarsely),
-// each is measured and accumulated. This is the whole per-frame cost
-// of the probe layer, bounded by construction either way.
+// is given: visible probes refresh often, unseen ones coarsely).
+// With a focus, direction counts also follow priority (fine in
+// view, coarse behind) under the same total ray budget. This is the
+// whole per-frame cost of the probe layer, bounded either way.
 OmniGiFrameStats MeasureOmniGiFrame(std::vector<OmniGiProbe>& probes,
                                     const OmniGiSceneQuery& query,
                                     const OmniGiSettings& settings,

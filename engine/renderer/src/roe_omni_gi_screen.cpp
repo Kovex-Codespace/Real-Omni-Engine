@@ -114,12 +114,20 @@ OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
                               settings);
 }
 
+float OmniGiAlbedoEstimate(float base_channel) noexcept {
+    const float b = Clamp01(base_channel);
+    return std::min(1.0f, 0.04f + 0.96f * std::pow(
+                                        std::min(1.0f, b * 2.4f), 0.65f));
+}
+
 namespace {
 // Shared composite core; candidates == nullptr scans the whole
 // field, otherwise only the listed probes (grid path, same math).
+// material_albedo == nullptr estimates albedo from the lit base.
 OmniGiColor ApplyCore(const OmniGiColor& base,
                       const OmniGiVec3& world_position,
                       const OmniGiVec3& world_normal,
+                      const OmniGiColor* material_albedo,
                       const std::vector<OmniGiProbe>& probes,
                       const std::vector<std::uint32_t>* candidates,
                       const OmniGiSettings& settings) noexcept {
@@ -210,17 +218,18 @@ OmniGiColor ApplyCore(const OmniGiColor& base,
 
     OmniGiColor result = base;
     for (int c = 0; c < 3; ++c) {
-        // Albedo estimate with a floor: base is the lit color, not the
-        // material color, so using it directly double-darkens — a
-        // white floor in shadow (base 0.12) kept only 12% of the
-        // bounce, which is exactly where indirect light matters most.
-        // The 0.35 floor assumes an unlit surface is mid-tone until
-        // proven bright; a truly black material still receives more
-        // bounce than it should, which is the known limit of having
-        // no albedo buffer here. The shader mirrors this.
-        const float albedo_estimate = 0.35f + 0.65f * Clamp01(base[c]);
-        result[c] = base[c] +
-                    mixed.color[c] * mixed.confidence * albedo_estimate;
+        // Bounce scales by material albedo. With true albedo this
+        // is exact (black stays black). Without it, base is the lit
+        // color, not the material color: using it directly
+        // double-darkens a shadowed white floor, while the old
+        // linear 0.35 floor over-lit black materials. The estimate
+        // curve (OmniGiAlbedoEstimate) separates the two cases as
+        // far as lit color alone allows; the shader mirrors it.
+        const float albedo =
+            material_albedo ? Clamp01((*material_albedo)[c])
+                            : OmniGiAlbedoEstimate(base[c]);
+        result[c] =
+            base[c] + mixed.color[c] * mixed.confidence * albedo;
     }
     return result;
 }
@@ -231,7 +240,8 @@ OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
                                const OmniGiVec3& world_normal,
                                const std::vector<OmniGiProbe>& probes,
                                const OmniGiSettings& settings) noexcept {
-    return ApplyCore(base, world_position, world_normal, probes, nullptr,
+    return ApplyCore(base, world_position, world_normal, nullptr, probes,
+                     nullptr,
                      settings);
 }
 
@@ -242,13 +252,23 @@ OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
                                const OmniGiProbeGrid& grid,
                                const OmniGiSettings& settings) noexcept {
     if (grid.empty())
-        return ApplyCore(base, world_position, world_normal, probes,
-                         nullptr, settings);
+        return ApplyCore(base, world_position, world_normal, nullptr,
+                         probes, nullptr, settings);
     std::vector<std::uint32_t> candidates;
     candidates.reserve(64);
     OmniGiGridCandidates(grid, world_position, candidates);
-    return ApplyCore(base, world_position, world_normal, probes,
+    return ApplyCore(base, world_position, world_normal, nullptr, probes,
                      &candidates, settings);
+}
+
+OmniGiColor ApplyOmniGiToPixel(const OmniGiColor& base,
+                               const OmniGiVec3& world_position,
+                               const OmniGiVec3& world_normal,
+                               const OmniGiColor& material_albedo,
+                               const std::vector<OmniGiProbe>& probes,
+                               const OmniGiSettings& settings) noexcept {
+    return ApplyCore(base, world_position, world_normal,
+                     &material_albedo, probes, nullptr, settings);
 }
 
 bool ApplyOmniGiToImage(ImageData& image,
@@ -263,11 +283,23 @@ bool ApplyOmniGiToImage(ImageData& image,
                         const std::vector<OmniGiVec3>& world_normals,
                         const std::vector<OmniGiProbe>& probes,
                         const OmniGiSettings& settings) noexcept {
+    return ApplyOmniGiToImage(image, world_positions, world_normals, {},
+                              probes, settings);
+}
+
+bool ApplyOmniGiToImage(ImageData& image,
+                        const std::vector<OmniGiVec3>& world_positions,
+                        const std::vector<OmniGiVec3>& world_normals,
+                        const std::vector<OmniGiColor>& world_albedos,
+                        const std::vector<OmniGiProbe>& probes,
+                        const OmniGiSettings& settings) noexcept {
     if (!image.IsValid()) return false;
     const std::size_t pixel_count =
         static_cast<std::size_t>(image.width) * image.height;
     if (world_positions.size() != pixel_count) return false;
     if (!world_normals.empty() && world_normals.size() != pixel_count)
+        return false;
+    if (!world_albedos.empty() && world_albedos.size() != pixel_count)
         return false;
     if (settings.quality == OmniGiQuality::Off || probes.empty())
         return true; // Fast Test guarantee: bit-identical image
@@ -287,7 +319,8 @@ bool ApplyOmniGiToImage(ImageData& image,
         OmniGiGridCandidates(grid, world_positions[i], candidates);
         const OmniGiColor lit = ApplyCore(
             base, world_positions[i],
-            world_normals.empty() ? no_normal : world_normals[i], probes,
+            world_normals.empty() ? no_normal : world_normals[i],
+            world_albedos.empty() ? nullptr : &world_albedos[i], probes,
             grid.empty() ? nullptr : &candidates, settings);
         for (int c = 0; c < 3; ++c) {
             pixel[c] = static_cast<std::uint8_t>(std::lround(

@@ -238,6 +238,25 @@ void AccumulateOmniGiMeasurement(OmniGiProbe& probe,
     probe.age_frames = 0;
 }
 
+std::size_t OmniGiRaysForPriority(float priority,
+                                  std::size_t base_rays) noexcept {
+    if (base_rays == 0) return 0;
+    const float p = Clamp01(priority);
+    // Priority 1 -> 2x base, priority 0.15 (floor) -> ~0.72x base,
+    // no focus (priority 1 everywhere) is handled by the caller
+    // keeping the base count, not by this curve.
+    const float desired =
+        static_cast<float>(base_rays) * (0.5f + 1.5f * p);
+    // Quantize to steps of base/4 so small priority changes keep the
+    // same direction set (measurement flicker guard).
+    const float step = std::max(1.0f, static_cast<float>(base_rays) / 4.0f);
+    const float quantized = std::round(desired / step) * step;
+    const std::size_t lo = std::max<std::size_t>(4, base_rays / 2);
+    const std::size_t hi = base_rays * 2;
+    return std::clamp(static_cast<std::size_t>(std::round(quantized)),
+                      lo, hi);
+}
+
 OmniGiFrameStats MeasureOmniGiFrame(std::vector<OmniGiProbe>& probes,
                                     const OmniGiSceneQuery& query,
                                     const OmniGiSettings& settings,
@@ -248,12 +267,71 @@ OmniGiFrameStats MeasureOmniGiFrame(std::vector<OmniGiProbe>& probes,
     if (settings.quality == OmniGiQuality::Off) return stats;
     const std::vector<std::size_t> selected =
         scheduler.SelectForFrame(probes, focus);
-    for (std::size_t index : selected) {
-        const OmniGiMeasurement measurement =
-            MeasureOmniGiProbe(probes[index], query, measure, index);
-        AccumulateOmniGiMeasurement(probes[index], measurement, settings);
+    // Direction-count allocation (fourth quality pass): with a view
+    // focus, visible probes get up to twice the directions and
+    // unseen ones down to half, redistributing the SAME total ray
+    // budget (updates * base) toward what the eye sees. Without a
+    // focus every probe keeps the base count, exactly as before.
+    const std::size_t base_rays = measure.rays_per_update;
+    std::vector<std::size_t> rays_for(selected.size(), base_rays);
+    if (focus.valid && base_rays > 0 && !selected.empty()) {
+        const std::size_t budget =
+            settings.updates_per_frame * base_rays;
+        std::vector<float> priority(selected.size());
+        std::size_t total = 0;
+        for (std::size_t i = 0; i < selected.size(); ++i) {
+            priority[i] = OmniGiProbePriority(probes[selected[i]], focus);
+            rays_for[i] = OmniGiRaysForPriority(priority[i], base_rays);
+            total += rays_for[i];
+        }
+        // Order by priority, finest first, for trim/top-up passes.
+        std::vector<std::size_t> order(selected.size());
+        for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::sort(order.begin(), order.end(),
+                  [&](std::size_t a, std::size_t b) {
+                      return priority[a] > priority[b];
+                  });
+        const std::size_t lo = std::max<std::size_t>(4, base_rays / 2);
+        const std::size_t hi = base_rays * 2;
+        // Trim from the coarsest end until the budget holds.
+        for (std::size_t k = order.size(); k-- > 0 && total > budget;) {
+            const std::size_t i = order[k];
+            const std::size_t cut =
+                std::min(total - budget, rays_for[i] - lo);
+            rays_for[i] -= cut;
+            total -= cut;
+        }
+        // Spend leftover budget on the finest end first: visible
+        // measurement density rises, total cost does not.
+        bool progressed = true;
+        while (total < budget && progressed) {
+            progressed = false;
+            for (std::size_t i : order) {
+                if (total >= budget) break;
+                if (rays_for[i] < hi) {
+                    ++rays_for[i];
+                    ++total;
+                    progressed = true;
+                }
+            }
+        }
+    }
+    for (std::size_t i = 0; i < selected.size(); ++i) {
+        OmniGiMeasureSettings per_probe = measure;
+        per_probe.rays_per_update = rays_for[i];
+        const OmniGiMeasurement measurement = MeasureOmniGiProbe(
+            probes[selected[i]], query, per_probe, selected[i]);
+        AccumulateOmniGiMeasurement(probes[selected[i]], measurement,
+                                    settings);
         stats.rays_cast += measurement.rays_cast;
         ++stats.probes_updated;
+        stats.max_rays_per_probe =
+            std::max(stats.max_rays_per_probe, measurement.rays_cast);
+        stats.min_rays_per_probe =
+            stats.min_rays_per_probe == 0
+                ? measurement.rays_cast
+                : std::min(stats.min_rays_per_probe,
+                           measurement.rays_cast);
     }
     return stats;
 }

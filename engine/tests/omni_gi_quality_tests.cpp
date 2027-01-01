@@ -6,7 +6,10 @@
 // small object's face does not become a wall, and light keeps
 // bouncing past the first bounce under the same budgets. Third pass
 // adds visible-bounce strength on a dark floor and view-focus update
-// priority (unseen probes coarse, not stopped).
+// priority (unseen probes coarse, not stopped). Fourth pass adds
+// per-probe direction counts by view priority and a black-material
+// albedo estimate (Unity-parity look: smooth bounce, honest color,
+// grounded dark materials).
 
 #include "roe_omni_gi_auto.h"
 
@@ -500,6 +503,118 @@ int main() {
               "unseen probes still refresh (coarse, not stopped)");
         Check(front_updates + back_updates == 60 * 8,
               "per-frame update budget unchanged by focus");
+    }
+
+
+    // ---- Direction counts by view priority (fourth quality pass) -----
+    // Visible probes measure with more directions, unseen with
+    // fewer, same total ray budget: density moves to the eye.
+    {
+        std::vector<OmniGiProbe> field;
+        for (int i = 0; i < 32; ++i) {
+            OmniGiProbe front{};
+            front.position = {static_cast<float>(i % 8) - 3.5f, 1.0f,
+                              -4.0f - static_cast<float>(i / 8)};
+            front.confidence = 1.0f;
+            field.push_back(front);
+            OmniGiProbe back{};
+            back.position = {static_cast<float>(i % 8) - 3.5f, 1.0f,
+                             4.0f + static_cast<float>(i / 8)};
+            back.confidence = 1.0f;
+            field.push_back(back);
+        }
+        OmniGiViewFocus focus{};
+        focus.position = {0.0f, 1.5f, 0.0f};
+        focus.forward = {0.0f, 0.0f, -1.0f};
+        focus.valid = true;
+        std::size_t front_rays = 0, back_rays = 0;
+        const OmniGiSceneQuery counting =
+            [&](const OmniGiVec3& origin, const OmniGiVec3&, float) {
+                if (origin[2] < 0.0f) ++front_rays; else ++back_rays;
+                OmniGiRayHit hit{};
+                hit.hit = true;
+                hit.distance = 2.0f;
+                hit.radiance = {0.3f, 0.2f, 0.1f};
+                hit.normal = {0.0f, 1.0f, 0.0f};
+                return hit;
+            };
+        OmniGiSettings frame_settings = recommended;
+        frame_settings.updates_per_frame = 64;
+        OmniGiUpdateScheduler scheduler(64);
+        const OmniGiMeasureSettings measure =
+            DefaultOmniGiMeasureSettings(recommended);
+        const OmniGiFrameStats stats = MeasureOmniGiFrame(
+            field, counting, frame_settings, measure, scheduler, focus);
+        std::printf("direction counts: front rays %zu back rays %zu "
+                    "total %zu (budget 1024) per-probe %zu..%zu\n",
+                    front_rays, back_rays, stats.rays_cast,
+                    stats.min_rays_per_probe, stats.max_rays_per_probe);
+        Check(stats.rays_cast <= 1024,
+              "direction redistribution keeps the 1024 ray budget");
+        Check(front_rays > back_rays * 3 / 2,
+              "visible probes measure with more directions");
+        Check(stats.max_rays_per_probe > 16 &&
+                  stats.min_rays_per_probe < 16,
+              "finest probe exceeds base 16, coarsest below it");
+        Check(OmniGiRaysForPriority(1.0f, 16) == 32 &&
+                  OmniGiRaysForPriority(0.15f, 16) == 12 &&
+                  OmniGiRaysForPriority(0.64f, 16) ==
+                      OmniGiRaysForPriority(0.66f, 16),
+              "ray counts quantized (no per-frame resampling jitter)");
+        // Static camera: repeated frames give identical counts, so
+        // direction sets do not churn (flicker guard).
+        front_rays = back_rays = 0;
+        OmniGiUpdateScheduler scheduler2(64);
+        const OmniGiFrameStats stats2 = MeasureOmniGiFrame(
+            field, counting, frame_settings, measure, scheduler2, focus);
+        Check(stats2.rays_cast == stats.rays_cast &&
+                  stats2.max_rays_per_probe == stats.max_rays_per_probe,
+              "static camera keeps identical direction allocation");
+    }
+
+    // ---- Black material vs shadowed white floor (fourth pass) --------
+    {
+        const float est_black = OmniGiAlbedoEstimate(0.01f);
+        const float est_white_shadow = OmniGiAlbedoEstimate(0.12f);
+        const float est_pure_black = OmniGiAlbedoEstimate(0.0f);
+        std::printf("albedo estimate: black(0.01) %.3f white-shadow"
+                    "(0.12) %.3f pure-black %.3f (old floor 0.357/0.428)"
+                    "\n", est_black, est_white_shadow, est_pure_black);
+        Check(est_black < 0.18f,
+              "near-black material no longer receives a third of bounce");
+        Check(est_white_shadow > 0.40f,
+              "shadowed white floor keeps visible bounce");
+        Check(est_pure_black <= 0.05f, "pure black stays grounded");
+        // Screen result in the color room, same point: black base
+        // gains far less red than the shadowed white floor.
+        const OmniGiColor black_base{0.01f, 0.01f, 0.01f};
+        const float black_gain =
+            ApplyOmniGiToPixel(black_base, floor_point, up,
+                               system.probes(), recommended)[0] -
+            black_base[0];
+        std::printf("screen red gain: black %.3f white-shadow %.3f\n",
+                    black_gain, dark_gain_rec);
+        Check(black_gain < dark_gain_rec * 0.45f,
+              "black surface gains much less bounce than white floor");
+        Check(dark_gain_rec > 0.10f,
+              "white shadowed floor bounce still visible");
+        // True albedo path is exact both ways.
+        const float true_black_gain =
+            ApplyOmniGiToPixel(black_base, floor_point, up,
+                               OmniGiColor{0.02f, 0.02f, 0.02f},
+                               system.probes(), recommended)[0] -
+            black_base[0];
+        const float true_white_gain =
+            ApplyOmniGiToPixel(dark_base, floor_point, up,
+                               OmniGiColor{0.9f, 0.9f, 0.9f},
+                               system.probes(), recommended)[0] -
+            dark_base[0];
+        std::printf("true albedo red gain: black %.3f white %.3f\n",
+                    true_black_gain, true_white_gain);
+        Check(true_black_gain < true_white_gain * 0.1f,
+              "true albedo: black stays black, white receives bounce");
+        Check(true_white_gain > dark_gain_rec,
+              "true white albedo receives more than the estimate");
     }
 
     if (failures == 0)
