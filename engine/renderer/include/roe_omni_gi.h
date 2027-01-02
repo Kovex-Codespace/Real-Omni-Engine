@@ -159,6 +159,20 @@ std::vector<OmniGiProbe> PlaceOmniGiProbes(const OmniGiVec3& bounds_min,
 float OmniGiLeakFactor(const OmniGiProbe& probe, const OmniGiVec3& point,
                        float leak_softness) noexcept;
 
+// Directional occlusion in (0, 1] from the probe's six remembered
+// wall planes (sixth quality pass, grounding): a wall standing close
+// beside a point blocks part of the hemisphere the indirect light
+// would arrive from, so corners and the foot of an object receive
+// less bounce than open floor and stop looking floaty. A wall whose
+// inward normal aligns with the surface normal (the floor under a
+// floor point) occludes nothing; a side wall occludes moderately; a
+// ceiling close above a floor occludes most. Probes without measured
+// axis distances return 1 (no opinion), as does a zero normal. This
+// is probe-side only; the screen-space layer is syonantetsu's side.
+float OmniGiDirectionalOcclusion(const OmniGiProbe& probe,
+                                 const OmniGiVec3& point,
+                                 const OmniGiVec3& normal) noexcept;
+
 // Uniform grid over the probe field: composite and feedback look at
 // the 27 cells around a point instead of scanning every probe, so
 // per-pixel cost follows local probe density, not field size. That

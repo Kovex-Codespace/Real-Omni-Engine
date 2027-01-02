@@ -168,6 +168,51 @@ float OmniGiLeakFactor(const OmniGiProbe& probe, const OmniGiVec3& point,
 }
 
 
+float OmniGiDirectionalOcclusion(const OmniGiProbe& probe,
+                                 const OmniGiVec3& point,
+                                 const OmniGiVec3& normal) noexcept {
+    const float normal_length_sq = normal[0] * normal[0] +
+                                   normal[1] * normal[1] +
+                                   normal[2] * normal[2];
+    if (!Finite(normal_length_sq) || normal_length_sq <= 1e-8f)
+        return 1.0f;
+    const float inv_normal_length = 1.0f / std::sqrt(normal_length_sq);
+    float factor = 1.0f;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (!Finite(point[axis]) || !Finite(probe.position[axis]))
+            return 1.0f;
+        const float delta = point[axis] - probe.position[axis];
+        // plus wall: plane at probe+distance, inward normal -axis.
+        // minus wall: plane at probe-distance, inward normal +axis.
+        // plane_distance is the point's distance to the plane on the
+        // open side; behind the plane the leak factor already cuts
+        // the contribution, so occlusion only shapes the open side.
+        const std::array<float, 2> plane_distance{
+            probe.wall_distances[axis * 2] - delta,
+            probe.wall_distances[axis * 2 + 1] + delta};
+        const std::array<float, 2> inward_normal{-1.0f, 1.0f};
+        for (int side = 0; side < 2; ++side) {
+            // Unmeasured directions (-1) have no opinion; without
+            // this, -1 - delta can look like a nearby wall.
+            if (!(probe.wall_distances[axis * 2 + side] >= 0.0f))
+                continue;
+            const float distance = plane_distance[side];
+            if (!Finite(distance) || distance < 0.0f) continue;
+            // Alignment of the wall's inward normal with the surface
+            // normal: +1 floor under a floor point (no occlusion),
+            // 0 side wall, -1 ceiling above a floor (most).
+            const float alignment =
+                inward_normal[side] * normal[axis] * inv_normal_length;
+            const float hemisphere = 0.5f * (1.0f - alignment);
+            // Proximity: full at the wall, easing over ~1 world unit
+            // (the scale at which a foot/corner reads as grounded).
+            const float proximity = 1.0f / (1.0f + distance * distance);
+            factor *= 1.0f - 0.45f * hemisphere * proximity;
+        }
+    }
+    return std::clamp(factor, 0.25f, 1.0f);
+}
+
 OmniGiProbeGrid BuildOmniGiProbeGrid(const std::vector<OmniGiProbe>& probes,
                                      float cell_size) {
     OmniGiProbeGrid grid{};
@@ -338,7 +383,15 @@ IndirectLightSample SampleCore(const std::vector<OmniGiProbe>& probes,
         weight_sum += weight;
         const OmniGiColor directional =
             has_normal ? EvaluateOmniGiProbe(probe, normal) : probe.color;
-        for (int c = 0; c < 3; ++c) color_sum[c] += directional[c] * weight;
+        // Grounding: nearby walls block part of the hemisphere, so
+        // corners and object feet receive less bounce than open
+        // floor. Applied to the color, not the weight (weight is
+        // normalized away and would cancel).
+        const float occlusion = has_normal
+            ? OmniGiDirectionalOcclusion(probe, point, normal)
+            : 1.0f;
+        for (int c = 0; c < 3; ++c)
+            color_sum[c] += directional[c] * occlusion * weight;
         confidence_sum += Clamp01(probe.confidence) * weight;
         if (weight > best_weight) {
             best_weight = weight;

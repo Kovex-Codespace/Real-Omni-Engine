@@ -310,6 +310,31 @@ vec3 applyOmniGi(vec3 base, vec3 worldPos, vec3 normal,
                                    normal.y * probe.gradientY.rgb +
                                    normal.z * probe.gradientZ.rgb,
                                vec3(0.0));
+        // Grounding, mirroring OmniGiDirectionalOcclusion on CPU:
+        // a wall close beside the point blocks part of the
+        // hemisphere, so corners and object feet receive less
+        // bounce than open floor. plus/minus are the point's
+        // distances to the six wall planes on the open side.
+        if (probe.wallDistancesB.z > 0.5) {
+            vec3 plus = vec3(probe.wallDistancesA.x,
+                             probe.wallDistancesA.z,
+                             probe.wallDistancesB.x) - delta;
+            vec3 minus = vec3(probe.wallDistancesA.y,
+                              probe.wallDistancesA.w,
+                              probe.wallDistancesB.y) + delta;
+            float occlusion = 1.0;
+            for (int axis = 0; axis < 3; ++axis) {
+                float alignPlus = -normal[axis];
+                float alignMinus = normal[axis];
+                if (plus[axis] >= 0.0)
+                    occlusion *= 1.0 - 0.45 * 0.5 * (1.0 - alignPlus) /
+                                     (1.0 + plus[axis] * plus[axis]);
+                if (minus[axis] >= 0.0)
+                    occlusion *= 1.0 - 0.45 * 0.5 * (1.0 - alignMinus) /
+                                     (1.0 + minus[axis] * minus[axis]);
+            }
+            directional *= clamp(occlusion, 0.25, 1.0);
+        }
         colorSum += directional * weight;
         confidenceSum += confidence * weight;
         }

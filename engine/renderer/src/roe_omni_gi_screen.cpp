@@ -186,8 +186,15 @@ OmniGiColor ApplyCore(const OmniGiColor& base,
         const OmniGiColor directional =
             has_normal ? EvaluateOmniGiProbe(probe, world_normal)
                        : probe.color;
+        // Grounding (mirrored in the Vulkan composite): nearby
+        // walls block part of the hemisphere, so corners and the
+        // foot of an object receive less bounce than open floor.
+        const float occlusion = has_normal
+            ? OmniGiDirectionalOcclusion(probe, world_position,
+                                         world_normal)
+            : 1.0f;
         for (int c = 0; c < 3; ++c)
-            color_sum[c] += directional[c] * weight;
+            color_sum[c] += directional[c] * occlusion * weight;
         confidence_sum += Clamp01(probe.confidence) * weight;
     }
     if (weight_sum <= 0.0) return base;

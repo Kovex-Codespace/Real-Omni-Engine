@@ -685,6 +685,56 @@ int main() {
               "kernel mid-field weight preserved (bounce not faded)");
     }
 
+    // ---- Directional occlusion / grounding (sixth quality pass) -----
+    {
+        // One probe in a corner-ish spot: walls at x=-1 (minus side
+        // distance 1) and z=-1, floor below, open elsewhere.
+        OmniGiProbe probe{};
+        probe.position = {0.0f, 1.0f, 0.0f};
+        probe.color = {0.6f, 0.6f, 0.6f};
+        probe.confidence = 1.0f;
+        probe.wall_distance = 1.0f;
+        // +x open, -x wall 1, +y open, -y floor 1, +z open, -z wall 1
+        probe.wall_distances = {10.0f, 1.0f, 10.0f, 1.0f, 10.0f, 1.0f};
+        const float corner_occ = OmniGiDirectionalOcclusion(
+            probe, {-0.9f, 0.0f, -0.9f}, up);
+        const float center_occ =
+            OmniGiDirectionalOcclusion(probe, {0.0f, 0.0f, 0.0f}, up);
+        const float open_occ =
+            OmniGiDirectionalOcclusion(probe, {2.0f, 0.0f, 2.0f}, up);
+        std::printf("grounding occlusion: corner %.3f center %.3f "
+                    "open %.3f\n",
+                    corner_occ, center_occ, open_occ);
+        Check(corner_occ < center_occ * 0.85f,
+              "corner receives less bounce than room center");
+        Check(center_occ < open_occ,
+              "nearby walls occlude more than open floor");
+        Check(open_occ > 0.9f, "open floor keeps nearly full bounce");
+
+        // In the measured color room, the floor gain at the corner
+        // by the far wall must sit below the open-center gain, so
+        // the room does not read as uniformly washed.
+        const OmniGiColor base{0.12f, 0.12f, 0.12f};
+        const float center_gain =
+            Brightness(ApplyOmniGiToPixel(base, {0.0f, 0.0f, 0.0f}, up,
+                                          kWhite, system.probes(),
+                                          recommended)) -
+            Brightness(base);
+        const float corner_gain =
+            Brightness(ApplyOmniGiToPixel(base, {3.2f, 0.0f, 2.2f}, up,
+                                          kWhite, system.probes(),
+                                          recommended)) -
+            Brightness(base);
+        std::printf("room floor gain: center %.3f corner %.3f "
+                    "ratio %.3f\n",
+                    center_gain, corner_gain,
+                    center_gain > 0.0f ? corner_gain / center_gain
+                                        : 0.0f);
+        Check(center_gain > 0.05f, "center floor bounce stays visible");
+        Check(corner_gain < center_gain,
+              "corner floor gain below center (grounded, not washed)");
+    }
+
     if (failures == 0)
         std::printf("omni_gi_quality_tests: all passed\n");
     return failures == 0 ? 0 : 1;
