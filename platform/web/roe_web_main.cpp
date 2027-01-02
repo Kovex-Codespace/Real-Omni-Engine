@@ -4,8 +4,10 @@
 // shared scene -> draw-list conversion the Metal/Vulkan viewports use
 // (BuildMetalSceneDraws; the draw shape is backend-neutral), and drawn
 // with depth testing, textures, sprites/text overlay and simple PBR-
-// flavoured lighting. Play physics/scripts/input are not wired yet;
-// the scene is presented as authored, framed like the native viewport.
+// flavoured lighting. The same PlaySession as the editor runs the
+// game: physics, Omni Scripts (transpiled at export time and
+// registered statically, so the browser compiles nothing) and input
+// (WASD + Space, R restarts, mouse drag orbits, wheel zooms).
 //
 // Built only for Emscripten (the generated Web export tree points at
 // this file). On other platforms it is a stub that says so, so a
@@ -32,6 +34,7 @@ int main() {
 
 #include "roe_camera.h"
 #include "roe_metal_scene.h"
+#include "roe_play.h"
 #include "roe_scene.h"
 #include "roe_scene_document.h"
 
@@ -132,7 +135,9 @@ struct GpuDraw {
     GLsizei count = 0;
     bool indexed = false;
     bool overlay = false;
+    std::size_t object_index = 0;
     std::array<float, 16> model{};
+    std::array<float, 16> base_model{};
     std::array<float, 4> base_color{1, 1, 1, 1};
     float metallic = 0.0f;
     float roughness = 1.0f;
@@ -147,6 +152,18 @@ struct Player {
     GLuint program = 0;
     GLuint white_texture = 0;
     bool ready = false;
+    // Play state: document/entities stay as authored (framing and the
+    // delta base); play.Document() carries the moving copy.
+    roe::PlaySession play;
+    bool playing = false;
+    double last_frame_ms = 0;
+    bool key_forward = false, key_back = false, key_left = false;
+    bool key_right = false, key_jump = false;
+    bool restart_requested = false;
+    bool dragging = false;
+    double drag_x = 0, drag_y = 0;
+    float orbit_yaw = 0, orbit_pitch = 0, zoom = 1.0f;
+    std::vector<std::string> shown_texts;
 };
 
 Player g_player;
@@ -254,7 +271,19 @@ std::array<float, 16> Multiply(const std::array<float, 16>& a,
     return out;
 }
 
+void ReleaseDraws(Player& player) {
+    for (GpuDraw& gpu : player.gpu) {
+        if (gpu.vao) glDeleteVertexArrays(1, &gpu.vao);
+        if (gpu.vbo) glDeleteBuffers(1, &gpu.vbo);
+        if (gpu.ibo) glDeleteBuffers(1, &gpu.ibo);
+        if (gpu.texture) glDeleteTextures(1, &gpu.texture);
+    }
+    player.gpu.clear();
+}
+
 bool UploadDraws(Player& player, std::string& error) {
+    ReleaseDraws(player);
+    if (!player.white_texture) {
     const std::uint8_t white[4] = {255, 255, 255, 255};
     glGenTextures(1, &player.white_texture);
     glBindTexture(GL_TEXTURE_2D, player.white_texture);
@@ -262,12 +291,21 @@ bool UploadDraws(Player& player, std::string& error) {
                  GL_UNSIGNED_BYTE, white);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    }
 
+    std::size_t draw_index = 0;
     for (const roe::MetalMeshDraw& draw : player.draws.draws) {
+        const std::size_t object_index =
+            draw_index < player.draws.draw_object_index.size()
+                ? player.draws.draw_object_index[draw_index]
+                : 0;
+        ++draw_index;
         if (!draw.vertices || draw.vertex_count == 0) continue;
         GpuDraw gpu;
         gpu.overlay = draw.overlay2d;
+        gpu.object_index = object_index;
         gpu.model = draw.model;
+        gpu.base_model = draw.model;
         gpu.base_color = draw.base_color;
         gpu.metallic = draw.metallic;
         gpu.roughness = draw.roughness;
@@ -326,9 +364,167 @@ bool UploadDraws(Player& player, std::string& error) {
     return true;
 }
 
+std::vector<std::string> DocumentTexts(const roe::SceneDocument& document) {
+    std::vector<std::string> texts;
+    for (const auto& object : document.objects)
+        texts.push_back(object.has_text ? object.text.text : std::string());
+    return texts;
+}
+
+bool StartPlay(Player& player, std::string& error) {
+    player.playing = player.play.Start(player.document, 0,
+                                       ROE_WEB_PROJECT_ROOT, error);
+    player.shown_texts = DocumentTexts(player.document);
+    player.last_frame_ms = emscripten_get_now();
+    return player.playing;
+}
+
+// One Play step, then move every draw by its object's physics delta
+// (same translation-delta shape as the native viewports). When a
+// script changed a text, rebuild the draw list from the authored
+// document with the played texts so score/win text actually shows.
+void StepPlay(Player& player) {
+    const double now = emscripten_get_now();
+    float dt = static_cast<float>((now - player.last_frame_ms) / 1000.0);
+    player.last_frame_ms = now;
+    if (!player.playing) return;
+    if (player.restart_requested) {
+        player.restart_requested = false;
+        std::string error;
+        player.play.Stop();
+        if (!StartPlay(player, error))
+            SetStatus("ROE Web: restart failed: " + error);
+        return;
+    }
+    if (dt <= 0.0f) return;
+    dt = std::min(dt, 0.05f);
+    roe::PlayInput input;
+    input.forward = player.key_forward;
+    input.back = player.key_back;
+    input.left = player.key_left;
+    input.right = player.key_right;
+    input.jump = player.key_jump;
+    if (!player.play.Step(dt, input)) return;
+    for (const std::string& line : player.play.DrainScriptLogs())
+        std::printf("ROE Web script: %s\n", line.c_str());
+    if (!player.play.ScriptError().empty())
+        SetStatus("ROE Web script error: " + player.play.ScriptError());
+
+    const roe::SceneDocument& played = player.play.Document();
+    const std::vector<std::string> texts = DocumentTexts(played);
+    if (texts != player.shown_texts) {
+        player.shown_texts = texts;
+        roe::SceneDocument shown = player.document;
+        for (std::size_t i = 0; i < shown.objects.size() &&
+                                i < played.objects.size(); ++i)
+            if (shown.objects[i].has_text)
+                shown.objects[i].text.text = played.objects[i].text.text;
+        player.draws = roe::BuildMetalSceneDraws(shown, player.entities,
+                                                 ROE_WEB_PROJECT_ROOT);
+        std::string error;
+        if (!UploadDraws(player, error))
+            SetStatus("ROE Web: " + error);
+        for (const std::string& text : texts)
+            if (!text.empty()) SetStatus("ROE Web: " + text);
+    }
+    for (GpuDraw& gpu : player.gpu) {
+        const std::size_t i = gpu.object_index;
+        if (i >= played.objects.size() ||
+            i >= player.document.objects.size())
+            continue;
+        gpu.model = gpu.base_model;
+        gpu.model[12] +=
+            played.objects[i].position.x - player.document.objects[i].position.x;
+        gpu.model[13] +=
+            played.objects[i].position.y - player.document.objects[i].position.y;
+        gpu.model[14] +=
+            played.objects[i].position.z - player.document.objects[i].position.z;
+    }
+}
+
+EM_BOOL OnKey(int event_type, const EmscriptenKeyboardEvent* event,
+              void* user_data) {
+    Player& player = *static_cast<Player*>(user_data);
+    const bool down = event_type == EMSCRIPTEN_EVENT_KEYDOWN;
+    const std::string code = event->code;
+    bool* slot = nullptr;
+    if (code == "KeyW" || code == "ArrowUp") slot = &player.key_forward;
+    else if (code == "KeyS" || code == "ArrowDown") slot = &player.key_back;
+    else if (code == "KeyA" || code == "ArrowLeft") slot = &player.key_left;
+    else if (code == "KeyD" || code == "ArrowRight") slot = &player.key_right;
+    else if (code == "Space") slot = &player.key_jump;
+    else if (code == "KeyR" && down && !event->repeat)
+        player.restart_requested = true;
+    if (slot) *slot = down;
+    // Game keys must not scroll the page.
+    return (slot || code == "KeyR") ? EM_TRUE : EM_FALSE;
+}
+
+EM_BOOL OnMouse(int event_type, const EmscriptenMouseEvent* event,
+                void* user_data) {
+    Player& player = *static_cast<Player*>(user_data);
+    if (event_type == EMSCRIPTEN_EVENT_MOUSEDOWN) {
+        player.dragging = true;
+        player.drag_x = event->clientX;
+        player.drag_y = event->clientY;
+    } else if (event_type == EMSCRIPTEN_EVENT_MOUSEUP) {
+        player.dragging = false;
+    } else if (event_type == EMSCRIPTEN_EVENT_MOUSEMOVE &&
+               player.dragging) {
+        player.orbit_yaw -=
+            static_cast<float>(event->clientX - player.drag_x) * 0.005f;
+        player.orbit_pitch = std::clamp(
+            player.orbit_pitch +
+                static_cast<float>(event->clientY - player.drag_y) * 0.005f,
+            -1.2f, 1.2f);
+        player.drag_x = event->clientX;
+        player.drag_y = event->clientY;
+    }
+    return EM_TRUE;
+}
+
+EM_BOOL OnWheel(int /*event_type*/, const EmscriptenWheelEvent* event,
+                void* user_data) {
+    Player& player = *static_cast<Player*>(user_data);
+    player.zoom = std::clamp(
+        player.zoom * (event->deltaY > 0 ? 1.1f : 0.9f), 0.3f, 3.0f);
+    return EM_TRUE;
+}
+
+// Mouse orbit/zoom around the framed camera target.
+roe::Camera ApplyOrbit(roe::Camera camera, const Player& player) {
+    if (player.orbit_yaw == 0 && player.orbit_pitch == 0 &&
+        player.zoom == 1.0f)
+        return camera;
+    roe::Vec3 offset{camera.position.x - camera.target.x,
+                     camera.position.y - camera.target.y,
+                     camera.position.z - camera.target.z};
+    const float cy = std::cos(player.orbit_yaw);
+    const float sy = std::sin(player.orbit_yaw);
+    offset = {offset.x * cy + offset.z * sy, offset.y,
+              -offset.x * sy + offset.z * cy};
+    const float horizontal =
+        std::sqrt(offset.x * offset.x + offset.z * offset.z);
+    const float length =
+        std::sqrt(horizontal * horizontal + offset.y * offset.y);
+    if (length > 0.0f && horizontal > 0.0f) {
+        const float pitch = std::atan2(offset.y, horizontal) +
+                            player.orbit_pitch;
+        const float new_horizontal = length * std::cos(pitch);
+        offset.x *= new_horizontal / horizontal;
+        offset.z *= new_horizontal / horizontal;
+        offset.y = length * std::sin(pitch);
+    }
+    camera.position = {camera.target.x + offset.x * player.zoom,
+                       camera.target.y + offset.y * player.zoom,
+                       camera.target.z + offset.z * player.zoom};
+    return camera;
+}
+
 void Frame() {
     Player& player = g_player;
     if (!player.ready) return;
+    StepPlay(player);
     int width = 0, height = 0;
     emscripten_get_canvas_element_size("#canvas", &width, &height);
     if (width <= 0 || height <= 0) return;
@@ -339,8 +535,8 @@ void Frame() {
 
     const float aspect =
         static_cast<float>(width) / static_cast<float>(height);
-    const roe::Camera camera =
-        FrameCamera(player.document, player.entities, aspect);
+    const roe::Camera camera = ApplyOrbit(
+        FrameCamera(player.document, player.entities, aspect), player);
     roe::Mat4 view{}, projection{};
     if (!camera.ViewMatrix(view) || !camera.ProjectionMatrix(aspect, projection))
         return;
@@ -470,12 +666,30 @@ int main(int argc, char** argv) {
         SetStatus("ROE Web: " + error);
         return 1;
     }
+    std::string play_error;
+    const bool playing = StartPlay(player, play_error);
+    if (!playing) {
+        std::fprintf(stderr, "ROE Web: Play failed: %s\n",
+                     play_error.c_str());
+    }
+    emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW,
+                                    &player, EM_FALSE, OnKey);
+    emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW,
+                                  &player, EM_FALSE, OnKey);
+    emscripten_set_mousedown_callback("#canvas", &player, EM_FALSE,
+                                      OnMouse);
+    emscripten_set_mouseup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW,
+                                    &player, EM_FALSE, OnMouse);
+    emscripten_set_mousemove_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW,
+                                      &player, EM_FALSE, OnMouse);
+    emscripten_set_wheel_callback("#canvas", &player, EM_FALSE, OnWheel);
     player.ready = true;
-    std::printf("ROE Web: %s, %zu object(s), %zu draw(s)\n",
+    std::printf("ROE Web: %s, %zu object(s), %zu draw(s), play %s\n",
                 scene_path.c_str(), player.document.objects.size(),
-                player.gpu.size());
-    SetStatus("ROE Web (WebGL2): " + std::to_string(player.gpu.size()) +
-              " draw(s) from " + scene_path);
+                player.gpu.size(), playing ? "running" : "failed");
+    SetStatus(playing ? "ROE Web: WASD move, Space jump, R restart, "
+                        "drag to orbit, wheel to zoom"
+                      : "ROE Web: Play failed: " + play_error);
     emscripten_set_main_loop(Frame, 0, EM_FALSE);
     return 0;
 }

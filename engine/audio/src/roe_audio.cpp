@@ -453,9 +453,17 @@ struct AudioEngine::Impl {
 
     Impl(bool start_output) {
         if (!start_output) return;
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+        // Single-threaded Web build: no output thread can start, so
+        // playback stays silent instead of throwing. Sounds still
+        // load and voices still count, matching the no-device path.
+        backend = "silent (web, no audio thread)";
+        return;
+#else
         running = true;
         OpenDevice();
         thread = std::thread([this] { OutputLoop(); });
+#endif
     }
 
     ~Impl() {

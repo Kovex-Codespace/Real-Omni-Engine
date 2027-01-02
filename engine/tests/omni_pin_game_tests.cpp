@@ -22,6 +22,7 @@
 namespace roe::omni::generated {
 void RegisterGame(Host& host, const std::string& owner);
 }
+extern "C" void RoeOmniRegister_Game(void* host, const char* owner);
 
 namespace {
 int failures = 0;
@@ -115,6 +116,37 @@ int main() {
     require(saw_hit, "on hit other fired");
 
     session.Stop();
+
+    // Exported-player path (Web): the script is registered statically
+    // under a reference that does not exist on disk, so Play can only
+    // succeed through the compiled-in registration -- no compiler, no
+    // script file. This is exactly how the wasm player runs it.
+    roe::RegisterStaticPlayScript("Scripts/static-only.omni",
+                                 &RoeOmniRegister_Game);
+    roe::SceneDocument static_document = document;
+    for (auto& object : static_document.objects)
+        for (auto& field : object.extra_fields)
+            if (field.key == "script")
+                field.json_value = "\"Scripts/static-only.omni\"";
+    roe::PlaySession static_session;
+    std::string static_error;
+    require(static_session.Start(static_document, 0,
+                                 ROE_SAMPLE_PIN_GAME_PROJECT, static_error),
+            "play starts from static script registration");
+    if (!static_error.empty()) std::cerr << static_error << "\n";
+    require(static_session.HasScripts(), "static script attached");
+    for (int i = 0; i < 60 * 8; ++i) {
+        require(static_session.Step(1.0f / 60.0f, input),
+                "static play step");
+        if (static_session.ScriptTextOf("ScoreText") == "WIN") break;
+    }
+    std::cout << "static ScoreText: "
+              << static_session.ScriptTextOf("ScoreText") << "\n";
+    require(static_session.ScriptTextOf("ScoreText") == "WIN",
+            "static script counts pins and shows WIN");
+    require(static_session.ScriptError().empty(), "no static script error");
+    static_session.Stop();
+
     if (failures != 0) return 1;
     std::cout << "omni pin game tests passed\n";
     return 0;
