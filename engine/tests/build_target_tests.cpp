@@ -78,11 +78,37 @@ int main(){
          fs::perms::owner_exec) != fs::perms::none);
  assert((fs::status(base/"out/linux/build.sh").permissions() &
          fs::perms::owner_exec) != fs::perms::none);
- // The other desktop targets keep their previous shape for now.
+ // Windows/Mac are the same finished package shape as Linux: game-named
+ // binary, shared core beside it, launcher installed, clear configure
+ // failure, tar.gz + zip. Mac needs no Vulkan; signing stays the
+ // developer's own (SmartScreen/Gatekeeper notes in the READMEs).
  assert(!Has(base/"out/mac/CMakeLists.txt","ROE_REQUIRE_VULKAN"));
- assert(!fs::exists(base/"out/windows/build.sh"));
- assert(Has(base/"out/mac/run.sh","roe_native_viewport"));
- assert(Has(base/"out/windows/run.bat","roe_native_viewport.exe"));
+ assert(Has(base/"out/windows/CMakeLists.txt","ROE_REQUIRE_VULKAN ON"));
+ assert(Has(base/"out/windows/CMakeLists.txt","ROE_REQUIRE_NATIVE_VIEWPORT ON"));
+ assert(Has(base/"out/mac/CMakeLists.txt","ROE_REQUIRE_NATIVE_VIEWPORT ON"));
+ assert(Has(base/"out/windows/CMakeLists.txt","OUTPUT_NAME \"PinPush\""));
+ assert(Has(base/"out/mac/CMakeLists.txt","OUTPUT_NAME \"PinPush\""));
+ assert(Has(base/"out/mac/CMakeLists.txt","INSTALL_RPATH \"@executable_path\""));
+ assert(Has(base/"out/windows/CMakeLists.txt","install(TARGETS roe_core RUNTIME"));
+ assert(Has(base/"out/mac/CMakeLists.txt","install(TARGETS roe_core LIBRARY"));
+ assert(Has(base/"out/windows/CMakeLists.txt","install(PROGRAMS run.bat"));
+ assert(Has(base/"out/mac/CMakeLists.txt","install(PROGRAMS run.sh"));
+ assert(Has(base/"out/windows/CMakeLists.txt","PinPush-windows-x86_64"));
+ assert(Has(base/"out/mac/CMakeLists.txt","PinPush-macos-arm64"));
+ assert(Has(base/"out/windows/CMakeLists.txt","TGZ;ZIP"));
+ assert(Has(base/"out/mac/CMakeLists.txt","TGZ;ZIP"));
+ assert(Has(base/"out/windows/run.bat","PinPush.exe"));
+ assert(Has(base/"out/windows/run.bat","%*"));
+ assert(fs::exists(base/"out/windows/build.bat"));
+ assert(Has(base/"out/windows/build.bat","--target package"));
+ assert(Has(base/"out/windows/build.bat","dist\\run.bat"));
+ assert(Has(base/"out/windows/README.md","SmartScreen"));
+ assert(Has(base/"out/mac/run.sh","./PinPush"));
+ assert(fs::exists(base/"out/mac/build.sh"));
+ assert(Has(base/"out/mac/build.sh","--target package"));
+ assert(Has(base/"out/mac/README.md","Gatekeeper"));
+ assert((fs::status(base/"out/mac/run.sh").permissions() &
+         fs::perms::owner_exec) != fs::perms::none);
  assert(Has(base/"out/windows/roe-build-manifest.json","\"artifact\": \"PinPush.exe\""));
  // Android: game files ship in assets, JNI entry matches the Kotlin side,
  // signing stays outside the generated tree.
@@ -94,6 +120,13 @@ int main(){
             "Java_com_roe_pinpush_MainActivity_nativeStart"));
  assert(Has(base/"out/android/app/build.gradle","keystore.properties"));
  assert(Has(base/"out/android/app/build.gradle","abiFilters 'arm64-v8a'"));
+ assert(Has(base/"out/android/app/build.gradle","ROE_ENGINE_DIR"));
+ assert(fs::exists(base/"out/android/build-apk.sh"));
+ assert(Has(base/"out/android/build-apk.sh","assembleDebug"));
+ assert(Has(base/"out/android/build-apk.sh","app-debug.apk"));
+ assert(Has(base/"out/android/README.md","installable shell"));
+ assert((fs::status(base/"out/android/build-apk.sh").permissions() &
+         fs::perms::owner_exec) != fs::perms::none);
  // Web: Node.js 26 tooling, dependency-free server, embedded game
  // files, and the engine's own WebGL2 wasm player playing the entry
  // scene (physics/scripts/input through PlaySession). Scripts are
