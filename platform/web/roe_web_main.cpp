@@ -47,6 +47,28 @@ int main() {
 
 namespace {
 
+void ShowOverlay(const std::string& title, const std::string& body,
+                 const std::string& action) {
+    EM_ASM({
+        var o = document.getElementById('overlay');
+        if (!o) return;
+        document.getElementById('overlay-title').textContent =
+            UTF8ToString($0);
+        document.getElementById('overlay-body').textContent =
+            UTF8ToString($1);
+        document.getElementById('overlay-action').textContent =
+            UTF8ToString($2);
+        o.style.display = 'flex';
+    }, title.c_str(), body.c_str(), action.c_str());
+}
+
+void HideOverlay() {
+    EM_ASM({
+        var o = document.getElementById('overlay');
+        if (o) o.style.display = 'none';
+    });
+}
+
 void SetStatus(const std::string& text) {
     EM_ASM({
         var el = document.getElementById('status');
@@ -160,6 +182,10 @@ struct Player {
     bool key_forward = false, key_back = false, key_left = false;
     bool key_right = false, key_jump = false;
     bool restart_requested = false;
+    // Title screen first: the game does not step until the player
+    // clicks or presses a key. Esc/P pauses (PlaySession freezes).
+    bool started = false;
+    bool paused = false;
     bool dragging = false;
     double drag_x = 0, drag_y = 0;
     float orbit_yaw = 0, orbit_pitch = 0, zoom = 1.0f;
@@ -392,10 +418,27 @@ void StepPlay(Player& player) {
         player.restart_requested = false;
         std::string error;
         player.play.Stop();
-        if (!StartPlay(player, error))
+        if (!StartPlay(player, error)) {
             SetStatus("ROE Web: restart failed: " + error);
+        } else {
+            player.started = true;
+            player.paused = false;
+            player.play.SetPaused(false);
+            HideOverlay();
+            // StartPlay only resets the shown-text record; the draws
+            // and status still carry the finished game's WIN/score.
+            // Rebuild both from the authored document.
+            player.draws = roe::BuildMetalSceneDraws(
+                player.document, player.entities, ROE_WEB_PROJECT_ROOT);
+            if (!UploadDraws(player, error))
+                SetStatus("ROE Web: " + error);
+            else
+                SetStatus("ROE Web: WASD move, Space jump, R restart, "
+                          "drag to orbit, wheel to zoom");
+        }
         return;
     }
+    if (!player.started || player.paused) return;  // title / pause
     if (dt <= 0.0f) return;
     dt = std::min(dt, 0.05f);
     roe::PlayInput input;
@@ -447,6 +490,30 @@ EM_BOOL OnKey(int event_type, const EmscriptenKeyboardEvent* event,
     Player& player = *static_cast<Player*>(user_data);
     const bool down = event_type == EMSCRIPTEN_EVENT_KEYDOWN;
     const std::string code = event->code;
+    if (down && !event->repeat &&
+        (code == "Escape" || code == "KeyP")) {
+        if (player.started) {
+            player.paused = !player.paused;
+            player.play.SetPaused(player.paused);
+            player.key_forward = player.key_back = player.key_left = false;
+            player.key_right = player.key_jump = false;
+            if (player.paused) {
+                ShowOverlay("Paused", "", "Esc or P to resume");
+                SetStatus("ROE Web: paused");
+            } else {
+                HideOverlay();
+                SetStatus("ROE Web: WASD move, Space jump, R restart, "
+                          "Esc pause");
+            }
+        }
+        return EM_TRUE;
+    }
+    if (down && !player.started) {
+        player.started = true;
+        HideOverlay();
+        SetStatus("ROE Web: WASD move, Space jump, R restart, Esc pause");
+        // fall through: the starting key may also be a move key
+    }
     bool* slot = nullptr;
     if (code == "KeyW" || code == "ArrowUp") slot = &player.key_forward;
     else if (code == "KeyS" || code == "ArrowDown") slot = &player.key_back;
@@ -460,10 +527,28 @@ EM_BOOL OnKey(int event_type, const EmscriptenKeyboardEvent* event,
     return (slot || code == "KeyR") ? EM_TRUE : EM_FALSE;
 }
 
+// Losing focus while a key is held never delivers its keyup, so the
+// player would keep moving on return. Drop every held input on blur.
+EM_BOOL OnBlur(int, const EmscriptenFocusEvent*, void* user_data) {
+    Player& player = *static_cast<Player*>(user_data);
+    player.key_forward = player.key_back = player.key_left = false;
+    player.key_right = player.key_jump = false;
+    player.dragging = false;
+    std::printf("ROE Web: blur, held input cleared\n");
+    return EM_TRUE;
+}
+
 EM_BOOL OnMouse(int event_type, const EmscriptenMouseEvent* event,
                 void* user_data) {
     Player& player = *static_cast<Player*>(user_data);
     if (event_type == EMSCRIPTEN_EVENT_MOUSEDOWN) {
+        if (!player.started) {
+            player.started = true;
+            HideOverlay();
+            SetStatus("ROE Web: WASD move, Space jump, R restart, "
+                      "Esc pause");
+            return EM_TRUE;
+        }
         player.dragging = true;
         player.drag_x = event->clientX;
         player.drag_y = event->clientY;
@@ -676,7 +761,12 @@ int main(int argc, char** argv) {
                                     &player, EM_FALSE, OnKey);
     emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW,
                                   &player, EM_FALSE, OnKey);
+    emscripten_set_blur_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW,
+                                 &player, EM_FALSE, OnBlur);
     emscripten_set_mousedown_callback("#canvas", &player, EM_FALSE,
+                                      OnMouse);
+    // The title overlay covers the canvas; clicking it starts too.
+    emscripten_set_mousedown_callback("#overlay", &player, EM_FALSE,
                                       OnMouse);
     emscripten_set_mouseup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW,
                                     &player, EM_FALSE, OnMouse);
@@ -687,9 +777,9 @@ int main(int argc, char** argv) {
     std::printf("ROE Web: %s, %zu object(s), %zu draw(s), play %s\n",
                 scene_path.c_str(), player.document.objects.size(),
                 player.gpu.size(), playing ? "running" : "failed");
-    SetStatus(playing ? "ROE Web: WASD move, Space jump, R restart, "
-                        "drag to orbit, wheel to zoom"
+    SetStatus(playing ? "ROE Web: click or press any key to start"
                       : "ROE Web: Play failed: " + play_error);
+    if (!playing) HideOverlay();
     emscripten_set_main_loop(Frame, 0, EM_FALSE);
     return 0;
 }

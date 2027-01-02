@@ -469,6 +469,7 @@ void PlaySession::SyncHostToDocumentAndPhysics() {
 
 bool PlaySession::Step(float dt, const PlayInput& input) noexcept {
     if (!playing_) return false;
+    if (paused_) return true;  // frozen: no physics, scripts or time
     if (jump_cooldown_ > 0.0f) jump_cooldown_ -= dt;
     if (input_index_.has_value() && dt > 0.0f && std::isfinite(dt)) {
         const PhysicsBody& body = world_.Bodies()[*input_index_];
@@ -543,6 +544,7 @@ void PlaySession::ReleaseScripts() noexcept {
 
 void PlaySession::Stop() noexcept {
     playing_ = false;
+    paused_ = false;
     ReleaseScripts();
     world_.Clear();
     document_ = SceneDocument{};

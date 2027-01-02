@@ -289,7 +289,19 @@ MetalSceneDrawList BuildMetalSceneDraws(
             pending.push_back(draw);
             continue;
         }
-        if (const Text2D* text = entity.GetComponent<Text2D>()) {
+        if (const Text2D* component = entity.GetComponent<Text2D>()) {
+            // The document wins over the entity component: a script
+            // changing ScoreText.text updates the played document,
+            // while entities stay as authored. Reading the component
+            // here froze score/win text at its authored value.
+            Text2D effective = *component;
+            if (object.has_text) {
+                effective.text = object.text.text;
+                effective.size = object.text.size;
+                effective.sort_order = object.text.sort_order;
+                effective.color = object.text.color;
+            }
+            const Text2D* text = &effective;
             // Same glyph image, world width, color, and cache key as Vulkan.
             const std::string key = "roe-text:" + text->text;
             std::int32_t texture_index = -1;

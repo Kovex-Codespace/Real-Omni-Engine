@@ -507,6 +507,19 @@ int main() {
             CHECK(IsValidMetalSceneRequest(
                 64, 64, clear, list.draws.data(), 2, identity, camera, fast));
         }
+        // Script-changed text: the played document says WIN while the
+        // entity component still says HI. The document must win, or
+        // score/win text freezes at its authored value.
+        document.objects[0].text.text = "WIN";
+        MetalSceneDrawList changed = BuildMetalSceneDraws(document, entities);
+        CHECK(changed.draws.size() == 2);
+        CHECK(changed.textures.size() == 2);  // HI and WIN glyphs
+        if (changed.draws.size() == 2) {
+            const MetalMeshDraw& win = changed.draws[1];
+            CHECK(win.texture_width == (3u * 4u - 1u) * 4u);
+            CHECK(std::fabs(win.model[0] - TextWorldWidth("WIN", 2.0f)) <
+                  1e-5f);
+        }
     }
 
     // Editor-embedded viewport: rect conversion and the selection/

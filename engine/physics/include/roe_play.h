@@ -88,6 +88,10 @@ public:
     bool Start(const SceneDocument& document, std::uint64_t input_target_id,
                const std::string& project_root, std::string& error);
     bool Step(float dt, const PlayInput& input) noexcept;
+    // Paused: Step is a no-op (physics, scripts and time all freeze)
+    // but still reports success, so callers keep their frame loop.
+    void SetPaused(bool paused) noexcept { paused_ = paused; }
+    bool IsPaused() const noexcept { return paused_; }
     void Stop() noexcept;
     bool IsPlaying() const noexcept { return playing_; }
     std::size_t BodyCount() const noexcept { return world_.BodyCount(); }
@@ -129,6 +133,7 @@ private:
     PlayInput previous_input_{};
     PhysicsWorld world_{};
     bool playing_ = false;
+    bool paused_ = false;
     std::optional<std::size_t> input_index_;
     std::uint64_t input_target_id_ = 0;
     float jump_cooldown_ = 0.0f;

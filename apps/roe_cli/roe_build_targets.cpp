@@ -424,9 +424,18 @@ bool Web(const fs::path& root,const std::string& name,const std::string& scene,s
    "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
    "<title>"+JsonEsc(name)+"</title>\n"
    "<style>html,body{margin:0;background:#111;color:#eee;font-family:sans-serif}"
-   "#wrap{max-width:960px;margin:0 auto;padding:16px}canvas{width:100%;background:#000}"
-   "#status{opacity:.8}</style></head><body><div id=\"wrap\">\n"
+   "#wrap{max-width:960px;margin:0 auto;padding:16px;position:relative}"
+   "canvas{width:100%;background:#000;display:block}"
+   "#status{opacity:.8}"
+   "#overlay{position:absolute;inset:16px;display:flex;flex-direction:column;"
+   "align-items:center;justify-content:center;text-align:center;"
+   "background:rgba(0,0,0,.55);cursor:pointer}"
+   "#overlay h1{margin:0 0 8px;font-size:40px}#overlay p{margin:4px 0;opacity:.9}"
+   "</style></head><body><div id=\"wrap\">\n"
    "<canvas id=\"canvas\" width=\"960\" height=\"540\" tabindex=\"0\"></canvas>\n"
+   "<div id=\"overlay\"><h1 id=\"overlay-title\">"+JsonEsc(name)+"</h1>"
+   "<p id=\"overlay-body\">WASD move, Space jump, R restart, Esc pause.</p>"
+   "<p id=\"overlay-action\">Click or press any key to start</p></div>\n"
    "<p id=\"status\">Loading ROE Web (WebGL2)...</p>\n"
    "</div><script>\n"
    "function fitCanvas(){var c=document.getElementById('canvas');"
@@ -471,7 +480,10 @@ bool Web(const fs::path& root,const std::string& name,const std::string& scene,s
    "const tag='<script src=\"roe_game.js\"></script>';\n"
    "if(!html.includes(tag)) throw new Error('index.html has no roe_game.js tag');\n"
    "const safe=js.replaceAll('</script','<\\\\/script');\n"
-   "await writeFile('game.html',html.replace(tag,'<script>\\n'+safe+'\\n</script>'));\n"
+   // A replacer function, not a replacement string: the wasm JS is
+   // full of $ sequences ($&, $', $$) that String.replace would
+   // expand and corrupt.
+   "await writeFile('game.html',html.replace(tag,()=>'<script>\\n'+safe+'\\n</script>'));\n"
    "console.log('game.html written');\n",e))return false;
  std::string cmake=
    "cmake_minimum_required(VERSION 3.20)\nproject(roe_game CXX)\nset(CMAKE_CXX_STANDARD 20)\n"
