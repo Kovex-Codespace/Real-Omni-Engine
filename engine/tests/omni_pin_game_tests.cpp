@@ -147,6 +147,37 @@ int main() {
     require(static_session.ScriptError().empty(), "no static script error");
     static_session.Stop();
 
+    // Pause freezes physics, scripts and time; resume continues.
+    roe::PlaySession pause_session;
+    std::string pause_error;
+    require(pause_session.Start(static_document, 0,
+                                ROE_SAMPLE_PIN_GAME_PROJECT, pause_error),
+            "pause play starts");
+    for (int i = 0; i < 30; ++i)
+        require(pause_session.Step(1.0f / 60.0f, input), "pre-pause step");
+    const auto frozen = pause_session.Positions();
+    pause_session.SetPaused(true);
+    require(pause_session.IsPaused(), "paused flag");
+    for (int i = 0; i < 60 * 4; ++i)
+        require(pause_session.Step(1.0f / 60.0f, input), "paused step");
+    const auto still = pause_session.Positions();
+    bool unchanged = frozen.size() == still.size();
+    for (std::size_t i = 0; unchanged && i < frozen.size(); ++i)
+        unchanged = frozen[i].local_position.x == still[i].local_position.x &&
+                    frozen[i].local_position.y == still[i].local_position.y &&
+                    frozen[i].local_position.z == still[i].local_position.z;
+    require(unchanged, "pause freezes every body");
+    require(pause_session.ScriptTextOf("ScoreText") != "WIN",
+            "pause freezes scripts");
+    pause_session.SetPaused(false);
+    for (int i = 0; i < 60 * 8; ++i) {
+        require(pause_session.Step(1.0f / 60.0f, input), "resumed step");
+        if (pause_session.ScriptTextOf("ScoreText") == "WIN") break;
+    }
+    require(pause_session.ScriptTextOf("ScoreText") == "WIN",
+            "resume reaches WIN");
+    pause_session.Stop();
+
     if (failures != 0) return 1;
     std::cout << "omni pin game tests passed\n";
     return 0;
