@@ -140,69 +140,96 @@ bool MakeExecutable(const fs::path& p){
 bool Desktop(const fs::path& root,BuildTarget t,const std::string& name,
              const std::string& scene,std::string& e){
  std::string os=t==BuildTarget::Linux?"Linux":t==BuildTarget::Windows?"Windows":"macOS";
+ std::string slug=t==BuildTarget::Linux?"linux":t==BuildTarget::Windows?"windows":"macos";
  std::string vulkan=t==BuildTarget::Mac?"OFF":"ON";
  const bool linux=t==BuildTarget::Linux;
- // Linux is the finished desktop package: the game binary is named after
- // the game, the shared engine core ships beside it and is found through
- // $ORIGIN (no LD_LIBRARY_PATH), and a missing Vulkan/viewport dependency
- // fails configure clearly instead of producing an empty package.
+ const bool windows=t==BuildTarget::Windows;
+ const bool mac=t==BuildTarget::Mac;
+ std::string id=Ident(name);
+ std::string pkg=id+"-"+slug+"-"+Architecture(t);
+ // Every desktop target is the same finished package shape: the game
+ // binary is named after the game, the shared engine core ships beside
+ // it and is found without environment variables ($ORIGIN on Linux,
+ // @executable_path on macOS, the exe folder on Windows), and a missing
+ // renderer/viewport dependency fails configure clearly instead of
+ // producing an empty package.
  std::string cmake=
-   "cmake_minimum_required(VERSION 3.20)\nproject("+Ident(name)+"Export CXX)\n"
+   "cmake_minimum_required(VERSION 3.20)\nproject("+id+"Export CXX)\n"
    "set(CMAKE_CXX_STANDARD 20)\n"
    "# Set ROE_ENGINE_DIR to the Real Omni Engine checkout.\n"
    "if(NOT DEFINED ROE_ENGINE_DIR)\n message(FATAL_ERROR \"Set ROE_ENGINE_DIR to the ROE checkout\")\nendif()\n"
    "set(ROE_ENABLE_VULKAN "+vulkan+" CACHE BOOL \"\" FORCE)\n"
-   "set(ROE_ENABLE_NATIVE_VIEWPORT ON CACHE BOOL \"\" FORCE)\n";
- if(linux)cmake+=
-   "set(ROE_REQUIRE_VULKAN ON CACHE BOOL \"\" FORCE)\n"
+   "set(ROE_ENABLE_NATIVE_VIEWPORT ON CACHE BOOL \"\" FORCE)\n"
    "set(ROE_REQUIRE_NATIVE_VIEWPORT ON CACHE BOOL \"\" FORCE)\n";
+ if(!mac)cmake+="set(ROE_REQUIRE_VULKAN ON CACHE BOOL \"\" FORCE)\n";
  cmake+=
    "set(BUILD_TESTING OFF CACHE BOOL \"\" FORCE)\n"
-   "add_subdirectory(${ROE_ENGINE_DIR} roe-engine)\n";
- if(linux)cmake+=
+   "add_subdirectory(${ROE_ENGINE_DIR} roe-engine)\n"
    "if(TARGET roe_native_viewport)\n"
    " set_target_properties(roe_native_viewport PROPERTIES\n"
-   "  OUTPUT_NAME \""+Ident(name)+"\"\n"
-   "  BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH \"$ORIGIN\")\n"
-   " install(TARGETS roe_native_viewport RUNTIME DESTINATION .)\nendif()\n"
-   "if(TARGET roe_core)\n install(TARGETS roe_core LIBRARY DESTINATION .)\nendif()\n"
-   "install(PROGRAMS run.sh DESTINATION .)\n"
-   "install(FILES README.md DESTINATION .)\n";
+   "  OUTPUT_NAME \""+id+"\"";
+ if(linux)cmake+="\n  BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH \"$ORIGIN\"";
+ if(mac)cmake+="\n  BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH \"@executable_path\"";
+ cmake+=")\n"
+   " install(TARGETS roe_native_viewport RUNTIME DESTINATION .)\nendif()\n";
+ if(windows)cmake+=
+   "if(TARGET roe_core)\n install(TARGETS roe_core RUNTIME DESTINATION .)\nendif()\n";
  else cmake+=
-   "if(TARGET roe)\n install(TARGETS roe RUNTIME DESTINATION .)\nendif()\n"
-   "if(TARGET roe_native_viewport)\n install(TARGETS roe_native_viewport RUNTIME DESTINATION .)\nendif()\n";
+   "if(TARGET roe_core)\n install(TARGETS roe_core LIBRARY DESTINATION .)\nendif()\n";
  cmake+=
+   "install(PROGRAMS "+std::string(windows?"run.bat":"run.sh")+" DESTINATION .)\n"
+   "install(FILES README.md DESTINATION .)\n"
    "install(DIRECTORY game DESTINATION .)\n"
    "install(FILES roe-build-manifest.json DESTINATION .)\n"
-   "set(CPACK_PACKAGE_NAME \""+Ident(name)+"\")\n";
- if(linux)cmake+=
-   "set(CPACK_PACKAGE_FILE_NAME \""+Ident(name)+"-linux-x86_64\")\n"
-   "set(CPACK_GENERATOR \"TGZ;ZIP\")\n";
- else cmake+="set(CPACK_GENERATOR \"ZIP\")\n";
- cmake+="include(CPack)\n";
+   "set(CPACK_PACKAGE_NAME \""+id+"\")\n"
+   "set(CPACK_PACKAGE_FILE_NAME \""+pkg+"\")\n"
+   "set(CPACK_GENERATOR \"TGZ;ZIP\")\n"
+   "include(CPack)\n";
  if(!Write(root/"CMakeLists.txt",cmake,e))return false;
- if(t==BuildTarget::Windows){
+ if(windows){
+  // One launcher for both layouts: the packaged folder (exe beside
+  // run.bat) and the generated build tree (exe under build/).
   if(!Write(root/"run.bat",
     "@echo off\r\nsetlocal\r\ncd /d %~dp0\r\n"
-    "if exist build\\Release\\roe_native_viewport.exe (\r\n"
-    "  build\\Release\\roe_native_viewport.exe --scene game\\"+scene+" --project game\r\n"
+    "if exist "+id+".exe (\r\n"
+    "  "+id+".exe --scene game\\"+scene+" --project game %*\r\n"
+    ") else if exist build\\Release\\"+id+".exe (\r\n"
+    "  build\\Release\\"+id+".exe --scene game\\"+scene+" --project game %*\r\n"
+    ") else if exist build\\"+id+".exe (\r\n"
+    "  build\\"+id+".exe --scene game\\"+scene+" --project game %*\r\n"
     ") else (\r\n"
-    "  build\\roe_native_viewport.exe --scene game\\"+scene+" --project game\r\n)\r\n",e))return false;
- }else if(linux){
+    "  echo game binary not found: run build.bat ^<engine^> first 1>&2\r\n"
+    "  exit /b 1\r\n)\r\n",e))return false;
+  if(!Write(root/"build.bat",
+    "@echo off\r\nrem Build the Windows package: dist\\ (runnable folder) plus\r\n"
+    "rem build\\"+pkg+".tar.gz and .zip.\r\n"
+    "setlocal\r\ncd /d %~dp0\r\n"
+    "set \"ENGINE_DIR=%~1\"\r\n"
+    "if \"%ENGINE_DIR%\"==\"\" set \"ENGINE_DIR=%ROE_ENGINE_DIR%\"\r\n"
+    "if \"%ENGINE_DIR%\"==\"\" (\r\n"
+    "  echo usage: build.bat ^<Real Omni Engine checkout^> 1>&2\r\n"
+    "  exit /b 2\r\n)\r\n"
+    "cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DROE_ENGINE_DIR=\"%ENGINE_DIR%\" || exit /b 1\r\n"
+    "cmake --build build --config Release --parallel --target roe_native_viewport || exit /b 1\r\n"
+    "cmake --install build --config Release --prefix dist || exit /b 1\r\n"
+    "cmake --build build --config Release --target package || exit /b 1\r\n"
+    "echo runnable folder: dist\\ (start with dist\\run.bat)\r\n"
+    "echo packages: build\\"+pkg+".tar.gz / .zip\r\n",e))return false;
+ }else{
   // One launcher for both layouts: the packaged folder (binary beside
   // run.sh) and the generated build tree (binary under build/).
   if(!Write(root/"run.sh",
     "#!/bin/sh\nset -eu\ncd \"$(dirname \"$0\")\"\n"
-    "if [ -x \"./"+Ident(name)+"\" ]; then\n"
-    " exec \"./"+Ident(name)+"\" --scene \"game/"+scene+"\" --project game \"$@\"\n"
-    "elif [ -x \"./build/"+Ident(name)+"\" ]; then\n"
-    " exec \"./build/"+Ident(name)+"\" --scene \"game/"+scene+"\" --project game \"$@\"\n"
+    "if [ -x \"./"+id+"\" ]; then\n"
+    " exec \"./"+id+"\" --scene \"game/"+scene+"\" --project game \"$@\"\n"
+    "elif [ -x \"./build/"+id+"\" ]; then\n"
+    " exec \"./build/"+id+"\" --scene \"game/"+scene+"\" --project game \"$@\"\n"
     "else\n"
     " echo \"game binary not found: run ./build.sh <engine> first\" >&2\n exit 1\nfi\n",e))return false;
   if(!MakeExecutable(root/"run.sh")){e="cannot make run.sh executable";return false;}
   if(!Write(root/"build.sh",
-    "#!/bin/sh\n# Build the Linux package: dist/ (runnable folder) plus\n"
-    "# build/"+Ident(name)+"-linux-x86_64.tar.gz and .zip.\n"
+    "#!/bin/sh\n# Build the "+os+" package: dist/ (runnable folder) plus\n"
+    "# build/"+pkg+".tar.gz and .zip.\n"
     "set -eu\ncd \"$(dirname \"$0\")\"\n"
     "ENGINE_DIR=\"${1:-${ROE_ENGINE_DIR:-}}\"\n"
     "if [ -z \"$ENGINE_DIR\" ]; then\n"
@@ -212,30 +239,39 @@ bool Desktop(const fs::path& root,BuildTarget t,const std::string& name,
     "cmake --install build --prefix dist\n"
     "cmake --build build --target package\n"
     "echo \"runnable folder: dist/ (start with dist/run.sh)\"\n"
-    "echo \"packages: build/"+Ident(name)+"-linux-x86_64.tar.gz / .zip\"\n",e))return false;
+    "echo \"packages: build/"+pkg+".tar.gz / .zip\"\n",e))return false;
   if(!MakeExecutable(root/"build.sh")){e="cannot make build.sh executable";return false;}
- }else{
-  if(!Write(root/"run.sh",
-    "#!/bin/sh\nset -eu\ncd \"$(dirname \"$0\")\"\n"
-    "exec ./build/roe_native_viewport --scene \"game/"+scene+"\" --project game\n",e))return false;
  }
- if(linux)return Write(root/"README.md","# "+name+" for Linux\n\n"
-  "Build the package (needs a Real Omni Engine checkout, CMake, a C++20\n"
-  "compiler, the Vulkan SDK with glslc, and the X11 development libraries):\n\n"
-  "```sh\n./build.sh <engine>\n```\n\n"
-  "That produces dist/ (run it with dist/run.sh, entry scene: game/"+scene+")\n"
-  "and build/"+Ident(name)+"-linux-x86_64.tar.gz / .zip. The packaged folder is\n"
-  "self-contained apart from system libraries: a Vulkan loader/driver and\n"
-  "X11 on the player's machine. Extra arguments pass through, e.g.\n"
-  "dist/run.sh --frames 60.\n\n"
-  "Status: "+BuildTargetStatus(t)+". Renderer: "+Renderer(t)+
-  ". On-screen display on real Linux hardware is not proven by a build alone.\n",e);
+ std::string needs=linux?
+  "a Real Omni Engine checkout, CMake, a C++20 compiler, the Vulkan SDK "
+  "with glslc, and the X11 development libraries":
+  windows?
+  "a Real Omni Engine checkout, CMake, Visual Studio 2022 (C++), and the "
+  "Vulkan SDK with glslc":
+  "a Real Omni Engine checkout, CMake, and the Xcode command line tools";
+ std::string runtime=linux?
+  "a Vulkan loader/driver and X11 on the player's machine":
+  windows?
+  "a Vulkan loader/driver on the player's machine (the engine core DLL "
+  "ships beside the exe)":
+  "nothing beyond macOS itself (Metal is built in; the engine core "
+  "library ships beside the binary)";
+ std::string script=windows?"build.bat <engine>":"./build.sh <engine>";
+ std::string launcher=windows?"dist\\run.bat":"dist/run.sh";
+ std::string extra=mac?
+  " The package is unsigned and not notarized: macOS Gatekeeper may "
+  "block the first launch until the player allows it, and signing/"
+  "notarization needs the developer's own Apple ID.":
+  windows?
+  " The package is unsigned: Windows SmartScreen may warn on first "
+  "launch until the developer signs it with their own certificate.":"";
  return Write(root/"README.md","# "+name+" for "+os+"\n\n"
-  "```sh\ncmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DROE_ENGINE_DIR=<engine>\n"
-  "cmake --build build --target roe roe_native_viewport\n"
-  "cmake --install build --prefix dist\n```\n\n"
-  "Run the exported game with "+std::string(t==BuildTarget::Windows?"run.bat":"./run.sh")+
-  " (entry scene: game/"+scene+").\n\n"
+  "Build the package (needs "+needs+"):\n\n"
+  "```sh\n"+script+"\n```\n\n"
+  "That produces dist/ (run it with "+launcher+", entry scene: game/"+scene+")\n"
+  "and build/"+pkg+".tar.gz / .zip. The packaged folder is\n"
+  "self-contained apart from system libraries: "+runtime+". Extra "
+  "arguments pass through."+extra+"\n\n"
   "Status: "+BuildTargetStatus(t)+". Renderer: "+Renderer(t)+
   ". On-screen display on real "+os+" hardware is not proven by a build alone.\n",e);
 }
@@ -267,7 +303,8 @@ bool Android(const fs::path& root,const std::string& name,const std::string& sce
    "   keyAlias keystoreProps['keyAlias']\n"
    "   keyPassword keystoreProps['keyPassword']\n  }\n } }\n"
    " buildTypes { release { minifyEnabled false signingConfig signingConfigs.release } }\n"
-   " externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt' } }\n}\n",e))return false;
+   " externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'\n"
+   "  arguments \"-DROE_ENGINE_DIR=${System.getenv('ROE_ENGINE_DIR')}\" } }\n}\n",e))return false;
  if(!Write(root/"app/src/main/AndroidManifest.xml",
    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n"
    " <application android:label=\""+JsonEsc(name)+"\" android:theme=\"@android:style/Theme.NoTitleBar.Fullscreen\">\n"
@@ -304,12 +341,35 @@ bool Android(const fs::path& root,const std::string& name,const std::string& sce
    " int result = RoeGameEntry(text ? text : \"\");\n"
    " if (text) env->ReleaseStringUTFChars(entry, text);\n"
    " return result;\n}\n",e))return false;
- return Write(root/"README.md","# "+name+" for Android\n\nSkeleton only: Gradle + manifest + JNI CMake are generated and the game "
-   "files ship under app/src/main/assets/game (entry scene: "+scene+"), the native engine libraries "
-   "cross-compile with the NDK, but a finished signed APK is not produced yet.\n\n"
-   "```sh\ncmake -S app/src/main/cpp -B build-android -DROE_ENGINE_DIR=<engine> \\\n"
-   "  -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \\\n"
-   "  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26\ncmake --build build-android\n```\n",e);
+ if(!Write(root/"build-apk.sh",
+   "#!/bin/sh\n# Build a debug APK (Gradle signs it with the local debug key,\n"
+   "# so it installs on a device for testing; it is not a store release).\n"
+   "# Release signing needs your own keystore.properties - see app/build.gradle.\n"
+   "set -eu\ncd \"$(dirname \"$0\")\"\n"
+   "ENGINE_DIR=\"${1:-${ROE_ENGINE_DIR:-}}\"\n"
+   "if [ -z \"$ENGINE_DIR\" ]; then\n"
+   " echo \"usage: ./build-apk.sh <Real Omni Engine checkout>\" >&2\n exit 2\nfi\n"
+   "if [ -z \"${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}\" ] && [ ! -f local.properties ]; then\n"
+   " echo \"set ANDROID_HOME or copy local.properties.example to local.properties\" >&2\n exit 2\nfi\n"
+   "export ROE_ENGINE_DIR=\"$ENGINE_DIR\"\n"
+   "if [ -x ./gradlew ]; then GRADLE=./gradlew;\n"
+   "elif command -v gradle >/dev/null 2>&1; then GRADLE=gradle;\n"
+   "else echo \"gradle not found: install Gradle 8.7+ or add the wrapper\" >&2\n exit 2\nfi\n"
+   "\"$GRADLE\" :app:assembleDebug\n"
+   "echo \"debug APK: app/build/outputs/apk/debug/app-debug.apk\"\n",e))return false;
+ if(!MakeExecutable(root/"build-apk.sh")){e="cannot make build-apk.sh executable";return false;}
+ return Write(root/"README.md","# "+name+" for Android\n\n"
+   "Build a debug APK (needs the Android SDK + NDK and Gradle 8.7+):\n\n"
+   "```sh\n./build-apk.sh <engine>\n```\n\n"
+   "That produces app/build/outputs/apk/debug/app-debug.apk, signed with "
+   "Gradle's local debug key so it installs on a device for testing. It is "
+   "not a store release: release signing needs your own keystore.properties "
+   "(see app/build.gradle), which ROE never generates.\n\n"
+   "Honest status: the game files ship under app/src/main/assets/game "
+   "(entry scene: "+scene+") and the native engine libraries cross-compile "
+   "with the NDK, but the game loop/screen are not wired yet, so the APK "
+   "is an installable shell, not a playable game. On-device display is "
+   "not proven by a build alone.\n",e);
 }
 // Web scripts are transpiled to C++ at export time and compiled into
 // the wasm player, registered statically for PlaySession. The browser
