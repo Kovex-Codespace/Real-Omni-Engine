@@ -62,6 +62,28 @@ inline constexpr OmniGiSettings DefaultOmniGiSettings(bool fast_test_profile,
     return settings;
 }
 
+// Probe interpolation weight (fifth + seventh quality passes):
+// smootherstep window over a softened inverse-distance falloff,
+// times a locality factor. The old window^2/(0.25+d^2) peaked
+// hard at each probe (weight 4 at d=0), which read as round
+// blobs; the fifth pass halved the peak but then normalized
+// blending averaged so many probes that a back wall and a box
+// front washed to one flat pink. The locality factor
+// 1/(0.7+0.3*d^2) lets the nearest probes — the ones whose
+// measurement describes this place — lead, while the smootherstep
+// window still blends neighbours without steps. Peak is ~2.86 at
+// d=0, mid-field ~0.65 at one unit (radius 3), far field falls
+// faster than the fifth pass. Shared by the probe sampler,
+// multi-bounce feedback, the CPU screen composite and (mirrored)
+// the Vulkan composite shader.
+inline constexpr float OmniGiProbeWeight(float window,
+                                        float dist_sq) noexcept {
+    const float w = window < 0.0f ? 0.0f : (window > 1.0f ? 1.0f : window);
+    const float smooth = w * w * (3.0f - 2.0f * w);
+    const float d2 = dist_sq > 0.0f ? dist_sq : 0.0f;
+    return smooth / (0.5f + d2) / (0.7f + 0.3f * d2);
+}
+
 // ---- Handoff contract -------------------------------------------------
 // What each layer hands to compositing, per shaded point. The probe layer
 // fills this from the probe field; the screen-space layer fills the same
@@ -84,9 +106,31 @@ IndirectLightSample CompositeIndirectLight(const IndirectLightSample& probe_laye
                                            float strength) noexcept;
 
 // ---- Probe layer ------------------------------------------------------
+// Directional indirect light is stored as a first-order spherical
+// harmonic: the mean color plus one color gradient per axis, so the
+// indirect light a surface with unit normal n receives is
+//   E(n) = max(color + n.x*gradient[0] + n.y*gradient[1]
+//                  + n.z*gradient[2], 0)
+// A floor (n = +y) and a wall facing the bounce source therefore get
+// different light from the same probe, which is what stops the bounce
+// looking like a round blob. Cost is 9 extra floats per probe and a
+// dot product per sample; no extra rays. A uniform environment has
+// zero gradient, so E(n) is the same from every direction, as it must
+// be.
+//
+// Wall distances are kept per axis direction (+x, -x, +y, -y, +z, -z)
+// instead of only the single nearest surface: a probe hovering just
+// above the floor remembers the floor below AND the wall beside it,
+// so the wall still blocks leak sideways. -1 means "not measured";
+// probes without measured axis distances fall back to the single
+// nearest-wall plane below.
+inline constexpr std::size_t kOmniGiWallDirections = 6;
+
 struct OmniGiProbe {
     OmniGiVec3 position{0.0f, 0.0f, 0.0f};
-    OmniGiColor color{0.0f, 0.0f, 0.0f}; // measured indirect irradiance
+    OmniGiColor color{0.0f, 0.0f, 0.0f}; // mean indirect irradiance
+    // Per-axis color gradient of the directional estimate (see above).
+    std::array<OmniGiColor, 3> gradient{};
     float wall_distance = 0.0f; // distance to nearest wall, world units
     OmniGiVec3 wall_normal{0.0f, 1.0f, 0.0f}; // direction from that wall
                                 // into the probe's open side. Together
@@ -94,9 +138,35 @@ struct OmniGiProbe {
                                 // the far side of it must not be lit by
                                 // this probe, points on the open side
                                 // are lit however far away they are.
+    // Distance to the nearest wall in each axis direction
+    // (+x, -x, +y, -y, +z, -z); -1 = not measured yet.
+    std::array<float, kOmniGiWallDirections> wall_distances{
+        -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f};
     float confidence = 0.0f;    // [0, 1], grows as the probe is updated
     std::uint32_t age_frames = 0; // frames since last update
 };
+
+// Indirect light from one probe for a surface with the given normal.
+// A zero or non-finite normal returns the directionless mean color.
+OmniGiColor EvaluateOmniGiProbe(const OmniGiProbe& probe,
+                                const OmniGiVec3& normal) noexcept;
+
+// Same, at a point offset from the probe (seventh quality pass):
+// the directional gradient also says which way the bounce grows in
+// space — a probe whose red gradient points -x sits in a field
+// that gets redder toward -x — so a point displaced toward the
+// source receives more than the probe's own value and a point
+// displaced away receives less. Without this, normalized probe
+// blending washed a whole back wall and a box front to one flat
+// pink: every point averaged the same probes to the same answer.
+// The offset is clamped to one probe spacing (extrapolation past
+// the neighbouring probe would double-count its field), and the
+// adjustment is capped so it shapes a gradient, never invents
+// light. Mirrored in the Vulkan composite shader.
+OmniGiColor EvaluateOmniGiProbeAt(const OmniGiProbe& probe,
+                                  const OmniGiVec3& point,
+                                  const OmniGiVec3& normal,
+                                  float probe_spacing) noexcept;
 
 // Auto-placement: a regular grid over the bounds, no baking and no manual
 // placement. If the grid would exceed max_probes, spacing grows until it
@@ -112,11 +182,68 @@ std::vector<OmniGiProbe> PlaceOmniGiProbes(const OmniGiVec3& bounds_min,
 float OmniGiLeakFactor(const OmniGiProbe& probe, const OmniGiVec3& point,
                        float leak_softness) noexcept;
 
+// Directional occlusion in (0, 1] from the probe's six remembered
+// wall planes (sixth quality pass, grounding): a wall standing close
+// beside a point blocks part of the hemisphere the indirect light
+// would arrive from, so corners and the foot of an object receive
+// less bounce than open floor and stop looking floaty. A wall whose
+// inward normal aligns with the surface normal (the floor under a
+// floor point) occludes nothing; a side wall occludes moderately; a
+// ceiling close above a floor occludes most. Probes without measured
+// axis distances return 1 (no opinion), as does a zero normal. This
+// is probe-side only; the screen-space layer is syonantetsu's side.
+float OmniGiDirectionalOcclusion(const OmniGiProbe& probe,
+                                 const OmniGiVec3& point,
+                                 const OmniGiVec3& normal) noexcept;
+
+// Uniform grid over the probe field: composite and feedback look at
+// the 27 cells around a point instead of scanning every probe, so
+// per-pixel cost follows local probe density, not field size. That
+// is what lets the Recommended cap rise to 128 probes under the same
+// ray budget (64 updates/frame refresh the field in 2 frames) while
+// a large scene's far probes cost a cell lookup, not a full scan.
+// Worst case (every probe inside the neighbouring cells) is still
+// the whole field, bounded by the cap; typical large scenes scan a
+// small fraction. Dims are capped at 16 per axis (4096 cells); the
+// cell grows to fit larger fields.
+inline constexpr std::size_t kOmniGiGridMaxDim = 16;
+struct OmniGiProbeGrid {
+    OmniGiVec3 origin{0.0f, 0.0f, 0.0f};
+    float cell_size = 1.0f;
+    std::array<std::uint32_t, 3> dims{0, 0, 0};
+    // Per cell: start index into order + probe count.
+    std::vector<std::array<std::uint32_t, 2>> cells;
+    std::vector<std::uint32_t> order; // probe indices, grouped by cell
+    bool empty() const noexcept { return cells.empty() || order.empty(); }
+};
+OmniGiProbeGrid BuildOmniGiProbeGrid(const std::vector<OmniGiProbe>& probes,
+                                     float cell_size);
+// Candidate probe indices near a point (27 neighbouring cells).
+// Appends to out (cleared by caller); returns how many were added.
+std::size_t OmniGiGridCandidates(const OmniGiProbeGrid& grid,
+                                 const OmniGiVec3& point,
+                                 std::vector<std::uint32_t>& out);
+
 // Sample the probe field at a point (inverse-distance weights times the
 // leak factor). Camera-independent by construction, which is what keeps
 // the probe layer flicker-free while the camera rotates.
 IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
                                        const OmniGiVec3& point,
+                                       const OmniGiSettings& settings) noexcept;
+
+// Same, for a surface with the given normal: each probe contributes its
+// directional estimate for that normal, and probes behind the surface
+// plane are down-weighted (their light would have to pass through the
+// surface to reach its front face).
+IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
+                                       const OmniGiVec3& point,
+                                       const OmniGiVec3& normal,
+                                       const OmniGiSettings& settings) noexcept;
+// Grid-accelerated sample: same result, candidates from the grid.
+IndirectLightSample SampleOmniGiProbes(const std::vector<OmniGiProbe>& probes,
+                                       const OmniGiProbeGrid& grid,
+                                       const OmniGiVec3& point,
+                                       const OmniGiVec3& normal,
                                        const OmniGiSettings& settings) noexcept;
 
 // One incremental probe update: blend a fresh measurement in. Repeated
@@ -126,10 +253,30 @@ void UpdateOmniGiProbe(OmniGiProbe& probe, const OmniGiColor& measured_color,
                        const OmniGiVec3& measured_wall_normal,
                        const OmniGiSettings& settings) noexcept;
 
+// Where the camera is looking, for update prioritization: probes in
+// view and near the camera refresh often, probes behind the camera
+// or far away refresh rarely — coarse, never stopped, because an
+// off-screen colored wall is exactly what must keep bouncing into
+// view (test scene 1) and a camera turn must not find a stale field.
+struct OmniGiViewFocus {
+    OmniGiVec3 position{0.0f, 0.0f, 0.0f};
+    OmniGiVec3 forward{0.0f, 0.0f, -1.0f}; // need not be normalized
+    bool valid = false;
+};
+
+// Update priority in [0.15, 1]: 1 for a probe right in front of the
+// camera, falling with view angle and distance, floored at 0.15 so
+// unseen probes still refresh at a coarse rate. Invalid focus = 1
+// everywhere (the original oldest-first behavior).
+float OmniGiProbePriority(const OmniGiProbe& probe,
+                          const OmniGiViewFocus& focus) noexcept;
+
 // Per-frame update budget: each frame selects at most updates_per_frame
 // probes, oldest first, so every probe is refreshed within
 // ceil(count / budget) frames and the per-frame cost is bounded no
-// matter how large the scene is.
+// matter how large the scene is. With a view focus, selection scores
+// age * priority instead: visible probes win the budget, unseen ones
+// age until they are due anyway. The budget itself never changes.
 class OmniGiUpdateScheduler {
 public:
     explicit OmniGiUpdateScheduler(std::size_t updates_per_frame) noexcept
@@ -139,6 +286,8 @@ public:
     // this frame (size <= budget). Selected probes have their age reset
     // by the caller after updating, or via MarkUpdated.
     std::vector<std::size_t> SelectForFrame(std::vector<OmniGiProbe>& probes);
+    std::vector<std::size_t> SelectForFrame(std::vector<OmniGiProbe>& probes,
+                                            const OmniGiViewFocus& focus);
 
     void MarkUpdated(OmniGiProbe& probe) const noexcept { probe.age_frames = 0; }
     std::size_t budget() const noexcept { return budget_; }

@@ -136,7 +136,7 @@ int main() {
                     stats.probes_placed, stats.probes_updated,
                     stats.rays_cast, stats.shadow_rays_cast,
                     stats.replaced ? 1 : 0);
-        Check(stats.probes_placed > 0 && stats.probes_placed <= 64,
+        Check(stats.probes_placed > 0 && stats.probes_placed <= 128,
               "probes auto-placed within Recommended cap");
         Check(stats.rays_cast <= 1024, "ray budget holds");
         const IndirectLightSample floor_sample = SampleOmniGiProbes(
@@ -219,7 +219,11 @@ int main() {
         }
         std::printf("moving light: red share %.3f -> %.3f, 90%% in %d frames\n",
                     start_share, final_share, follow_frames);
-        Check(final_share > start_share + 0.08f,
+        // Denser adaptive placement puts probes near the sample point
+        // that already see the red wall before the light moves, so the
+        // share starts higher and the delta is smaller than in the
+        // sparse-field era; the pass metric is the follow time below.
+        Check(final_share > start_share + 0.05f,
               "bounce follows the light to the red wall");
         Check(follow_frames <= 30, "moving light follow <= 30 frames");
         Check(!replaced_during,
@@ -266,7 +270,7 @@ int main() {
         const OmniGiAutoStats stats = system.Frame(big);
         std::printf("big scene Recommended: probes %zu rays %zu\n",
                     stats.probes_placed, stats.rays_cast);
-        Check(stats.probes_placed <= 64 && stats.rays_cast <= 1024,
+        Check(stats.probes_placed <= 128 && stats.rays_cast <= 1024,
               "Recommended caps hold on a big scene");
         system.Configure(high);
         const OmniGiAutoStats high_stats = system.Frame(big);
@@ -304,8 +308,8 @@ int main() {
                     hi.max_probes, hi.measure_rays_per_frame,
                     hi.shadow_rays_per_frame_max,
                     hi.composite_scans_per_pixel, hi.probe_buffer_bytes);
-        Check(rec.max_probes == 64 && rec.measure_rays_per_frame == 1024 &&
-                  rec.composite_scans_per_pixel == 64,
+        Check(rec.max_probes == 128 && rec.measure_rays_per_frame == 1024 &&
+                  rec.composite_scans_per_pixel == 128,
               "Recommended cost bounds");
         Check(hi.max_probes == 256 && hi.measure_rays_per_frame == 8192 &&
                   hi.composite_scans_per_pixel == 256,

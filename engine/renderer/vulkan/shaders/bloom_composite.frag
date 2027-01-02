@@ -2,6 +2,11 @@
 layout(location = 0) in vec2 uv;
 layout(set = 0, binding = 0) uniform sampler2D sceneColor;
 layout(set = 0, binding = 1) uniform sampler2D depthTexture;
+// Material albedo from the scene pass (second color attachment):
+// rgb = true albedo, a = 1 where a surface was drawn, 0 on sky /
+// cleared pixels, where the composite falls back to estimating
+// albedo from the lit base color.
+layout(set = 0, binding = 5) uniform sampler2D albedoTexture;
 
 // Volumetric fog uniforms (same buffer as the scene-pass post uniforms):
 // volColorDensity: rgb = fog color, a = density (0 = off)
@@ -23,23 +28,42 @@ layout(set = 0, binding = 2) uniform PostProcessUniforms {
     vec4 volShadow;
     // omniParams: x = strength * tier scale, y = enabled,
     //             z = leak softness, w = packed probe count
-    // omniParams2: x = influence radius in world units
+    // omniParams2: x = influence radius, y = probe spacing
+    // omniGridOrigin: xyz = grid origin, w = cell size (= radius)
+    // omniGridDims: xyz = grid dimensions in cells
     vec4 omniParams;
     vec4 omniParams2;
+    vec4 omniGridOrigin;
+    vec4 omniGridDims;
 } post;
 
 // Omni-GI probes (CPU-measured, packed by PackOmniGiProbesForScreen):
 // positionConfidence: xyz = world position, w = confidence
-// colorWall: rgb = indirect irradiance, w = wall distance
+// colorWall: rgb = mean indirect irradiance, w = wall distance
 // wallNormalValid: xyz = wall normal (open side), w = 1 if usable
+// gradientX/Y/Z: rgb = directional color gradient per axis, so the
+//   light for surface normal n is color + n.x*gx + n.y*gy + n.z*gz
+// wallDistancesA: wall plane offsets +x, -x, +y, -y
+// wallDistancesB: +z, -z, z = 1 when axis distances are measured
 struct OmniGiProbe {
     vec4 positionConfidence;
     vec4 colorWall;
     vec4 wallNormalValid;
+    vec4 gradientX;
+    vec4 gradientY;
+    vec4 gradientZ;
+    vec4 wallDistancesA;
+    vec4 wallDistancesB;
 };
 layout(set = 0, binding = 3) readonly buffer OmniGiProbes {
     OmniGiProbe probes[];
 } omniGi;
+// Probe grid cell table: (start, count) into the probe buffer,
+// probes packed in cell order. Each pixel checks its 27 neighbouring
+// cells instead of scanning the whole field.
+layout(set = 0, binding = 4) readonly buffer OmniGiGrid {
+    uvec2 cells[];
+} omniGrid;
 
 // bloom: x = intensity, y = threshold, z = radius in pixels, w = enabled
 // tonemap: x = exposure, y = mode (0 = off, 1 = ACES)
@@ -206,45 +230,152 @@ vec3 applyVolumetricFog(vec3 base, vec3 worldPos, float centerDepth,
 }
 
 // Omni-GI probe composite, mirroring ApplyOmniGiToPixel on the CPU:
-// inverse-distance weights times the wall-plane leak factor inside a
-// world-fixed influence radius, confidence-weighted (never double-added
-// when the screen-space layer joins), scaled by the surface brightness
-// estimate. Disabled (Fast Test) returns base unchanged.
-vec3 applyOmniGi(vec3 base, vec3 worldPos, float centerDepth) {
+// inverse-distance weights times the leak factor inside a world-fixed
+// influence radius, confidence-weighted (never double-added when the
+// screen-space layer joins), scaled by the surface brightness
+// estimate. Each probe contributes its directional estimate for the
+// surface normal, probes behind the surface plane are down-weighted,
+// and leak uses the six axis wall planes when measured (the floor
+// below a probe no longer hides the wall beside it). Probes are
+// reached through the uniform grid (27 neighbouring cells), so
+// per-pixel cost follows local density, not field size; worst case
+// is still the whole packed field. Disabled (Fast Test) returns
+// base unchanged.
+vec3 applyOmniGi(vec3 base, vec3 worldPos, vec3 normal,
+                 float centerDepth) {
     if (post.omniParams.y < 0.5 || post.omniParams.x <= 0.0 ||
         centerDepth >= 0.9999)
         return base;
-    int count = int(post.omniParams.w + 0.5);
     float radius = max(post.omniParams2.x, 0.1);
     float softness = max(post.omniParams.z, 0.01);
     float weightSum = 0.0;
     vec3 colorSum = vec3(0.0);
     float confidenceSum = 0.0;
-    for (int i = 0; i < count; ++i) {
-        OmniGiProbe probe = omniGi.probes[i];
+    ivec3 dims = ivec3(post.omniGridDims.xyz + 0.5);
+    float cellSize = max(post.omniGridOrigin.w, 0.01);
+    ivec3 center = ivec3(floor((worldPos - post.omniGridOrigin.xyz) /
+                               cellSize));
+    for (int cz = -1; cz <= 1; ++cz)
+    for (int cy = -1; cy <= 1; ++cy)
+    for (int cx = -1; cx <= 1; ++cx) {
+        ivec3 coord = center + ivec3(cx, cy, cz);
+        if (any(lessThan(coord, ivec3(0))) ||
+            any(greaterThanEqual(coord, dims)))
+            continue;
+        uvec2 cell = omniGrid.cells[coord.x +
+                                    dims.x * (coord.y + dims.y * coord.z)];
+        for (uint j = 0u; j < cell.y; ++j) {
+        OmniGiProbe probe = omniGi.probes[cell.x + j];
         if (probe.wallNormalValid.w < 0.5) continue;
         float confidence = clamp(probe.positionConfidence.w, 0.0, 1.0);
         if (confidence <= 0.0) continue;
         vec3 delta = worldPos - probe.positionConfidence.xyz;
         float distSq = dot(delta, delta);
         if (distSq >= radius * radius) continue;
-        float signedDistance = probe.colorWall.w +
-                               dot(delta, probe.wallNormalValid.xyz);
-        float leak = smoothstep(-softness, softness, signedDistance);
+        float leak;
+        if (probe.wallDistancesB.z > 0.5) {
+            // Six axis wall planes; the tightest one decides.
+            vec3 plus = vec3(probe.wallDistancesA.x,
+                             probe.wallDistancesA.z,
+                             probe.wallDistancesB.x) - delta;
+            vec3 minus = vec3(probe.wallDistancesA.y,
+                              probe.wallDistancesA.w,
+                              probe.wallDistancesB.y) + delta;
+            float signedDistance = min(min(plus.x, plus.y),
+                                       min(plus.z, minus.x));
+            signedDistance = min(signedDistance, min(minus.y, minus.z));
+            leak = smoothstep(-softness, softness, signedDistance);
+        } else {
+            float signedDistance = probe.colorWall.w +
+                                   dot(delta, probe.wallNormalValid.xyz);
+            leak = smoothstep(-softness, softness, signedDistance);
+        }
         if (leak <= 0.0) continue;
         float window = 1.0 - distSq / (radius * radius);
-        float weight = window * window * leak * confidence /
-                       (0.25 + distSq);
+        float dist = sqrt(distSq);
+        float facing = 1.0;
+        if (dist > 1e-4) {
+            float cosine = dot(normal, -delta) / dist;
+            facing = 0.25 + 0.75 * clamp(cosine * 0.5 + 0.5, 0.0, 1.0);
+        }
+        // Smootherstep window over softened falloff times the
+        // locality factor, mirroring OmniGiProbeWeight: nearest
+        // probes lead so the field keeps its near-to-far gradient
+        // instead of washing flat, window still blends smoothly.
+        float smoothWindow = window * window * (3.0 - 2.0 * window);
+        float weight = smoothWindow * leak * facing * confidence /
+                       (0.5 + distSq) / (0.7 + 0.3 * distSq);
         weightSum += weight;
-        colorSum += max(probe.colorWall.rgb, vec3(0.0)) * weight;
+        vec3 directional = max(probe.colorWall.rgb +
+                                   normal.x * probe.gradientX.rgb +
+                                   normal.y * probe.gradientY.rgb +
+                                   normal.z * probe.gradientZ.rgb,
+                               vec3(0.0));
+        // Spatial gradient, mirroring EvaluateOmniGiProbeAt: the
+        // packed gradient is pre-windowed by 0.75, so the CPU rate
+        // 0.45 becomes 0.6 here. Offset clamped to one spacing;
+        // adjustment capped so it shapes, never invents light.
+        float spacing = max(post.omniParams2.y, 0.05);
+        vec3 offset = delta;
+        float offsetLength = length(offset);
+        if (offsetLength > spacing)
+            offset *= spacing / offsetLength;
+        vec3 growth = (probe.gradientX.rgb * offset.x +
+                       probe.gradientY.rgb * offset.y +
+                       probe.gradientZ.rgb * offset.z) / spacing;
+        vec3 cap = 0.6 * directional + vec3(0.05);
+        directional = max(directional +
+                              clamp(0.6 * growth, -cap, cap),
+                          vec3(0.0));
+        // Grounding, mirroring OmniGiDirectionalOcclusion on CPU:
+        // a wall close beside the point blocks part of the
+        // hemisphere, so corners and object feet receive less
+        // bounce than open floor. plus/minus are the point's
+        // distances to the six wall planes on the open side.
+        if (probe.wallDistancesB.z > 0.5) {
+            vec3 plus = vec3(probe.wallDistancesA.x,
+                             probe.wallDistancesA.z,
+                             probe.wallDistancesB.x) - delta;
+            vec3 minus = vec3(probe.wallDistancesA.y,
+                              probe.wallDistancesA.w,
+                              probe.wallDistancesB.y) + delta;
+            float occlusion = 1.0;
+            for (int axis = 0; axis < 3; ++axis) {
+                float alignPlus = -normal[axis];
+                float alignMinus = normal[axis];
+                if (plus[axis] >= 0.0)
+                    occlusion *= 1.0 - 0.45 * 0.5 * (1.0 - alignPlus) /
+                                     (1.0 + plus[axis] * plus[axis]);
+                if (minus[axis] >= 0.0)
+                    occlusion *= 1.0 - 0.45 * 0.5 * (1.0 - alignMinus) /
+                                     (1.0 + minus[axis] * minus[axis]);
+            }
+            directional *= clamp(occlusion, 0.25, 1.0);
+        }
+        colorSum += directional * weight;
         confidenceSum += confidence * weight;
+        }
     }
     if (weightSum <= 0.0) return base;
     vec3 indirect = colorSum / weightSum;
-    float coverage = clamp(weightSum / 1.5, 0.0, 1.0);
+    // Coverage divisor 0.95 mirrors the CPU composite (0.6
+    // saturated across a room and erased the gradient).
+    float coverage = clamp(weightSum / 0.95, 0.0, 1.0);
     float confidence = clamp(confidenceSum / weightSum, 0.0, 1.0) * coverage;
-    return base + indirect * post.omniParams.x * confidence *
-                      clamp(base, vec3(0.0), vec3(1.0));
+    // True material albedo from the scene pass when available
+    // (alpha 1): bounce scales by albedo exactly, so a dark
+    // material in bright light stays dark and a white shadowed
+    // floor receives the full bounce. Where no albedo was drawn
+    // (alpha 0), fall back to the estimate curve mirroring
+    // OmniGiAlbedoEstimate on CPU.
+    vec4 albedoSample = texture(albedoTexture, uv);
+    vec3 albedoEstimate = min(vec3(1.0),
+        vec3(0.04) + 0.96 * pow(min(vec3(1.0),
+            clamp(base, vec3(0.0), vec3(1.0)) * 2.4), vec3(0.65)));
+    vec3 albedo = albedoSample.a > 0.5
+                      ? clamp(albedoSample.rgb, vec3(0.0), vec3(1.0))
+                      : albedoEstimate;
+    return base + indirect * post.omniParams.x * confidence * albedo;
 }
 
 layout(location = 0) out vec4 outColor;
@@ -321,7 +452,7 @@ void main() {
 
     // Omni-GI after GTAO, before fog: indirect bounce joins the scene
     // color, then fog and bloom treat it like any other light.
-    base = applyOmniGi(base, worldPos, centerDepth);
+    base = applyOmniGi(base, worldPos, normal, centerDepth);
 
     // Volumetric fog after contact/GTAO/Omni-GI, before bloom. The
     // view-projection for shadow occlusion is recovered once per pixel

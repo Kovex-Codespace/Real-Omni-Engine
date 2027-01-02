@@ -14,6 +14,7 @@
 #include <limits>
 #include <new>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 // SPIR-V is embedded at build time (cmake/EmbedSpirv.cmake) so the
@@ -34,6 +35,10 @@ static_assert(sel::kPresentFifo == VK_PRESENT_MODE_FIFO_KHR);
 static_assert(sel::kPresentMailbox == VK_PRESENT_MODE_MAILBOX_KHR);
 static_assert(sel::kPresentImmediate == VK_PRESENT_MODE_IMMEDIATE_KHR);
 static_assert(sel::kPresentFifoRelaxed == VK_PRESENT_MODE_FIFO_RELAXED_KHR);
+
+namespace {
+void InvertMat4(const float* in, float* out) noexcept;
+} // namespace
 
 struct VulkanBackend::Impl {
     VkInstance instance = VK_NULL_HANDLE;
@@ -59,40 +64,85 @@ struct VulkanBackend::Impl {
     VkBuffer omni_probe_buffer = VK_NULL_HANDLE;
     VkDeviceMemory omni_probe_memory = VK_NULL_HANDLE;
     void* omni_probe_mapped = nullptr;
+    VkBuffer omni_grid_buffer = VK_NULL_HANDLE;
+    VkDeviceMemory omni_grid_memory = VK_NULL_HANDLE;
+    void* omni_grid_mapped = nullptr;
     bool omni_probes_dirty = true;
     std::uint32_t omni_packed_count = 0;
+    OmniGiVec3 omni_grid_origin{0.0f, 0.0f, 0.0f};
+    float omni_grid_cell_size = 3.0f;
+    std::array<std::uint32_t, 3> omni_grid_dims{0, 0, 0};
     bool OmniGiEnabled() const noexcept {
         return omni_settings.quality != OmniGiQuality::Off &&
                !omni_probes.empty();
     }
     void UploadOmniGiProbes() noexcept {
-        if (!omni_probes_dirty || !omni_probe_mapped) return;
-        std::vector<OmniGiGpuProbe> packed;
+        if (!omni_probes_dirty || !omni_probe_mapped || !omni_grid_mapped)
+            return;
+        OmniGiPackedProbes packed;
         try {
-            // Per-pixel loop cap by tier: Recommended stays bounded for
-            // weaker GPUs, High spends more. Frame cost is unmeasured.
+            // Probes packed in grid-cell order; the shader checks 27
+            // neighbouring cells per pixel instead of scanning the
+            // whole field, so the Recommended cap could rise to 128
+            // under the same ray budget. Frame cost is unmeasured.
             const std::size_t cap =
                 OmniGiScreenProbeCap(omni_settings.quality);
-            packed = PackOmniGiProbesForScreen(omni_probes, cap);
+            const float radius = OmniGiInfluenceRadius(omni_settings);
+            packed = PackOmniGiProbesWithGrid(omni_probes, cap, radius);
         } catch (...) {
             return; // keep previous upload; retry next frame
         }
-        omni_packed_count = static_cast<std::uint32_t>(packed.size());
-        if (!packed.empty())
-            std::memcpy(omni_probe_mapped, packed.data(),
-                        packed.size() * sizeof(OmniGiGpuProbe));
+        omni_packed_count = static_cast<std::uint32_t>(packed.probes.size());
+        omni_grid_origin = packed.origin;
+        omni_grid_cell_size = packed.cell_size;
+        omni_grid_dims = packed.dims;
+        if (!packed.probes.empty())
+            std::memcpy(omni_probe_mapped, packed.probes.data(),
+                        packed.probes.size() * sizeof(OmniGiGpuProbe));
+        std::memset(omni_grid_mapped, 0,
+                    sizeof(std::uint32_t) * 2 * 4096);
+        if (!packed.cells.empty())
+            std::memcpy(omni_grid_mapped, packed.cells.data(),
+                        std::min<std::size_t>(packed.cells.size(), 4096) *
+                            sizeof(std::uint32_t) * 2);
         omni_probes_dirty = false;
     }
-    // Automatic loop frame: rebuild the analytic GI scene from this
-    // frame's draws (world bounding box per mesh, albedo = base color
-    // times average vertex color; overlay sprites excluded), measure
+    // Automatic loop frame: rebuild the GI scene from this frame's
+    // draws (sampled exact triangles per mesh, bounding box for
+    // bounds/culling and as cap fallback; albedo = base color times
+    // vertex color; overlay sprites excluded), measure
     // under budget and stage the probes for upload. Invalid draws
     // skip the update entirely; the caller's own validation then
     // rejects the frame exactly as before. Allocation failure keeps
     // the previous probes and retries next frame.
     void UpdateOmniGiAuto(const MeshDraw* draws, std::uint32_t draw_count,
-                          const PbrSettings& pbr) noexcept {
+                          const PbrSettings& pbr,
+                          const float* view_projection = nullptr) noexcept {
         if (!omni_auto_enabled) return;
+        // Camera focus from the inverse view-projection: unproject
+        // the screen center at near and far depth. Visible probes
+        // then win the update budget; unseen ones go coarse.
+        if (view_projection) {
+            float inv[16];
+            InvertMat4(view_projection, inv);
+            auto unproject = [&inv](float z, OmniGiVec3& out) {
+                const float w = inv[3 * 4 + 3] * 1.0f + inv[2 * 4 + 3] * z;
+                if (std::abs(w) < 1e-8f) return false;
+                for (int axis = 0; axis < 3; ++axis)
+                    out[axis] = (inv[2 * 4 + axis] * z + inv[3 * 4 + axis]) / w;
+                return std::isfinite(out[0]) && std::isfinite(out[1]) &&
+                       std::isfinite(out[2]);
+            };
+            OmniGiVec3 near_point{}, far_point{};
+            if (unproject(0.0f, near_point) && unproject(1.0f, far_point)) {
+                OmniGiViewFocus focus{};
+                focus.position = near_point;
+                for (int axis = 0; axis < 3; ++axis)
+                    focus.forward[axis] = far_point[axis] - near_point[axis];
+                focus.valid = true;
+                omni_auto.SetViewFocus(focus);
+            }
+        }
         try {
             OmniGiAutoScene scene;
             scene.directional_direction = pbr.light_direction;
@@ -111,7 +161,34 @@ struct VulkanBackend::Impl {
                     if (!std::isfinite(draw.model[m])) return;
                 if (draw.overlay2d) continue;
                 if (scene.boxes.size() >= kOmniGiAutoMaxBoxes) continue;
+                // Exact triangles when the whole sampled subset fits
+                // the scene cap; otherwise the bounding box answers
+                // (never both, which would double-occlude).
+                const bool use_triangles =
+                    !slot.gi_triangles.empty() &&
+                    scene.triangles.size() + slot.gi_triangles.size() <=
+                        kOmniGiAutoMaxTriangles;
+                if (use_triangles) {
+                    for (const auto& local_tri : slot.gi_triangles) {
+                        OmniGiAutoTriangle tri{};
+                        for (int corner = 0; corner < 3; ++corner) {
+                            const auto& local = local_tri.vertices[corner];
+                            for (int axis = 0; axis < 3; ++axis)
+                                tri.vertices[corner][axis] =
+                                    draw.model[axis] * local[0] +
+                                    draw.model[4 + axis] * local[1] +
+                                    draw.model[8 + axis] * local[2] +
+                                    draw.model[12 + axis];
+                        }
+                        for (int c = 0; c < 3; ++c)
+                            tri.albedo[c] =
+                                std::clamp(draw.base_color[c], 0.0f, 1.0f) *
+                                local_tri.color[c];
+                        scene.triangles.push_back(tri);
+                    }
+                }
                 OmniGiAutoBox box;
+                box.occludes = !use_triangles;
                 bool first = true;
                 for (int corner = 0; corner < 8; ++corner) {
                     const std::array<float, 3> local{
@@ -166,6 +243,11 @@ struct VulkanBackend::Impl {
     VkImage bloom_scene_image = VK_NULL_HANDLE;
     VkDeviceMemory bloom_scene_memory = VK_NULL_HANDLE;
     VkImageView bloom_scene_view = VK_NULL_HANDLE;
+    // Material albedo (second scene attachment) for the Omni-GI
+    // composite: rgb = true albedo, a = 1 drawn / 0 cleared.
+    VkImage bloom_albedo_image = VK_NULL_HANDLE;
+    VkDeviceMemory bloom_albedo_memory = VK_NULL_HANDLE;
+    VkImageView bloom_albedo_view = VK_NULL_HANDLE;
     VkFramebuffer bloom_scene_framebuffer = VK_NULL_HANDLE;
     VkRenderPass bloom_composite_render_pass = VK_NULL_HANDLE;
     VkPipeline bloom_composite_pipeline = VK_NULL_HANDLE;
@@ -198,10 +280,19 @@ struct VulkanBackend::Impl {
         std::uint32_t vertex_count = 0, index_count = 0, generation = 1;
         bool alive = false;
         // Local bounds + average vertex color, kept for the Omni-GI
-        // automatic scene (mesh approximated by its bounding box).
+        // automatic scene, plus a stride-sampled subset of the real
+        // triangles (at most 1024 per mesh) so GI occlusion/bounce
+        // follows concave and rotated detail instead of the bounding
+        // box. The box remains for bounds/culling and as fallback
+        // when the scene triangle cap is full.
         std::array<float, 3> bounds_min{0.0f, 0.0f, 0.0f};
         std::array<float, 3> bounds_max{0.0f, 0.0f, 0.0f};
         std::array<float, 3> average_color{1.0f, 1.0f, 1.0f};
+        struct GiTriangle {
+            std::array<std::array<float, 3>, 3> vertices{};
+            std::array<float, 3> color{1.0f, 1.0f, 1.0f};
+        };
+        std::vector<GiTriangle> gi_triangles;
     };
     // Presentation (window surface) state. Empty in off-screen-only mode.
     VkSurfaceKHR surface = VK_NULL_HANDLE;
@@ -224,6 +315,9 @@ struct VulkanBackend::Impl {
     std::vector<VkImage> present_scene_images;
     std::vector<VkDeviceMemory> present_scene_memory;
     std::vector<VkImageView> present_scene_views;
+    std::vector<VkImage> present_albedo_images;
+    std::vector<VkDeviceMemory> present_albedo_memory;
+    std::vector<VkImageView> present_albedo_views;
     std::vector<VkFramebuffer> present_scene_framebuffers;
     std::vector<VkFramebuffer> present_composite_framebuffers;
     std::vector<VkFramebuffer> present_overlay_after_composite_framebuffers;
@@ -333,8 +427,10 @@ struct VulkanBackend::Impl {
 
         // Composite pass layout: binding 0 scene color, binding 1 scene
         // depth, binding 2 post-process uniforms (volumetric fog),
-        // binding 3 Omni-GI probes (storage buffer, CPU-measured).
-        VkDescriptorSetLayoutBinding composite_bindings[4]{};
+        // binding 3 Omni-GI probes (storage buffer, CPU-measured),
+        // binding 4 Omni-GI probe grid cell table, binding 5 material
+        // albedo (second scene attachment, for exact Omni-GI bounce).
+        VkDescriptorSetLayoutBinding composite_bindings[6]{};
         for (int i = 0; i < 2; ++i) {
             composite_bindings[i].binding = static_cast<std::uint32_t>(i);
             composite_bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -349,9 +445,17 @@ struct VulkanBackend::Impl {
         composite_bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         composite_bindings[3].descriptorCount = 1;
         composite_bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        composite_bindings[4].binding = 4;
+        composite_bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        composite_bindings[4].descriptorCount = 1;
+        composite_bindings[4].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        composite_bindings[5].binding = 5;
+        composite_bindings[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        composite_bindings[5].descriptorCount = 1;
+        composite_bindings[5].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
         VkDescriptorSetLayoutCreateInfo composite_set_info{
             VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        composite_set_info.bindingCount = 4;
+        composite_set_info.bindingCount = 6;
         composite_set_info.pBindings = composite_bindings;
         if (vkCreateDescriptorSetLayout(device, &composite_set_info, nullptr,
                                         &composite_set_layout) != VK_SUCCESS)
@@ -433,7 +537,7 @@ struct VulkanBackend::Impl {
     }
 
     bool CreatePostResources() noexcept {
-        constexpr VkDeviceSize kUniformSize = sizeof(float) * 52; // invVP(16) + fog(8) + volumetric fog(20) + omni-gi(8)
+        constexpr VkDeviceSize kUniformSize = sizeof(float) * 60; // invVP(16) + fog(8) + volumetric fog(20) + omni-gi(16)
         VkBufferCreateInfo buffer_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         buffer_info.size = kUniformSize;
         buffer_info.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
@@ -500,6 +604,34 @@ struct VulkanBackend::Impl {
                         &omni_probe_mapped) != VK_SUCCESS)
             return false;
         std::memset(omni_probe_mapped, 0, static_cast<std::size_t>(kProbeSize));
+        // Omni-GI probe grid cell table: 16^3 cells of (start, count).
+        constexpr VkDeviceSize kGridSize = sizeof(std::uint32_t) * 2 * 4096;
+        VkBufferCreateInfo grid_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        grid_info.size = kGridSize;
+        grid_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        grid_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(device, &grid_info, nullptr, &omni_grid_buffer) !=
+            VK_SUCCESS)
+            return false;
+        VkMemoryRequirements grid_req{};
+        vkGetBufferMemoryRequirements(device, omni_grid_buffer, &grid_req);
+        const auto grid_type = FindMemoryType(
+            grid_req.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (grid_type == UINT32_MAX) return false;
+        VkMemoryAllocateInfo grid_alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        grid_alloc.allocationSize = grid_req.size;
+        grid_alloc.memoryTypeIndex = grid_type;
+        if (vkAllocateMemory(device, &grid_alloc, nullptr,
+                             &omni_grid_memory) != VK_SUCCESS ||
+            vkBindBufferMemory(device, omni_grid_buffer, omni_grid_memory,
+                               0) != VK_SUCCESS)
+            return false;
+        if (vkMapMemory(device, omni_grid_memory, 0, kGridSize, 0,
+                        &omni_grid_mapped) != VK_SUCCESS)
+            return false;
+        std::memset(omni_grid_mapped, 0, static_cast<std::size_t>(kGridSize));
         omni_probes_dirty = true;
         return true;
     }
@@ -628,7 +760,8 @@ struct VulkanBackend::Impl {
                                 VkImageLayout initial_layout, VkImageLayout final_layout,
                                 VkRenderPass& out_render_pass,
                                 VkPipeline& out_pipeline, bool overlay = false,
-                                bool create_render_pass = true) noexcept {
+                                bool create_render_pass = true,
+                                bool albedo_attachment = false) noexcept {
         VkShaderModuleCreateInfo module_info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         module_info.codeSize = sizeof(kRoetriangle_vertSpv);
         module_info.pCode = kRoetriangle_vertSpv;
@@ -640,7 +773,11 @@ struct VulkanBackend::Impl {
             vkDestroyShaderModule(device, vertex_module, nullptr); return false;
         }
 
-        VkAttachmentDescription attachments[2]{};
+        // With albedo_attachment the scene pass writes material albedo
+        // as a second color attachment (index 1, depth moves to 2)
+        // for the Omni-GI composite; other passes keep color+depth
+        // and the shader's albedo output is discarded there.
+        VkAttachmentDescription attachments[3]{};
         attachments[0].format = color_format;
         attachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
         attachments[0].loadOp = load_op;
@@ -649,26 +786,43 @@ struct VulkanBackend::Impl {
         attachments[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         attachments[0].initialLayout = initial_layout;
         attachments[0].finalLayout = final_layout;
-        attachments[1].format = depth_format;
-        attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
-        attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        attachments[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        const std::uint32_t depth_index = albedo_attachment ? 2u : 1u;
+        if (albedo_attachment) {
+            attachments[1].format = VK_FORMAT_R8G8B8A8_UNORM;
+            attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
+            attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            attachments[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            attachments[1].finalLayout =
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+        auto& depth_attachment = attachments[depth_index];
+        depth_attachment.format = depth_format;
+        depth_attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+        depth_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        depth_attachment.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        depth_attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        depth_attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        depth_attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         const bool depth_readable =
             final_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        attachments[1].storeOp = depth_readable ? VK_ATTACHMENT_STORE_OP_STORE
-                                                : VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        attachments[1].finalLayout = depth_readable
+        depth_attachment.storeOp = depth_readable
+            ? VK_ATTACHMENT_STORE_OP_STORE
+            : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        depth_attachment.finalLayout = depth_readable
             ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
             : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        VkAttachmentReference color_ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-        VkAttachmentReference depth_ref{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+        VkAttachmentReference color_refs[2] = {
+            {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
+            {1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}};
+        VkAttachmentReference depth_ref{
+            depth_index, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
         VkSubpassDescription subpass{};
         subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        subpass.colorAttachmentCount = 1;
-        subpass.pColorAttachments = &color_ref;
+        subpass.colorAttachmentCount = albedo_attachment ? 2u : 1u;
+        subpass.pColorAttachments = color_refs;
         subpass.pDepthStencilAttachment = &depth_ref;
         VkSubpassDependency dependencies[2]{};
         dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
@@ -695,7 +849,7 @@ struct VulkanBackend::Impl {
                                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         VkRenderPassCreateInfo pass_info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-        pass_info.attachmentCount = 2;
+        pass_info.attachmentCount = albedo_attachment ? 3u : 2u;
         pass_info.pAttachments = attachments;
         pass_info.subpassCount = 1;
         pass_info.pSubpasses = &subpass;
@@ -757,9 +911,12 @@ struct VulkanBackend::Impl {
             blend_attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
             blend_attachment.alphaBlendOp = VK_BLEND_OP_ADD;
         }
+        VkPipelineColorBlendAttachmentState blend_attachments[2] = {
+            blend_attachment, blend_attachment};
+        if (albedo_attachment) blend_attachments[1].blendEnable = VK_FALSE;
         VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        blend.attachmentCount = 1;
-        blend.pAttachments = &blend_attachment;
+        blend.attachmentCount = albedo_attachment ? 2u : 1u;
+        blend.pAttachments = blend_attachments;
         const VkDynamicState dynamic_states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
         VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
         dynamic.dynamicStateCount = 2;
@@ -796,6 +953,9 @@ struct VulkanBackend::Impl {
             for (auto view : present_scene_views) if (view) vkDestroyImageView(device, view, nullptr);
             for (auto image : present_scene_images) if (image) vkDestroyImage(device, image, nullptr);
             for (auto memory : present_scene_memory) if (memory) vkFreeMemory(device, memory, nullptr);
+            for (auto view : present_albedo_views) if (view) vkDestroyImageView(device, view, nullptr);
+            for (auto image : present_albedo_images) if (image) vkDestroyImage(device, image, nullptr);
+            for (auto memory : present_albedo_memory) if (memory) vkFreeMemory(device, memory, nullptr);
             for (auto view : swapchain_views) if (view) vkDestroyImageView(device, view, nullptr);
             if (descriptor_pool) {
                 for (auto set : present_scene_descriptors)
@@ -808,6 +968,7 @@ struct VulkanBackend::Impl {
         swapchain_images.clear(); swapchain_views.clear(); swapchain_framebuffers.clear();
         present_depth_images.clear(); present_depth_memory.clear(); present_depth_views.clear();
         present_scene_images.clear(); present_scene_memory.clear(); present_scene_views.clear();
+        present_albedo_images.clear(); present_albedo_memory.clear(); present_albedo_views.clear();
         present_scene_framebuffers.clear(); present_composite_framebuffers.clear();
         present_overlay_after_composite_framebuffers.clear();
         present_scene_descriptors.clear();
@@ -877,7 +1038,8 @@ struct VulkanBackend::Impl {
                 !CreateGraphicsPipeline(format, VK_ATTACHMENT_LOAD_OP_CLEAR,
                                         VK_IMAGE_LAYOUT_UNDEFINED,
                                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                        present_scene_render_pass, present_scene_pipeline) ||
+                                        present_scene_render_pass, present_scene_pipeline,
+                                        false, true, true) ||
                 !CreatePostPipeline(format, VK_ATTACHMENT_LOAD_OP_CLEAR,
                                     VK_IMAGE_LAYOUT_UNDEFINED,
                                     VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
@@ -943,6 +1105,9 @@ struct VulkanBackend::Impl {
         present_scene_images.assign(image_count, VK_NULL_HANDLE);
         present_scene_memory.assign(image_count, VK_NULL_HANDLE);
         present_scene_views.assign(image_count, VK_NULL_HANDLE);
+        present_albedo_images.assign(image_count, VK_NULL_HANDLE);
+        present_albedo_memory.assign(image_count, VK_NULL_HANDLE);
+        present_albedo_views.assign(image_count, VK_NULL_HANDLE);
         present_scene_framebuffers.assign(image_count, VK_NULL_HANDLE);
         present_composite_framebuffers.assign(image_count, VK_NULL_HANDLE);
         present_overlay_after_composite_framebuffers.assign(image_count, VK_NULL_HANDLE);
@@ -1039,10 +1204,39 @@ struct VulkanBackend::Impl {
             if (vkCreateImageView(device, &scene_view, nullptr, &present_scene_views[i]) != VK_SUCCESS) {
                 DestroySwapchain(); return false;
             }
-            VkImageView scene_attachments[] = {present_scene_views[i], present_depth_views[i]};
+            // Material albedo image (Omni-GI composite, binding 5).
+            VkImageCreateInfo albedo = scene;
+            albedo.format = VK_FORMAT_R8G8B8A8_UNORM;
+            if (vkCreateImage(device, &albedo, nullptr, &present_albedo_images[i]) != VK_SUCCESS) {
+                DestroySwapchain(); return false;
+            }
+            VkMemoryRequirements albedo_req{};
+            vkGetImageMemoryRequirements(device, present_albedo_images[i], &albedo_req);
+            auto albedo_type = FindMemoryType(albedo_req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if (albedo_type == UINT32_MAX) albedo_type = FindMemoryType(albedo_req.memoryTypeBits, 0);
+            if (albedo_type == UINT32_MAX) { DestroySwapchain(); return false; }
+            VkMemoryAllocateInfo albedo_alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            albedo_alloc.allocationSize = albedo_req.size; albedo_alloc.memoryTypeIndex = albedo_type;
+            if (vkAllocateMemory(device, &albedo_alloc, nullptr, &present_albedo_memory[i]) != VK_SUCCESS ||
+                vkBindImageMemory(device, present_albedo_images[i], present_albedo_memory[i], 0) != VK_SUCCESS) {
+                DestroySwapchain(); return false;
+            }
+            VkImageViewCreateInfo albedo_view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            albedo_view.image = present_albedo_images[i];
+            albedo_view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            albedo_view.format = VK_FORMAT_R8G8B8A8_UNORM;
+            albedo_view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            albedo_view.subresourceRange.levelCount = 1;
+            albedo_view.subresourceRange.layerCount = 1;
+            if (vkCreateImageView(device, &albedo_view, nullptr, &present_albedo_views[i]) != VK_SUCCESS) {
+                DestroySwapchain(); return false;
+            }
+            VkImageView scene_attachments[] = {present_scene_views[i],
+                                               present_albedo_views[i],
+                                               present_depth_views[i]};
             VkFramebufferCreateInfo scene_fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
             scene_fb.renderPass = present_scene_render_pass;
-            scene_fb.attachmentCount = 2; scene_fb.pAttachments = scene_attachments;
+            scene_fb.attachmentCount = 3; scene_fb.pAttachments = scene_attachments;
             scene_fb.width = extent.width; scene_fb.height = extent.height; scene_fb.layers = 1;
             if (vkCreateFramebuffer(device, &scene_fb, nullptr, &present_scene_framebuffers[i]) != VK_SUCCESS) {
                 DestroySwapchain(); return false;
@@ -1080,12 +1274,18 @@ struct VulkanBackend::Impl {
             depth_image_info.imageView = present_depth_views[i];
             depth_image_info.sampler = depth_sampler;
             VkDescriptorBufferInfo vol_buffer_info{
-                post_ubo_buffer, 0, sizeof(float) * 52};
+                post_ubo_buffer, 0, sizeof(float) * 60};
             VkDescriptorBufferInfo probe_buffer_info{
                 omni_probe_buffer, 0,
                 sizeof(OmniGiGpuProbe) * kOmniGiMaxScreenProbes};
-            VkWriteDescriptorSet scene_writes[4]{};
-            for (int b = 0; b < 4; ++b)
+            VkDescriptorBufferInfo grid_buffer_info{
+                omni_grid_buffer, 0, sizeof(std::uint32_t) * 2 * 4096};
+            VkDescriptorImageInfo albedo_image_info{};
+            albedo_image_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            albedo_image_info.imageView = present_albedo_views[i];
+            albedo_image_info.sampler = texture_sampler;
+            VkWriteDescriptorSet scene_writes[6]{};
+            for (int b = 0; b < 6; ++b)
                 scene_writes[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             scene_writes[0].dstSet = present_scene_descriptors[i];
             scene_writes[0].dstBinding = 0;
@@ -1107,7 +1307,17 @@ struct VulkanBackend::Impl {
             scene_writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             scene_writes[3].descriptorCount = 1;
             scene_writes[3].pBufferInfo = &probe_buffer_info;
-            vkUpdateDescriptorSets(device, 4, scene_writes, 0, nullptr);
+            scene_writes[4].dstSet = present_scene_descriptors[i];
+            scene_writes[4].dstBinding = 4;
+            scene_writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            scene_writes[4].descriptorCount = 1;
+            scene_writes[4].pBufferInfo = &grid_buffer_info;
+            scene_writes[5].dstSet = present_scene_descriptors[i];
+            scene_writes[5].dstBinding = 5;
+            scene_writes[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            scene_writes[5].descriptorCount = 1;
+            scene_writes[5].pImageInfo = &albedo_image_info;
+            vkUpdateDescriptorSets(device, 6, scene_writes, 0, nullptr);
             VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
             if (vkCreateSemaphore(device, &sem, nullptr, &render_finished[i]) != VK_SUCCESS) {
                 DestroySwapchain(); return false;
@@ -1143,6 +1353,9 @@ struct VulkanBackend::Impl {
             if (bloom_scene_view) vkDestroyImageView(device, bloom_scene_view, nullptr);
             if (bloom_scene_image) vkDestroyImage(device, bloom_scene_image, nullptr);
             if (bloom_scene_memory) vkFreeMemory(device, bloom_scene_memory, nullptr);
+            if (bloom_albedo_view) vkDestroyImageView(device, bloom_albedo_view, nullptr);
+            if (bloom_albedo_image) vkDestroyImage(device, bloom_albedo_image, nullptr);
+            if (bloom_albedo_memory) vkFreeMemory(device, bloom_albedo_memory, nullptr);
             if (depth_view) vkDestroyImageView(device, depth_view, nullptr);
             if (depth_image) vkDestroyImage(device, depth_image, nullptr);
             if (depth_memory) vkFreeMemory(device, depth_memory, nullptr);
@@ -1162,6 +1375,8 @@ struct VulkanBackend::Impl {
         overlay_after_composite_framebuffer = VK_NULL_HANDLE;
         bloom_scene_view = VK_NULL_HANDLE; bloom_scene_image = VK_NULL_HANDLE;
         bloom_scene_memory = VK_NULL_HANDLE; bloom_scene_descriptor = VK_NULL_HANDLE;
+        bloom_albedo_view = VK_NULL_HANDLE; bloom_albedo_image = VK_NULL_HANDLE;
+        bloom_albedo_memory = VK_NULL_HANDLE;
         width = height = 0; has_contents = false; image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     }
 
@@ -1231,6 +1446,10 @@ struct VulkanBackend::Impl {
         if (device && omni_probe_memory) vkFreeMemory(device, omni_probe_memory, nullptr);
         omni_probe_buffer = VK_NULL_HANDLE; omni_probe_memory = VK_NULL_HANDLE;
         omni_probe_mapped = nullptr;
+        if (device && omni_grid_buffer) vkDestroyBuffer(device, omni_grid_buffer, nullptr);
+        if (device && omni_grid_memory) vkFreeMemory(device, omni_grid_memory, nullptr);
+        omni_grid_buffer = VK_NULL_HANDLE; omni_grid_memory = VK_NULL_HANDLE;
+        omni_grid_mapped = nullptr;
         if (device && post_ubo_buffer) vkDestroyBuffer(device, post_ubo_buffer, nullptr);
         if (device && post_ubo_memory) vkFreeMemory(device, post_ubo_memory, nullptr);
         post_ubo_buffer = VK_NULL_HANDLE; post_ubo_memory = VK_NULL_HANDLE;
@@ -1359,9 +1578,11 @@ struct PostProcessUniforms {
     float vol_misc[4];
     float vol_shadow[4];
     float omni_params[4];  // strength*tier, enabled, leak softness, count
-    float omni_params2[4]; // influence radius, 0, 0, 0
+    float omni_params2[4]; // influence radius, probe spacing, 0, 0
+    float omni_grid_origin[4]; // xyz origin, w cell size
+    float omni_grid_dims[4];   // xyz dims in cells, 0
 };
-static_assert(sizeof(PostProcessUniforms) == sizeof(float) * 52);
+static_assert(sizeof(PostProcessUniforms) == sizeof(float) * 60);
 struct CompositePushConstants {
     float params[4];
     float tonemap_params[4];
@@ -1574,10 +1795,11 @@ void record_bloom_offscreen(VkCommandBuffer command, void* opaque) {
     scene_pass.renderPass = c.scene_render_pass;
     scene_pass.framebuffer = c.scene_framebuffer;
     scene_pass.renderArea.extent = {c.width, c.height};
-    VkClearValue scene_clear[2]{};
+    VkClearValue scene_clear[3]{};
     scene_clear[0].color = c.clear;
-    scene_clear[1].depthStencil = {1.0f, 0};
-    scene_pass.clearValueCount = 2;
+    scene_clear[1].color = {{0.0f, 0.0f, 0.0f, 0.0f}}; // no albedo drawn
+    scene_clear[2].depthStencil = {1.0f, 0};
+    scene_pass.clearValueCount = 3;
     scene_pass.pClearValues = scene_clear;
     vkCmdBeginRenderPass(command, &scene_pass, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdSetViewport(command, 0, 1, &viewport);
@@ -1718,8 +1940,16 @@ void VulkanBackend::Impl::UpdatePostUniforms(const float* view_projection) noexc
     uniforms.omni_params[1] = omni_enabled ? 1.0f : 0.0f;
     uniforms.omni_params[2] = omni_settings.leak_softness;
     uniforms.omni_params[3] = static_cast<float>(omni_packed_count);
-    uniforms.omni_params2[0] =
-        std::max(3.0f, omni_settings.probe_spacing * 1.5f);
+    uniforms.omni_params2[0] = OmniGiInfluenceRadius(omni_settings);
+    uniforms.omni_params2[1] = omni_settings.probe_spacing;
+    uniforms.omni_grid_origin[0] = omni_grid_origin[0];
+    uniforms.omni_grid_origin[1] = omni_grid_origin[1];
+    uniforms.omni_grid_origin[2] = omni_grid_origin[2];
+    uniforms.omni_grid_origin[3] = omni_grid_cell_size;
+    uniforms.omni_grid_dims[0] = static_cast<float>(omni_grid_dims[0]);
+    uniforms.omni_grid_dims[1] = static_cast<float>(omni_grid_dims[1]);
+    uniforms.omni_grid_dims[2] = static_cast<float>(omni_grid_dims[2]);
+    uniforms.omni_grid_dims[3] = 0.0f;
     std::memcpy(post_ubo_mapped, &uniforms, sizeof(uniforms));
 }
 
@@ -1846,7 +2076,8 @@ bool VulkanBackend::Impl::InitializeDevice(VkSurfaceKHR surface) noexcept {
         !s.CreateGraphicsPipeline(VK_FORMAT_R8G8B8A8_UNORM, VK_ATTACHMENT_LOAD_OP_CLEAR,
                                   VK_IMAGE_LAYOUT_UNDEFINED,
                                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                  s.bloom_scene_render_pass, s.bloom_scene_pipeline) ||
+                                  s.bloom_scene_render_pass, s.bloom_scene_pipeline,
+                                  false, true, true) ||
         !s.CreatePostPipeline(VK_FORMAT_R8G8B8A8_UNORM, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
                               VK_IMAGE_LAYOUT_UNDEFINED,
                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -1941,7 +2172,7 @@ PresentResult VulkanBackend::PresentMeshes(const MeshDraw* draws, std::uint32_t 
         vkDeviceWaitIdle(s.device);
         if (!s.CreateSwapchain()) return PresentResult::NeedsRecreate;
     }
-    s.UpdateOmniGiAuto(draws, draw_count, pbr_settings_);
+    s.UpdateOmniGiAuto(draws, draw_count, pbr_settings_, view_projection);
     const bool composite_enabled = HasCompositeEffects(s.post_settings, s.OmniGiEnabled());
     // Validate draws before touching synchronization primitives.
     struct Item {
@@ -2011,16 +2242,23 @@ PresentResult VulkanBackend::PresentMeshes(const MeshDraw* draws, std::uint32_t 
     VkViewport viewport{0.0f, 0.0f, static_cast<float>(s.swapchain_extent.width),
                         static_cast<float>(s.swapchain_extent.height), 0.0f, 1.0f};
     VkRect2D scissor{{0, 0}, s.swapchain_extent};
-    VkClearValue clear_values[2]{};
+    // Scene pass with composite has 3 attachments (color, albedo,
+    // depth); direct/overlay passes have 2 (color, depth), so the
+    // depth clear sits at a different index per pass.
+    VkClearValue clear_values[3]{};
     clear_values[0].color = {{clear_r, clear_g, clear_b, 1.0f}};
-    clear_values[1].depthStencil = {1.0f, 0};
+    clear_values[1].color = {{0.0f, 0.0f, 0.0f, 0.0f}}; // no albedo drawn
+    clear_values[2].depthStencil = {1.0f, 0};
+    VkClearValue direct_clear[2]{};
+    direct_clear[0].color = {{clear_r, clear_g, clear_b, 1.0f}};
+    direct_clear[1].depthStencil = {1.0f, 0};
     VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     pass.renderPass = composite_enabled ? s.present_scene_render_pass : s.present_render_pass;
     pass.framebuffer = composite_enabled ? s.present_scene_framebuffers[image_index]
                                      : s.swapchain_framebuffers[image_index];
     pass.renderArea.extent = s.swapchain_extent;
-    pass.clearValueCount = 2;
-    pass.pClearValues = clear_values;
+    pass.clearValueCount = composite_enabled ? 3u : 2u;
+    pass.pClearValues = composite_enabled ? clear_values : direct_clear;
     vkCmdBeginRenderPass(command, &pass, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdSetViewport(command, 0, 1, &viewport);
     vkCmdSetScissor(command, 0, 1, &scissor);
@@ -2092,7 +2330,7 @@ PresentResult VulkanBackend::PresentMeshes(const MeshDraw* draws, std::uint32_t 
                 s.present_overlay_after_composite_framebuffers[image_index];
             overlay_pass.renderArea.extent = s.swapchain_extent;
             overlay_pass.clearValueCount = 2;
-            overlay_pass.pClearValues = clear_values;
+            overlay_pass.pClearValues = direct_clear;
             vkCmdBeginRenderPass(command, &overlay_pass, VK_SUBPASS_CONTENTS_INLINE);
             vkCmdSetViewport(command, 0, 1, &viewport);
             vkCmdSetScissor(command, 0, 1, &scissor);
@@ -2363,10 +2601,38 @@ bool VulkanBackend::CreateOffscreenTarget(std::uint32_t width, std::uint32_t hei
     if (vkCreateImageView(s.device, &scene_view, nullptr, &s.bloom_scene_view) != VK_SUCCESS) {
         s.DestroyTarget(); return false;
     }
-    VkImageView scene_attachments[] = {s.bloom_scene_view, s.depth_view};
+    // Material albedo image (Omni-GI composite, binding 5), same
+    // shape as the scene color image.
+    if (vkCreateImage(s.device, &scene_info, nullptr, &s.bloom_albedo_image) != VK_SUCCESS) {
+        s.DestroyTarget(); return false;
+    }
+    VkMemoryRequirements albedo_req{};
+    vkGetImageMemoryRequirements(s.device, s.bloom_albedo_image, &albedo_req);
+    auto albedo_type = s.FindMemoryType(albedo_req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (albedo_type == UINT32_MAX) albedo_type = s.FindMemoryType(albedo_req.memoryTypeBits, 0);
+    if (albedo_type == UINT32_MAX) { s.DestroyTarget(); return false; }
+    VkMemoryAllocateInfo albedo_alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    albedo_alloc.allocationSize = albedo_req.size;
+    albedo_alloc.memoryTypeIndex = albedo_type;
+    if (vkAllocateMemory(s.device, &albedo_alloc, nullptr, &s.bloom_albedo_memory) != VK_SUCCESS ||
+        vkBindImageMemory(s.device, s.bloom_albedo_image, s.bloom_albedo_memory, 0) != VK_SUCCESS) {
+        s.DestroyTarget(); return false;
+    }
+    VkImageViewCreateInfo albedo_view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    albedo_view.image = s.bloom_albedo_image;
+    albedo_view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    albedo_view.format = VK_FORMAT_R8G8B8A8_UNORM;
+    albedo_view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    albedo_view.subresourceRange.levelCount = 1;
+    albedo_view.subresourceRange.layerCount = 1;
+    if (vkCreateImageView(s.device, &albedo_view, nullptr, &s.bloom_albedo_view) != VK_SUCCESS) {
+        s.DestroyTarget(); return false;
+    }
+    VkImageView scene_attachments[] = {s.bloom_scene_view, s.bloom_albedo_view,
+                                       s.depth_view};
     VkFramebufferCreateInfo scene_fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
     scene_fb.renderPass = s.bloom_scene_render_pass;
-    scene_fb.attachmentCount = 2;
+    scene_fb.attachmentCount = 3;
     scene_fb.pAttachments = scene_attachments;
     scene_fb.width = width;
     scene_fb.height = height;
@@ -2413,12 +2679,18 @@ bool VulkanBackend::CreateOffscreenTarget(std::uint32_t width, std::uint32_t hei
     depth_image_info.imageView = s.depth_view;
     depth_image_info.sampler = s.depth_sampler;
     VkDescriptorBufferInfo vol_buffer_info{s.post_ubo_buffer, 0,
-                                           sizeof(float) * 52};
+                                           sizeof(float) * 60};
     VkDescriptorBufferInfo probe_buffer_info{
         s.omni_probe_buffer, 0,
         sizeof(OmniGiGpuProbe) * kOmniGiMaxScreenProbes};
-    VkWriteDescriptorSet scene_writes[4]{};
-    for (int b = 0; b < 4; ++b)
+    VkDescriptorBufferInfo grid_buffer_info{
+        s.omni_grid_buffer, 0, sizeof(std::uint32_t) * 2 * 4096};
+    VkDescriptorImageInfo albedo_image_info{};
+    albedo_image_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    albedo_image_info.imageView = s.bloom_albedo_view;
+    albedo_image_info.sampler = s.texture_sampler;
+    VkWriteDescriptorSet scene_writes[6]{};
+    for (int b = 0; b < 6; ++b)
         scene_writes[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     scene_writes[0].dstSet = s.bloom_scene_descriptor;
     scene_writes[0].dstBinding = 0;
@@ -2440,7 +2712,17 @@ bool VulkanBackend::CreateOffscreenTarget(std::uint32_t width, std::uint32_t hei
     scene_writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     scene_writes[3].descriptorCount = 1;
     scene_writes[3].pBufferInfo = &probe_buffer_info;
-    vkUpdateDescriptorSets(s.device, 4, scene_writes, 0, nullptr);
+    scene_writes[4].dstSet = s.bloom_scene_descriptor;
+    scene_writes[4].dstBinding = 4;
+    scene_writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    scene_writes[4].descriptorCount = 1;
+    scene_writes[4].pBufferInfo = &grid_buffer_info;
+    scene_writes[5].dstSet = s.bloom_scene_descriptor;
+    scene_writes[5].dstBinding = 5;
+    scene_writes[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    scene_writes[5].descriptorCount = 1;
+    scene_writes[5].pImageInfo = &albedo_image_info;
+    vkUpdateDescriptorSets(s.device, 6, scene_writes, 0, nullptr);
     s.width = width; s.height = height;
     return true;
 }
@@ -2564,6 +2846,37 @@ MeshHandle VulkanBackend::CreateMesh(const MeshVertex* vertices, std::uint32_t v
     for (int c = 0; c < 3; ++c)
         slot.average_color[c] =
             static_cast<float>(color_sum[c] / vertex_count);
+    // Retain a stride-sampled triangle subset for Omni-GI exact
+    // queries (cap 1024 per mesh; allocation failure just leaves the
+    // bounding-box fallback in place).
+    slot.gi_triangles.clear();
+    try {
+        const std::uint32_t triangle_count = index_count / 3;
+        const std::uint32_t keep = std::min(triangle_count, 1024u);
+        slot.gi_triangles.reserve(keep);
+        for (std::uint32_t i = 0; i < keep; ++i) {
+            const std::uint32_t tri_index =
+                triangle_count <= keep
+                    ? i
+                    : static_cast<std::uint32_t>(
+                          (static_cast<std::uint64_t>(i) * triangle_count) /
+                          keep);
+            std::remove_reference_t<decltype(slot)>::GiTriangle tri{};
+            std::array<double, 3> tri_color{0.0, 0.0, 0.0};
+            for (int corner = 0; corner < 3; ++corner) {
+                const MeshVertex& v = vertices[indices[tri_index * 3 + corner]];
+                tri.vertices[corner] = {v.x, v.y, v.z};
+                tri_color[0] += v.r;
+                tri_color[1] += v.g;
+                tri_color[2] += v.b;
+            }
+            for (int c = 0; c < 3; ++c)
+                tri.color[c] = static_cast<float>(tri_color[c] / 3.0);
+            slot.gi_triangles.push_back(tri);
+        }
+    } catch (...) {
+        slot.gi_triangles.clear();
+    }
     return {slot_index, slot.generation};
 }
 
@@ -2581,6 +2894,7 @@ bool VulkanBackend::DestroyMesh(MeshHandle mesh) noexcept {
     slot.vertex_buffer = slot.index_buffer = VK_NULL_HANDLE;
     slot.vertex_memory = slot.index_memory = VK_NULL_HANDLE;
     slot.vertex_count = slot.index_count = 0; slot.alive = false;
+    slot.gi_triangles.clear();
     ++slot.generation; if (slot.generation == 0) ++slot.generation;
     s.free_meshes.push_back(mesh.index);
     return true;
@@ -2830,7 +3144,7 @@ bool VulkanBackend::RenderIndexedMeshes(const MeshDraw* draws, std::uint32_t dra
         if (!std::isfinite(view_projection[i])) return false;
 
     auto& s = *impl_;
-    s.UpdateOmniGiAuto(draws, draw_count, pbr_settings_);
+    s.UpdateOmniGiAuto(draws, draw_count, pbr_settings_, view_projection);
     const bool composite_enabled = HasCompositeEffects(s.post_settings, s.OmniGiEnabled());
     if (composite_enabled && (!s.bloom_scene_framebuffer || !s.bloom_composite_framebuffer ||
                           !s.overlay_after_composite_framebuffer ||

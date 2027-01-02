@@ -28,6 +28,11 @@ layout(set = 1, binding = 0) uniform PostProcessUniforms {
 } post;
 
 layout(location = 0) out vec4 outColor;
+// Material albedo for the Omni-GI composite (second attachment of
+// the scene render pass; discarded in passes without it). Alpha 1
+// marks a drawn surface; cleared sky keeps alpha 0 so the
+// composite knows to fall back to its albedo estimate.
+layout(location = 1) out vec4 outAlbedo;
 
 // ACES filmic approximation (Narkowicz fit). Must match the CPU reference
 // in engine/renderer/include/roe_tonemap.h, which the tests pin down.
@@ -145,4 +150,5 @@ void main() {
         shaded = acesFilm(shaded * drawData.tonemapParams.x);
     }
     outColor = vec4(shaded, drawData.baseColor.a * texel.a);
+    outAlbedo = vec4(clamp(albedo, vec3(0.0), vec3(1.0)), 1.0);
 }

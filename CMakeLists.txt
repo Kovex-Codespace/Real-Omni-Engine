@@ -518,4 +518,11 @@ if(BUILD_TESTING)
  target_link_libraries(roe_omni_gi_auto_tests PRIVATE ROE::Renderer)
  target_compile_features(roe_omni_gi_auto_tests PRIVATE cxx_std_20)
  add_test(NAME roe_omni_gi_auto_tests COMMAND roe_omni_gi_auto_tests)
+
+ # Omni-GI quality (v0.8): directional bounce, six axis wall distances,
+ # multi-bounce feedback under the same budgets.
+ add_executable(roe_omni_gi_quality_tests engine/tests/omni_gi_quality_tests.cpp)
+ target_link_libraries(roe_omni_gi_quality_tests PRIVATE ROE::Renderer)
+ target_compile_features(roe_omni_gi_quality_tests PRIVATE cxx_std_20)
+ add_test(NAME roe_omni_gi_quality_tests COMMAND roe_omni_gi_quality_tests)
 endif()
