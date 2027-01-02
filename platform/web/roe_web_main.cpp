@@ -392,8 +392,20 @@ void StepPlay(Player& player) {
         player.restart_requested = false;
         std::string error;
         player.play.Stop();
-        if (!StartPlay(player, error))
+        if (!StartPlay(player, error)) {
             SetStatus("ROE Web: restart failed: " + error);
+        } else {
+            // StartPlay only resets the shown-text record; the draws
+            // and status still carry the finished game's WIN/score.
+            // Rebuild both from the authored document.
+            player.draws = roe::BuildMetalSceneDraws(
+                player.document, player.entities, ROE_WEB_PROJECT_ROOT);
+            if (!UploadDraws(player, error))
+                SetStatus("ROE Web: " + error);
+            else
+                SetStatus("ROE Web: WASD move, Space jump, R restart, "
+                          "drag to orbit, wheel to zoom");
+        }
         return;
     }
     if (dt <= 0.0f) return;
@@ -458,6 +470,17 @@ EM_BOOL OnKey(int event_type, const EmscriptenKeyboardEvent* event,
     if (slot) *slot = down;
     // Game keys must not scroll the page.
     return (slot || code == "KeyR") ? EM_TRUE : EM_FALSE;
+}
+
+// Losing focus while a key is held never delivers its keyup, so the
+// player would keep moving on return. Drop every held input on blur.
+EM_BOOL OnBlur(int, const EmscriptenFocusEvent*, void* user_data) {
+    Player& player = *static_cast<Player*>(user_data);
+    player.key_forward = player.key_back = player.key_left = false;
+    player.key_right = player.key_jump = false;
+    player.dragging = false;
+    std::printf("ROE Web: blur, held input cleared\n");
+    return EM_TRUE;
 }
 
 EM_BOOL OnMouse(int event_type, const EmscriptenMouseEvent* event,
@@ -676,6 +699,8 @@ int main(int argc, char** argv) {
                                     &player, EM_FALSE, OnKey);
     emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW,
                                   &player, EM_FALSE, OnKey);
+    emscripten_set_blur_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW,
+                                 &player, EM_FALSE, OnBlur);
     emscripten_set_mousedown_callback("#canvas", &player, EM_FALSE,
                                       OnMouse);
     emscripten_set_mouseup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW,

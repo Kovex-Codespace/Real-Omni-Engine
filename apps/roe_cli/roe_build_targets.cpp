@@ -471,7 +471,10 @@ bool Web(const fs::path& root,const std::string& name,const std::string& scene,s
    "const tag='<script src=\"roe_game.js\"></script>';\n"
    "if(!html.includes(tag)) throw new Error('index.html has no roe_game.js tag');\n"
    "const safe=js.replaceAll('</script','<\\\\/script');\n"
-   "await writeFile('game.html',html.replace(tag,'<script>\\n'+safe+'\\n</script>'));\n"
+   // A replacer function, not a replacement string: the wasm JS is
+   // full of $ sequences ($&, $', $$) that String.replace would
+   // expand and corrupt.
+   "await writeFile('game.html',html.replace(tag,()=>'<script>\\n'+safe+'\\n</script>'));\n"
    "console.log('game.html written');\n",e))return false;
  std::string cmake=
    "cmake_minimum_required(VERSION 3.20)\nproject(roe_game CXX)\nset(CMAKE_CXX_STANDARD 20)\n"

@@ -144,6 +144,9 @@ int main(){
             "\"Scripts/game.omni\""));
  assert(Has(base/"out/web/CMakeLists.txt","generated/roe_web_scripts.cpp"));
  assert(Has(base/"out/web/pack-single.mjs","game.html"));
+ // Replacer function: a replacement string would expand $ sequences
+ // in the wasm JS and corrupt the single file.
+ assert(Has(base/"out/web/pack-single.mjs","replace(tag,()=>"));
  assert(Has(base/"out/web/CMakeLists.txt","platform/web/roe_web_main.cpp"));
  assert(Has(base/"out/web/CMakeLists.txt","ROE_WEB_ENTRY_SCENE=\"/game/Scenes/Main.rsc\""));
  assert(Has(base/"out/web/CMakeLists.txt","-sMIN_WEBGL_VERSION=2"));
