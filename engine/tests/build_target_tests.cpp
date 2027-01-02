@@ -25,6 +25,9 @@ int main(){
  fs::path base=fs::temp_directory_path()/"roe-build-target-tests";
  std::error_code ec; fs::remove_all(base,ec);
  fs::create_directories(base/"game/Scenes"); fs::create_directories(base/"game/Assets");
+ fs::create_directories(base/"game/Scripts");
+ {std::ofstream(base/"game/Scripts/game.omni")
+   <<"on update:\n    log \"tick\"\n";}
  {std::ofstream(base/"game/project.roe")
    <<"{\"name\":\"PinPush\",\"startScene\":\"Scenes/Main.rsc\"}\n";}
  {std::ofstream(base/"game/Scenes/Main.rsc")<<"{}\n";}
@@ -91,11 +94,23 @@ int main(){
             "Java_com_roe_pinpush_MainActivity_nativeStart"));
  assert(Has(base/"out/android/app/build.gradle","keystore.properties"));
  assert(Has(base/"out/android/app/build.gradle","abiFilters 'arm64-v8a'"));
- // Web: Node.js 26 tooling, dependency-free server, preloaded game files,
- // and the engine's own WebGL2 wasm player rendering the entry scene.
+ // Web: Node.js 26 tooling, dependency-free server, embedded game
+ // files, and the engine's own WebGL2 wasm player playing the entry
+ // scene (physics/scripts/input through PlaySession). Scripts are
+ // transpiled at export time and registered statically; the single
+ // file pack inlines everything into one game.html.
  assert(fs::exists(base/"out/web/index.html"));
  assert(Has(base/"out/web/CMakeLists.txt","roe_game"));
- assert(Has(base/"out/web/CMakeLists.txt","--preload-file"));
+ assert(Has(base/"out/web/CMakeLists.txt","--embed-file"));
+ assert(Has(base/"out/web/CMakeLists.txt","-sSINGLE_FILE=1"));
+ assert(Has(base/"out/web/CMakeLists.txt","-fexceptions"));
+ assert(fs::exists(base/"out/web/generated/Scripts_game_omni.cpp"));
+ assert(Has(base/"out/web/generated/roe_web_scripts.cpp",
+            "RegisterStaticPlayScript"));
+ assert(Has(base/"out/web/generated/roe_web_scripts.cpp",
+            "\"Scripts/game.omni\""));
+ assert(Has(base/"out/web/CMakeLists.txt","generated/roe_web_scripts.cpp"));
+ assert(Has(base/"out/web/pack-single.mjs","game.html"));
  assert(Has(base/"out/web/CMakeLists.txt","platform/web/roe_web_main.cpp"));
  assert(Has(base/"out/web/CMakeLists.txt","ROE_WEB_ENTRY_SCENE=\"/game/Scenes/Main.rsc\""));
  assert(Has(base/"out/web/CMakeLists.txt","-sMIN_WEBGL_VERSION=2"));

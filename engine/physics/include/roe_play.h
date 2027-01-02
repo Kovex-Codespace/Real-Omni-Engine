@@ -63,6 +63,17 @@ struct PlayInput {
     }
 };
 
+// Register entry generated for a transpiled .omni script
+// (RoeOmniRegister_<stem> in the generated C++): host is the
+// omni::Host to attach to, owner is the scene object carrying it.
+using PlayScriptRegisterFn = void (*)(void* host, const char* owner);
+// Statically compiled-in script for a project-relative reference such
+// as "Scripts/game.omni". Registered scripts win over dynamic
+// compilation, so an exported player runs exactly the script it was
+// built with. Register before PlaySession::Start.
+void RegisterStaticPlayScript(const std::string& reference,
+                              PlayScriptRegisterFn register_fn);
+
 struct PlayBodyPosition {
     std::uint64_t object_id = 0;
     Vec3 local_position{}; // parent-local, as stored in the document

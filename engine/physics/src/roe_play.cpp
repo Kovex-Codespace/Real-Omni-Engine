@@ -192,7 +192,37 @@ omni::KeyState KeysFor(const PlayInput& input, const PlayInput& previous) {
     }
     return keys;
 }
+// Reference shape only (relative .omni, no escape). Static scripts do
+// not need the file on disk; dynamic ones resolve it fully below.
+bool ValidScriptReference(const std::string& reference, std::string& error) {
+    namespace fs = std::filesystem;
+    const fs::path ref(reference);
+    if (reference.empty() || ref.is_absolute() || ref.has_root_name() ||
+        ref.extension() != ".omni") {
+        error = "script reference must be a relative .omni path inside the "
+                "project: " +
+                reference;
+        return false;
+    }
+    for (const auto& part : ref) {
+        if (part == "..") {
+            error = "script reference escapes the project: " + reference;
+            return false;
+        }
+    }
+    return true;
+}
+
+std::map<std::string, PlayScriptRegisterFn>& StaticPlayScripts() {
+    static std::map<std::string, PlayScriptRegisterFn> scripts;
+    return scripts;
+}
 } // namespace
+
+void RegisterStaticPlayScript(const std::string& reference,
+                              PlayScriptRegisterFn register_fn) {
+    if (register_fn) StaticPlayScripts()[reference] = register_fn;
+}
 
 bool PlaySession::Start(const SceneDocument& document,
                         std::uint64_t input_target_id, std::string& error) {
@@ -246,30 +276,6 @@ bool PlaySession::LoadScripts(const std::string& project_root,
     has_scripts_ = !attachments.empty();
     if (!has_scripts_) return true;
 
-#ifndef ROE_PLAY_POSIX
-    error = "Play scripts need dynamic C++ compilation, which this "
-            "platform build does not support yet (Linux/macOS first)";
-    return false;
-#else
-    const std::string include_dir = FindOmniInclude(project_root);
-    if (include_dir.empty()) {
-        error = "Play scripts need the engine scripting header "
-                "(set ROE_OMNI_INCLUDE to engine/scripting/include)";
-        return false;
-    }
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    fs::path temp = fs::temp_directory_path(ec);
-    if (ec) temp = "/tmp";
-    std::string pattern = (temp / "roe-play-scripts-XXXXXX").string();
-    std::vector<char> pattern_buffer(pattern.begin(), pattern.end());
-    pattern_buffer.push_back('\0');
-    if (!mkdtemp(pattern_buffer.data())) {
-        error = "could not create a temporary folder for Play scripts";
-        return false;
-    }
-    script_temp_dir_ = pattern_buffer.data();
-
     host_ = omni::Host{};
     SyncDocumentToHost();
     // Player facing: scripts push forward; the proof game faces +X.
@@ -295,8 +301,62 @@ bool PlaySession::LoadScripts(const std::string& project_root,
         return true;
     });
 
+    // Dynamic compilation setup is lazy: an exported player whose
+    // scripts are all registered statically (Web) never needs a
+    // compiler, a temp folder, or the scripting header on disk.
+    bool dynamic_ready = false;
+    std::string include_dir;
+    auto prepare_dynamic = [&]() -> bool {
+#ifndef ROE_PLAY_POSIX
+        (void)dynamic_ready;
+        (void)include_dir;
+        error = "Play scripts need dynamic C++ compilation, which this "
+                "platform build does not support yet (Linux/macOS first); "
+                "exported players register scripts statically instead";
+        return false;
+#else
+        if (dynamic_ready) return true;
+        include_dir = FindOmniInclude(project_root);
+        if (include_dir.empty()) {
+            error = "Play scripts need the engine scripting header "
+                    "(set ROE_OMNI_INCLUDE to engine/scripting/include)";
+            return false;
+        }
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        fs::path temp = fs::temp_directory_path(ec);
+        if (ec) temp = "/tmp";
+        std::string pattern = (temp / "roe-play-scripts-XXXXXX").string();
+        std::vector<char> pattern_buffer(pattern.begin(), pattern.end());
+        pattern_buffer.push_back('\0');
+        if (!mkdtemp(pattern_buffer.data())) {
+            error = "could not create a temporary folder for Play scripts";
+            return false;
+        }
+        script_temp_dir_ = pattern_buffer.data();
+        dynamic_ready = true;
+        return true;
+#endif
+    };
+
     for (std::size_t i = 0; i < attachments.size(); ++i) {
         const auto& attachment = attachments[i];
+        if (!ValidScriptReference(attachment.reference, error))
+            return false;
+        const auto static_it =
+            StaticPlayScripts().find(attachment.reference);
+        if (static_it != StaticPlayScripts().end()) {
+            try {
+                static_it->second(&host_, attachment.owner.c_str());
+            } catch (const omni::OmniError& e) {
+                error = attachment.reference + " line " +
+                        std::to_string(e.line) + ": " + e.what();
+                return false;
+            }
+            continue;
+        }
+        if (!prepare_dynamic()) return false;
+#ifdef ROE_PLAY_POSIX
         std::string script_path;
         if (!ResolveScriptPath(project_root, attachment.reference,
                                script_path, error))
@@ -313,6 +373,7 @@ bool PlaySession::LoadScripts(const std::string& project_root,
                     std::to_string(result.error_line) + ": " + result.error;
             return false;
         }
+        namespace fs = std::filesystem;
         const std::string cpp_path =
             (fs::path(script_temp_dir_) / (stem + ".cpp")).string();
         const std::string library_path =
@@ -360,6 +421,7 @@ bool PlaySession::LoadScripts(const std::string& project_root,
                     std::to_string(e.line) + ": " + e.what();
             return false;
         }
+#endif
     }
     try {
         host_.Start();
@@ -369,7 +431,6 @@ bool PlaySession::LoadScripts(const std::string& project_root,
     }
     SyncHostToDocumentAndPhysics();
     return true;
-#endif
 }
 
 void PlaySession::SyncDocumentToHost() {
