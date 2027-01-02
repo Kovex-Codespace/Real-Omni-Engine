@@ -28,7 +28,7 @@ layout(set = 0, binding = 2) uniform PostProcessUniforms {
     vec4 volShadow;
     // omniParams: x = strength * tier scale, y = enabled,
     //             z = leak softness, w = packed probe count
-    // omniParams2: x = influence radius in world units
+    // omniParams2: x = influence radius, y = probe spacing
     // omniGridOrigin: xyz = grid origin, w = cell size (= radius)
     // omniGridDims: xyz = grid dimensions in cells
     vec4 omniParams;
@@ -298,18 +298,35 @@ vec3 applyOmniGi(vec3 base, vec3 worldPos, vec3 normal,
             float cosine = dot(normal, -delta) / dist;
             facing = 0.25 + 0.75 * clamp(cosine * 0.5 + 0.5, 0.0, 1.0);
         }
-        // Smootherstep window over softened falloff, mirroring
-        // OmniGiProbeWeight: half the old peak at the probe, same
-        // mid-field, wider far field, so probes blend smoothly.
+        // Smootherstep window over softened falloff times the
+        // locality factor, mirroring OmniGiProbeWeight: nearest
+        // probes lead so the field keeps its near-to-far gradient
+        // instead of washing flat, window still blends smoothly.
         float smoothWindow = window * window * (3.0 - 2.0 * window);
         float weight = smoothWindow * leak * facing * confidence /
-                       (0.5 + distSq);
+                       (0.5 + distSq) / (0.7 + 0.3 * distSq);
         weightSum += weight;
         vec3 directional = max(probe.colorWall.rgb +
                                    normal.x * probe.gradientX.rgb +
                                    normal.y * probe.gradientY.rgb +
                                    normal.z * probe.gradientZ.rgb,
                                vec3(0.0));
+        // Spatial gradient, mirroring EvaluateOmniGiProbeAt: the
+        // packed gradient is pre-windowed by 0.75, so the CPU rate
+        // 0.45 becomes 0.6 here. Offset clamped to one spacing;
+        // adjustment capped so it shapes, never invents light.
+        float spacing = max(post.omniParams2.y, 0.05);
+        vec3 offset = delta;
+        float offsetLength = length(offset);
+        if (offsetLength > spacing)
+            offset *= spacing / offsetLength;
+        vec3 growth = (probe.gradientX.rgb * offset.x +
+                       probe.gradientY.rgb * offset.y +
+                       probe.gradientZ.rgb * offset.z) / spacing;
+        vec3 cap = 0.6 * directional + vec3(0.05);
+        directional = max(directional +
+                              clamp(0.6 * growth, -cap, cap),
+                          vec3(0.0));
         // Grounding, mirroring OmniGiDirectionalOcclusion on CPU:
         // a wall close beside the point blocks part of the
         // hemisphere, so corners and object feet receive less
@@ -341,9 +358,9 @@ vec3 applyOmniGi(vec3 base, vec3 worldPos, vec3 normal,
     }
     if (weightSum <= 0.0) return base;
     vec3 indirect = colorSum / weightSum;
-    // Coverage divisor 0.6 mirrors the CPU composite (was 1.5, which
-    // faded the bounce out across most of a room).
-    float coverage = clamp(weightSum / 0.6, 0.0, 1.0);
+    // Coverage divisor 0.95 mirrors the CPU composite (0.6
+    // saturated across a room and erased the gradient).
+    float coverage = clamp(weightSum / 0.95, 0.0, 1.0);
     float confidence = clamp(confidenceSum / weightSum, 0.0, 1.0) * coverage;
     // True material albedo from the scene pass when available
     // (alpha 1): bounce scales by albedo exactly, so a dark

@@ -1578,7 +1578,7 @@ struct PostProcessUniforms {
     float vol_misc[4];
     float vol_shadow[4];
     float omni_params[4];  // strength*tier, enabled, leak softness, count
-    float omni_params2[4]; // influence radius, 0, 0, 0
+    float omni_params2[4]; // influence radius, probe spacing, 0, 0
     float omni_grid_origin[4]; // xyz origin, w cell size
     float omni_grid_dims[4];   // xyz dims in cells, 0
 };
@@ -1941,6 +1941,7 @@ void VulkanBackend::Impl::UpdatePostUniforms(const float* view_projection) noexc
     uniforms.omni_params[2] = omni_settings.leak_softness;
     uniforms.omni_params[3] = static_cast<float>(omni_packed_count);
     uniforms.omni_params2[0] = OmniGiInfluenceRadius(omni_settings);
+    uniforms.omni_params2[1] = omni_settings.probe_spacing;
     uniforms.omni_grid_origin[0] = omni_grid_origin[0];
     uniforms.omni_grid_origin[1] = omni_grid_origin[1];
     uniforms.omni_grid_origin[2] = omni_grid_origin[2];

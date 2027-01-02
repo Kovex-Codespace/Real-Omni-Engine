@@ -30,15 +30,16 @@ inline constexpr std::size_t kOmniGiMaxScreenProbes = 256;
 
 // Strength multiplier per quality tier: Recommended is the natural
 // look, High is visibly richer, Off is exactly zero (bit-identical
-// output). Raised in the third quality pass: at 1.0/1.5 the bounce
-// passed every numeric test yet was barely visible on a dark floor,
-// because the composite also scaled by coverage and by the (dark)
-// base color. The albedo estimate and coverage were fixed alongside;
-// these scales are the remaining tier difference.
+// output). Raised in the third quality pass (bounce invisible on a
+// dark floor), then eased back in the seventh: with true albedo,
+// spatial gradient and locality in place, 1.35/2.1 saturated the
+// back wall to a uniform pink and erased the gradient the field
+// carries. 1.15/1.8 keeps the bounce clearly visible with its
+// near-to-far falloff intact.
 inline constexpr float OmniGiTierStrengthScale(OmniGiQuality quality) noexcept {
     switch (quality) {
-        case OmniGiQuality::High: return 2.1f;
-        case OmniGiQuality::Recommended: return 1.35f;
+        case OmniGiQuality::High: return 1.8f;
+        case OmniGiQuality::Recommended: return 1.15f;
         case OmniGiQuality::Off: return 0.0f;
     }
     return 0.0f;

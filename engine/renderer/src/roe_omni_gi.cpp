@@ -121,6 +121,49 @@ OmniGiColor EvaluateOmniGiProbe(const OmniGiProbe& probe,
     return result;
 }
 
+OmniGiColor EvaluateOmniGiProbeAt(const OmniGiProbe& probe,
+                                  const OmniGiVec3& point,
+                                  const OmniGiVec3& normal,
+                                  float probe_spacing) noexcept {
+    OmniGiColor result = EvaluateOmniGiProbe(probe, normal);
+    const float spacing =
+        Finite(probe_spacing) && probe_spacing > 0.05f ? probe_spacing
+                                                        : 1.0f;
+    OmniGiVec3 offset{};
+    float offset_sq = 0.0f;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (!Finite(point[axis]) || !Finite(probe.position[axis]))
+            return result;
+        offset[axis] = point[axis] - probe.position[axis];
+        offset_sq += offset[axis] * offset[axis];
+    }
+    const float offset_length = std::sqrt(offset_sq);
+    if (offset_length > spacing) {
+        const float scale = spacing / offset_length;
+        for (int axis = 0; axis < 3; ++axis) offset[axis] *= scale;
+    }
+    // Spatial growth rate: the directional gradient is color per
+    // unit direction; over one spacing toward the source the field
+    // grows by a fraction of it. 0.45 was tuned on the color room:
+    // back-wall near/far contrast and box-front left/right both
+    // rise while the mean stays put (the term is antisymmetric
+    // around each probe, so it redistributes, not adds).
+    constexpr float kSpatialGradientRate = 0.45f;
+    for (int c = 0; c < 3; ++c) {
+        float growth = 0.0f;
+        for (int axis = 0; axis < 3; ++axis) {
+            const float gradient = probe.gradient[axis][c];
+            if (Finite(gradient))
+                growth += gradient * offset[axis] / spacing;
+        }
+        const float cap = 0.6f * result[c] + 0.05f;
+        result[c] = std::max(
+            0.0f, result[c] + std::clamp(kSpatialGradientRate * growth,
+                                         -cap, cap));
+    }
+    return result;
+}
+
 float OmniGiLeakFactor(const OmniGiProbe& probe, const OmniGiVec3& point,
                        float leak_softness) noexcept {
     const float softness = std::max(0.01f, leak_softness);
@@ -382,7 +425,9 @@ IndirectLightSample SampleCore(const std::vector<OmniGiProbe>& probes,
         if (weight <= 0.0f) continue;
         weight_sum += weight;
         const OmniGiColor directional =
-            has_normal ? EvaluateOmniGiProbe(probe, normal) : probe.color;
+            has_normal ? EvaluateOmniGiProbeAt(probe, point, normal,
+                                               settings.probe_spacing)
+                       : probe.color;
         // Grounding: nearby walls block part of the hemisphere, so
         // corners and object feet receive less bounce than open
         // floor. Applied to the color, not the weight (weight is

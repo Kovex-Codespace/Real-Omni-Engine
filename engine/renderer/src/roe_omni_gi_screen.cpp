@@ -184,7 +184,9 @@ OmniGiColor ApplyCore(const OmniGiColor& base,
         if (weight <= 0.0f) continue;
         weight_sum += weight;
         const OmniGiColor directional =
-            has_normal ? EvaluateOmniGiProbe(probe, world_normal)
+            has_normal ? EvaluateOmniGiProbeAt(probe, world_position,
+                                               world_normal,
+                                               settings.probe_spacing)
                        : probe.color;
         // Grounding (mirrored in the Vulkan composite): nearby
         // walls block part of the hemisphere, so corners and the
@@ -204,11 +206,13 @@ OmniGiColor ApplyCore(const OmniGiColor& base,
     // Coverage: sparse/far probes trust less, a surrounded point trusts
     // fully. This is what fades indirect light out with distance. The
     // divisor was 1.5, which kept coverage low across most of a room
-    // and made the bounce invisible
-    // away from probes; 0.6 reaches full trust at a normal probe
-    // spacing while still fading out in truly sparse areas.
+    // and made the bounce invisible away from probes; 0.6 then
+    // saturated coverage across the whole room, erasing the
+    // near-to-far gradient (seventh quality pass). 0.95 keeps full
+    // trust near probes while the far side of a room and the corners
+    // fall off naturally.
     const float coverage =
-        Clamp01(static_cast<float>(weight_sum) / 0.6f);
+        Clamp01(static_cast<float>(weight_sum) / 0.95f);
     sample.confidence =
         Clamp01(static_cast<float>(confidence_sum / weight_sum)) * coverage;
     sample.valid = sample.confidence > 0.0f;

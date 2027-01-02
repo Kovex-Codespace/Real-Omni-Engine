@@ -62,20 +62,26 @@ inline constexpr OmniGiSettings DefaultOmniGiSettings(bool fast_test_profile,
     return settings;
 }
 
-// Probe interpolation weight (fifth quality pass): smootherstep
-// window over a softened inverse-distance falloff. The old
-// window^2/(0.25+d^2) peaked hard at each probe (weight 4 at d=0,
-// 0.63 one unit away), which read as round blobs around probes.
-// This kernel halves the peak (2 at d=0), keeps the mid-field
-// weight (~0.64 at one unit, radius 3), and spreads more into the
-// far field, so neighbouring probes blend instead of taking turns.
-// Shared by the probe sampler, multi-bounce feedback, the CPU
-// screen composite and (mirrored) the Vulkan composite shader.
+// Probe interpolation weight (fifth + seventh quality passes):
+// smootherstep window over a softened inverse-distance falloff,
+// times a locality factor. The old window^2/(0.25+d^2) peaked
+// hard at each probe (weight 4 at d=0), which read as round
+// blobs; the fifth pass halved the peak but then normalized
+// blending averaged so many probes that a back wall and a box
+// front washed to one flat pink. The locality factor
+// 1/(0.7+0.3*d^2) lets the nearest probes — the ones whose
+// measurement describes this place — lead, while the smootherstep
+// window still blends neighbours without steps. Peak is ~2.86 at
+// d=0, mid-field ~0.65 at one unit (radius 3), far field falls
+// faster than the fifth pass. Shared by the probe sampler,
+// multi-bounce feedback, the CPU screen composite and (mirrored)
+// the Vulkan composite shader.
 inline constexpr float OmniGiProbeWeight(float window,
                                         float dist_sq) noexcept {
     const float w = window < 0.0f ? 0.0f : (window > 1.0f ? 1.0f : window);
     const float smooth = w * w * (3.0f - 2.0f * w);
-    return smooth / (0.5f + dist_sq);
+    const float d2 = dist_sq > 0.0f ? dist_sq : 0.0f;
+    return smooth / (0.5f + d2) / (0.7f + 0.3f * d2);
 }
 
 // ---- Handoff contract -------------------------------------------------
@@ -144,6 +150,23 @@ struct OmniGiProbe {
 // A zero or non-finite normal returns the directionless mean color.
 OmniGiColor EvaluateOmniGiProbe(const OmniGiProbe& probe,
                                 const OmniGiVec3& normal) noexcept;
+
+// Same, at a point offset from the probe (seventh quality pass):
+// the directional gradient also says which way the bounce grows in
+// space — a probe whose red gradient points -x sits in a field
+// that gets redder toward -x — so a point displaced toward the
+// source receives more than the probe's own value and a point
+// displaced away receives less. Without this, normalized probe
+// blending washed a whole back wall and a box front to one flat
+// pink: every point averaged the same probes to the same answer.
+// The offset is clamped to one probe spacing (extrapolation past
+// the neighbouring probe would double-count its field), and the
+// adjustment is capped so it shapes a gradient, never invents
+// light. Mirrored in the Vulkan composite shader.
+OmniGiColor EvaluateOmniGiProbeAt(const OmniGiProbe& probe,
+                                  const OmniGiVec3& point,
+                                  const OmniGiVec3& normal,
+                                  float probe_spacing) noexcept;
 
 // Auto-placement: a regular grid over the bounds, no baking and no manual
 // placement. If the grid would exceed max_probes, spacing grows until it

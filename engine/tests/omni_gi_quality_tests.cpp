@@ -11,6 +11,10 @@
 // albedo estimate (Unity-parity look: smooth bounce, honest color,
 // grounded dark materials). Fifth pass adds true material albedo
 // to the GPU composite and a smoother probe interpolation kernel.
+// Sixth pass adds directional occlusion grounding. Seventh pass
+// adds spatial-gradient extrapolation, locality and coverage /
+// strength retuning so walls and box fronts keep a natural
+// near-to-far gradient instead of washing to flat pink.
 
 #include "roe_omni_gi_auto.h"
 
@@ -679,8 +683,12 @@ int main() {
         Check(max_step < 0.05f,
               "probe blend has no visible step between neighbours");
         Check(total > 0.8f, "blend still crosses from red to blue");
-        Check(OmniGiProbeWeight(1.0f, 0.0f) <= 2.01f,
-              "kernel peak halved vs old window^2/(0.25+d^2)");
+        // Seventh pass locality raised the peak back to ~2.86
+        // (still below the old blob kernel's 4) so nearest probes
+        // lead and the field keeps its gradient; the max-step
+        // check above pins that blending stays smooth.
+        Check(OmniGiProbeWeight(1.0f, 0.0f) <= 2.9f,
+              "kernel peak below old blob kernel (locality, no step)");
         Check(OmniGiProbeWeight(1.0f - 1.0f / 9.0f, 1.0f) > 0.55f,
               "kernel mid-field weight preserved (bounce not faded)");
     }
@@ -733,6 +741,94 @@ int main() {
         Check(center_gain > 0.05f, "center floor bounce stays visible");
         Check(corner_gain < center_gain,
               "corner floor gain below center (grounded, not washed)");
+    }
+
+    // ---- Gradient, not flat pink (seventh quality pass) --------------
+    // The round-6 image washed the back wall and the box front to
+    // one uniform pink: normalized blending averaged the same
+    // probes everywhere and coverage saturated. Spatial gradient
+    // extrapolation + locality + coverage 0.95 + eased tier
+    // strength must keep a natural near-to-far falloff: back wall
+    // strong near the red wall, calm at the far corner, box front
+    // brighter on the red side, mean still clearly visible.
+    {
+        const OmniGiColor base{0.12f, 0.12f, 0.12f};
+        auto red_gain = [&](OmniGiVec3 point, OmniGiVec3 normal) {
+            return ApplyOmniGiToPixel(base, point, normal, kWhite,
+                                      system.probes(), recommended)[0] -
+                   base[0];
+        };
+        float wall[13];
+        double mean = 0.0;
+        for (int i = 0; i < 13; ++i) {
+            wall[i] = red_gain({-3.0f + 0.5f * i, 1.5f, -3.0f},
+                               {0.0f, 0.0f, 1.0f});
+            mean += wall[i];
+        }
+        mean /= 13.0;
+        double var = 0.0;
+        for (float v : wall) var += (v - mean) * (v - mean);
+        const double wall_cv = std::sqrt(var / 13.0) / mean;
+        // Box front measured in a scene that actually has the box
+        // (probes inside it are removed, as in the comparison
+        // image), white box left-of-center, black box right.
+        OmniGiAutoScene box_scene = ColorRoom();
+        box_scene.boxes.push_back(
+            Box({-0.8f, 0.0f, -1.6f}, {0.8f, 1.1f, -0.6f}, kWhite));
+        box_scene.boxes.push_back(Box({1.6f, 0.0f, -1.4f},
+                                      {2.4f, 0.8f, -0.6f},
+                                      {0.02f, 0.02f, 0.02f}));
+        OmniGiAutoSystem box_system(recommended);
+        for (int frame = 0; frame < 41; ++frame)
+            box_system.Frame(box_scene);
+        float front[10];
+        double front_mean = 0.0;
+        for (int i = 0; i < 10; ++i) {
+            front[i] =
+                ApplyOmniGiToPixel(base, {-0.72f + 0.16f * i, 0.55f, -0.6f},
+                                   {0.0f, 0.0f, 1.0f}, kWhite,
+                                   box_system.probes(), recommended)[0] -
+                base[0];
+            front_mean += front[i];
+        }
+        front_mean /= 10.0;
+        double front_var = 0.0;
+        for (float v : front)
+            front_var += (v - front_mean) * (v - front_mean);
+        const double front_cv =
+            std::sqrt(front_var / 10.0) / front_mean;
+        std::printf("gradient: back wall mean %.3f cv %.3f near %.3f "
+                    "far %.3f ratio %.2f; box front mean %.3f cv %.3f "
+                    "left %.3f right %.3f ratio %.2f\n",
+                    mean, wall_cv, wall[0], wall[12],
+                    wall[12] > 0.0f ? wall[0] / wall[12] : 0.0f,
+                    front_mean, front_cv, front[0], front[9],
+                    front[9] > 0.0f ? front[0] / front[9] : 0.0f);
+        Check(mean > 0.10f, "back wall bounce still clearly visible");
+        Check(wall_cv > 0.35f,
+              "back wall has a gradient, not uniform pink");
+        Check(wall[0] > wall[12] * 3.0f,
+              "back wall falls off near-to-far from the red wall");
+        Check(front_mean > 0.10f, "box front bounce visible");
+        Check(front_cv > 0.08f,
+              "box front has a gradient, not flat pink");
+        Check(front[0] > front[9] * 1.3f,
+              "box front brighter on the red-wall side");
+        // Spatial extrapolation unit check: same probe, point
+        // toward the source vs away from it.
+        OmniGiProbe probe{};
+        probe.position = {0.0f, 1.0f, 0.0f};
+        probe.color = {0.5f, 0.2f, 0.2f};
+        probe.gradient[0] = {-0.6f, 0.0f, 0.0f}; // red grows toward -x
+        probe.confidence = 1.0f;
+        const float toward = EvaluateOmniGiProbeAt(
+            probe, {-1.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, 2.0f)[0];
+        const float away = EvaluateOmniGiProbeAt(
+            probe, {1.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, 2.0f)[0];
+        std::printf("spatial gradient: toward source %.3f away %.3f\n",
+                    toward, away);
+        Check(toward > 0.5f && away < 0.5f && toward > away * 1.3f,
+              "offset toward the source receives more bounce");
     }
 
     if (failures == 0)

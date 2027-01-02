@@ -89,12 +89,13 @@ int main() {
         const float leak_no_wall =
             Brightness(dark_no_wall.color) / Brightness(bright.color);
         std::printf("scene2 leak without wall distance = %.4f\n", leak_no_wall);
-        // The influence window now also guards against far probes, so
-        // removing the wall plane no longer leaks as badly as it did
-        // when wall distance was the only guard; it must still leak
-        // clearly more. The pass metric itself (leak <= 0.05) is
-        // unchanged above.
-        Check(leak_no_wall > leak * 2.0f, "wall distance is the leak guard");
+        // The influence window and the seventh-pass locality factor
+        // now also guard against far probes, so removing the wall
+        // plane no longer leaks as badly as it did when wall
+        // distance was the only guard; it must still leak clearly
+        // more. The pass metric itself (leak <= 0.05) is unchanged
+        // above.
+        Check(leak_no_wall > leak * 1.5f, "wall distance is the leak guard");
     }
 
     // Scene 3: camera rotation. The probe layer takes no camera input, so
